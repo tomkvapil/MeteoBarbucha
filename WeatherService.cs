@@ -107,7 +107,8 @@ namespace MeteoSrazky
             CancellationToken ct = default(CancellationToken),
             DataSourcePreference dataSource = DataSourcePreference.AutoMultiSource,
             string openMeteoCustomKeyOrUrl = null,
-            Action<int, int, string> progress = null)
+            Action<int, int, string> progress = null,
+            bool windInMs = true)
         {
             if (selectedModels == null || selectedModels.Count == 0)
             {
@@ -140,12 +141,14 @@ namespace MeteoSrazky
             }
 
             var paramInfo = CzechData.GetParameterInfo(parameter);
+            bool isWindParam = (parameter == WeatherParameter.WindSpeed10m || parameter == WeatherParameter.WindGusts10m);
             var result = new ForecastResult
             {
                 FetchedAt = DateTime.Now,
                 ForecastDays = useCustomHours ? Math.Max(1, (int)Math.Ceiling((cleanEnd - cleanStart).TotalDays)) : forecastDays,
                 Parameter = parameter,
-                Unit = paramInfo.Unit,
+                WindInMs = windInMs,
+                Unit = isWindParam ? (windInMs ? "m/s" : "km/h") : paramInfo.Unit,
                 Models = new List<WeatherModelInfo>(),
                 DataSourceLabel = "",
                 PeriodDescription = string.Format(
@@ -287,10 +290,21 @@ namespace MeteoSrazky
                 lonList.Add(r.Longitude.ToString("0.0000", CultureInfo.InvariantCulture));
             }
 
+            bool hasIconD2Domain = false;
+            foreach (var m in openMeteoModels)
+            {
+                if (m.Id == "icon_d2" || m.Id == "dwd_icon_d2_ruc_native")
+                {
+                    hasIconD2Domain = true;
+                    break;
+                }
+            }
+            double maxGridLon = hasIconD2Domain ? 18.50 : 18.85;
+
             var gridPts = new List<GeoGridPoint>();
             for (double lat = 48.55; lat <= 51.06; lat += 0.25)
             {
-                for (double lon = 12.10; lon <= 18.85; lon += 0.35)
+                for (double lon = 12.10; lon <= maxGridLon; lon += 0.35)
                 {
                     double rLat = Math.Round(lat, 2);
                     double rLon = Math.Round(lon, 2);
@@ -315,6 +329,8 @@ namespace MeteoSrazky
             string sParam = cleanStart.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
             string eParam = cleanEnd.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
             string varPrefix = paramInfo.HourlyVar;
+            bool isWindParam = (paramInfo.Parameter == WeatherParameter.WindSpeed10m || paramInfo.Parameter == WeatherParameter.WindGusts10m);
+            string hourlyQueryVars = isWindParam ? (varPrefix + ",wind_direction_10m") : varPrefix;
             string sectionKey = "hourly";
 
             string queryParams = string.Format(
@@ -322,7 +338,7 @@ namespace MeteoSrazky
                 "latitude={0}&longitude={1}&hourly={2}&models={3}&timezone=Europe%2FPrague&start_hour={4}&end_hour={5}",
                 string.Join(",", latList),
                 string.Join(",", lonList),
-                varPrefix,
+                hourlyQueryVars,
                 string.Join(",", modelIds),
                 Uri.EscapeDataString(sParam),
                 Uri.EscapeDataString(eParam)
@@ -411,8 +427,10 @@ namespace MeteoSrazky
 
                 foreach (var model in openMeteoModels)
                 {
-                    result.RegionModelSums[region.Code][model.Id] = ExtractModelValue(
-                        section, model.Id, singleModel, paramInfo, varPrefix);
+                    double? regVal = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
+                    if (isWindParam && result.WindInMs && regVal.HasValue)
+                        regVal = Math.Round(regVal.Value / 3.6, 2);
+                    result.RegionModelSums[region.Code][model.Id] = regVal;
                 }
             }
 
@@ -428,8 +446,26 @@ namespace MeteoSrazky
 
                 foreach (var model in openMeteoModels)
                 {
-                    gridPts[gi].ModelValues[model.Id] = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
-                    gridPts[gi].ModelSeries[model.Id] = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double? val = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double?[] ser = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                    if (isWindParam && result.WindInMs)
+                    {
+                        if (val.HasValue) val = Math.Round(val.Value / 3.6, 2);
+                        if (ser != null)
+                        {
+                            for (int si = 0; si < ser.Length; si++)
+                                if (ser[si].HasValue) ser[si] = Math.Round(ser[si].Value / 3.6, 2);
+                        }
+                    }
+                    gridPts[gi].ModelValues[model.Id] = val;
+                    gridPts[gi].ModelSeries[model.Id] = ser;
+
+                    if (isWindParam)
+                    {
+                        double?[] dirSer = ExtractRawSeries(section, "wind_direction_10m", model.Id, singleModel);
+                        gridPts[gi].WindDirectionSeries[model.Id] = dirSer;
+                        gridPts[gi].WindDirectionValues[model.Id] = ExtractDominantWindDirection(ser, dirSer);
+                    }
                 }
             }
             result.GridPoints = gridPts;
@@ -450,6 +486,103 @@ namespace MeteoSrazky
             }
             double? v;
             return gp.ModelValues.TryGetValue(modelId, out v) ? v : null;
+        }
+
+        public static double? GetGridPointWindDirection(GeoGridPoint gp, string modelId, int timeStepIndex)
+        {
+            if (gp == null || string.IsNullOrEmpty(modelId)) return null;
+            if (timeStepIndex >= 0)
+            {
+                double?[] series;
+                if (gp.WindDirectionSeries != null && gp.WindDirectionSeries.TryGetValue(modelId, out series) && series != null && timeStepIndex < series.Length)
+                    return series[timeStepIndex];
+                return null;
+            }
+            double? v;
+            return gp.WindDirectionValues != null && gp.WindDirectionValues.TryGetValue(modelId, out v) ? v : null;
+        }
+
+        public static void ConvertWindUnits(ForecastResult result, bool toMs)
+        {
+            if (result == null) return;
+            if (result.Parameter != WeatherParameter.WindSpeed10m && result.Parameter != WeatherParameter.WindGusts10m)
+                return;
+            if (result.WindInMs == toMs)
+                return;
+
+            double factor = toMs ? (1.0 / 3.6) : 3.6;
+            ScaleRegionDict(result.RegionModelSums, factor);
+            ScaleRegionDict(result.BaseRegionModelSums, factor);
+
+            if (result.GridPoints != null)
+            {
+                foreach (var gp in result.GridPoints)
+                {
+                    ScaleModelDict(gp.ModelValues, factor);
+                    ScaleModelDict(gp.BaseModelValues, factor);
+                    if (gp.ModelSeries != null)
+                    {
+                        foreach (var kv in gp.ModelSeries)
+                        {
+                            if (kv.Value == null) continue;
+                            for (int i = 0; i < kv.Value.Length; i++)
+                                if (kv.Value[i].HasValue)
+                                    kv.Value[i] = Math.Round(kv.Value[i].Value * factor, 2);
+                        }
+                    }
+                }
+            }
+
+            result.WindInMs = toMs;
+            result.Unit = toMs ? "m/s" : "km/h";
+        }
+
+        private static void ScaleRegionDict(Dictionary<string, Dictionary<string, double?>> dict, double factor)
+        {
+            if (dict == null) return;
+            foreach (var kv in dict)
+                ScaleModelDict(kv.Value, factor);
+        }
+
+        private static void ScaleModelDict(Dictionary<string, double?> dict, double factor)
+        {
+            if (dict == null) return;
+            var keys = new List<string>(dict.Keys);
+            foreach (var k in keys)
+            {
+                if (dict[k].HasValue)
+                    dict[k] = Math.Round(dict[k].Value * factor, 2);
+            }
+        }
+
+        private static double?[] ExtractRawSeries(Dictionary<string, object> section, string baseVar, string modelId, bool isSingleModel)
+        {
+            object[] raw = GetVarArray(section, baseVar, modelId, isSingleModel);
+            if (raw == null) return null;
+            var outArr = new double?[raw.Length];
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] != null)
+                    outArr[i] = Math.Round(Convert.ToDouble(raw[i], CultureInfo.InvariantCulture), 1);
+            }
+            return outArr;
+        }
+
+        private static double? ExtractDominantWindDirection(double?[] speedSeries, double?[] dirSeries)
+        {
+            if (speedSeries == null || dirSeries == null) return null;
+            int len = Math.Min(speedSeries.Length, dirSeries.Length);
+            double maxSpd = double.MinValue;
+            double? bestDir = null;
+            for (int i = 0; i < len; i++)
+            {
+                if (speedSeries[i].HasValue && dirSeries[i].HasValue && speedSeries[i].Value >= maxSpd)
+                {
+                    maxSpd = speedSeries[i].Value;
+                    bestDir = dirSeries[i].Value;
+                }
+            }
+            return bestDir;
         }
 
         public static Dictionary<string, Dictionary<string, double?>> ComputeRegionalTable(ForecastResult result, RegionAggregationMode mode)
@@ -485,8 +618,14 @@ namespace MeteoSrazky
 
                     if (cnt > 0)
                     {
-                        double extremum = belowWarn ? min : max;
-                        table[r.Code][m.Id] = Math.Round(mode == RegionAggregationMode.RegionMax ? extremum : (sum / cnt), 2);
+                        double valOut;
+                        if (mode == RegionAggregationMode.RegionMax)
+                            valOut = belowWarn ? min : max;
+                        else if (mode == RegionAggregationMode.RegionMin)
+                            valOut = min;
+                        else
+                            valOut = sum / cnt;
+                        table[r.Code][m.Id] = Math.Round(valOut, 2);
                     }
                     else if (result.SelectedTimeStepIndex < 0)
                     {

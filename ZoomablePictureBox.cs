@@ -231,8 +231,16 @@ namespace MeteoSrazky
                     SizeF sz = e.Graphics.MeasureString(_hoverOverlayText, font);
                     int bw = (int)Math.Ceiling(sz.Width) + 12;
                     int bh = (int)Math.Ceiling(sz.Height) + 6;
-                    int bx = Math.Min(Width - bw - 4, Math.Max(4, _hoverMousePos.X + 14));
-                    int by = Math.Min(Height - bh - 4, Math.Max(4, _hoverMousePos.Y + 14));
+                    // Position away from cursor so pointer never obscures values (flip left/down near edges)
+                    int bx = _hoverMousePos.X + 16;
+                    if (bx + bw > Width - 4)
+                        bx = _hoverMousePos.X - bw - 14;
+                    bx = Math.Max(4, Math.Min(Width - bw - 4, bx));
+
+                    int by = _hoverMousePos.Y - bh - 14;
+                    if (by < 4)
+                        by = _hoverMousePos.Y + 20;
+                    by = Math.Max(4, Math.Min(Height - bh - 4, by));
                     e.Graphics.FillRectangle(bg, bx, by, bw, bh);
                     e.Graphics.DrawRectangle(border, bx, by, bw, bh);
                     e.Graphics.DrawString(_hoverOverlayText, font, fg, bx + 6, by + 3);

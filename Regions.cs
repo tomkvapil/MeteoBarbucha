@@ -8,20 +8,20 @@ namespace MeteoSrazky
     {
         public static readonly List<CzechRegion> Regions = new List<CzechRegion>
         {
-            new CzechRegion { Code = "PHA", Name = "Hlavní město Praha", CapitalCity = "Praha", Latitude = 50.0755, Longitude = 14.4378 },
-            new CzechRegion { Code = "STC", Name = "Středočeský kraj", CapitalCity = "", Latitude = 49.9500, Longitude = 14.5500 },
-            new CzechRegion { Code = "JHC", Name = "Jihočeský kraj", CapitalCity = "Č. Budějovice", Latitude = 48.9745, Longitude = 14.4743 },
-            new CzechRegion { Code = "PLK", Name = "Plzeňský kraj", CapitalCity = "Plzeň", Latitude = 49.7384, Longitude = 13.3736 },
-            new CzechRegion { Code = "KVK", Name = "Karlovarský kraj", CapitalCity = "Karlovy Vary", Latitude = 50.2327, Longitude = 12.8712 },
-            new CzechRegion { Code = "ULK", Name = "Ústecký kraj", CapitalCity = "Ústí n. L.", Latitude = 50.6607, Longitude = 14.0323 },
-            new CzechRegion { Code = "LBK", Name = "Liberecký kraj", CapitalCity = "Liberec", Latitude = 50.7663, Longitude = 15.0543 },
-            new CzechRegion { Code = "HKK", Name = "Královéhradecký kraj", CapitalCity = "Hradec Králové", Latitude = 50.2104, Longitude = 15.8252 },
-            new CzechRegion { Code = "PAK", Name = "Pardubický kraj", CapitalCity = "Pardubice", Latitude = 50.0343, Longitude = 15.7812 },
-            new CzechRegion { Code = "VYS", Name = "Kraj Vysočina", CapitalCity = "Jihlava", Latitude = 49.3961, Longitude = 15.5912 },
-            new CzechRegion { Code = "JHM", Name = "Jihomoravský kraj", CapitalCity = "Brno", Latitude = 49.1951, Longitude = 16.6068 },
-            new CzechRegion { Code = "OLK", Name = "Olomoucký kraj", CapitalCity = "Olomouc", Latitude = 49.5938, Longitude = 17.2509 },
-            new CzechRegion { Code = "ZLK", Name = "Zlínský kraj", CapitalCity = "Zlín", Latitude = 49.2244, Longitude = 17.6628 },
-            new CzechRegion { Code = "MSK", Name = "Moravskoslezský kraj", CapitalCity = "Ostrava", Latitude = 49.8209, Longitude = 18.2625 }
+            new CzechRegion { Code = "PH", Name = "Hlavní město Praha", CapitalCity = "Praha", Latitude = 50.0755, Longitude = 14.4378 },
+            new CzechRegion { Code = "SC", Name = "Středočeský kraj", CapitalCity = "", Latitude = 49.9500, Longitude = 14.5500 },
+            new CzechRegion { Code = "JC", Name = "Jihočeský kraj", CapitalCity = "Č. Budějovice", Latitude = 48.9745, Longitude = 14.4743 },
+            new CzechRegion { Code = "PL", Name = "Plzeňský kraj", CapitalCity = "Plzeň", Latitude = 49.7384, Longitude = 13.3736 },
+            new CzechRegion { Code = "KV", Name = "Karlovarský kraj", CapitalCity = "Karlovy Vary", Latitude = 50.2327, Longitude = 12.8712 },
+            new CzechRegion { Code = "UL", Name = "Ústecký kraj", CapitalCity = "Ústí n. L.", Latitude = 50.6607, Longitude = 14.0323 },
+            new CzechRegion { Code = "LB", Name = "Liberecký kraj", CapitalCity = "Liberec", Latitude = 50.7663, Longitude = 15.0543 },
+            new CzechRegion { Code = "HK", Name = "Královéhradecký kraj", CapitalCity = "Hradec Králové", Latitude = 50.2104, Longitude = 15.8252 },
+            new CzechRegion { Code = "PA", Name = "Pardubický kraj", CapitalCity = "Pardubice", Latitude = 50.0343, Longitude = 15.7812 },
+            new CzechRegion { Code = "VY", Name = "Kraj Vysočina", CapitalCity = "Jihlava", Latitude = 49.3961, Longitude = 15.5912 },
+            new CzechRegion { Code = "JM", Name = "Jihomoravský kraj", CapitalCity = "Brno", Latitude = 49.1951, Longitude = 16.6068 },
+            new CzechRegion { Code = "OL", Name = "Olomoucký kraj", CapitalCity = "Olomouc", Latitude = 49.5938, Longitude = 17.2509 },
+            new CzechRegion { Code = "ZL", Name = "Zlínský kraj", CapitalCity = "Zlín", Latitude = 49.2244, Longitude = 17.6628 },
+            new CzechRegion { Code = "MS", Name = "Moravskoslezský kraj", CapitalCity = "Ostrava", Latitude = 49.8209, Longitude = 18.2625 }
         };
 
         private static string[] _polygonRegionCodes;
@@ -105,7 +105,7 @@ namespace MeteoSrazky
                     if (PointInRing(r.Longitude, r.Latitude, CzechGeoData.KrajePolygons[i]))
                     {
                         _polygonRegionCodes[i] = r.Code;
-                        if (r.Code == "PHA") break;
+                        if (r.Code == "PH") break;
                     }
                 }
             }
@@ -134,15 +134,15 @@ namespace MeteoSrazky
             new WeatherParameterInfo { Parameter = WeatherParameter.Temperature850hPa, DisplayName = "Teplota v 850 hPa (°C)", MapTitle = "Teplota v 850 hPa ČR", LegendTitle = "T850 (°C):", Unit = "°C", DailyVar = "temperature_850hPa", HourlyVar = "temperature_850hPa", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "t850" },
             new WeatherParameterInfo { Parameter = WeatherParameter.DewPoint2m, DisplayName = "Rosný bod 2m — Maximum (°C)", MapTitle = "Max. rosný bod 2m ČR", LegendTitle = "Rosný bod (°C):", Unit = "°C", DailyVar = "dew_point_2m", HourlyVar = "dew_point_2m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "td2m" },
             new WeatherParameterInfo { Parameter = WeatherParameter.CloudCover, DisplayName = "Oblačnost (%)", MapTitle = "Průměrná oblačnost ČR", LegendTitle = "Oblačnost (%):", Unit = "%", DailyVar = "cloud_cover_mean", HourlyVar = "cloud_cover", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "oblacnost" },
-            new WeatherParameterInfo { Parameter = WeatherParameter.WindGusts10m, DisplayName = "Nárazy větru 10m (km/h)", MapTitle = "Max. nárazy větru ČR", LegendTitle = "Nárazy (km/h):", Unit = "km/h", DailyVar = "wind_gusts_10m_max", HourlyVar = "wind_gusts_10m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "narazy_vetru" },
-            new WeatherParameterInfo { Parameter = WeatherParameter.WindSpeed10m, DisplayName = "Rychlost větru 10m (km/h)", MapTitle = "Max. rychlost větru ČR", LegendTitle = "Vítr (km/h):", Unit = "km/h", DailyVar = "wind_speed_10m_max", HourlyVar = "wind_speed_10m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "vitr" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.WindGusts10m, DisplayName = "Nárazy větru 10m (m/s | km/h)", MapTitle = "Max. nárazy větru ČR", LegendTitle = "Nárazy (m/s):", Unit = "m/s", DailyVar = "wind_gusts_10m_max", HourlyVar = "wind_gusts_10m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "narazy_vetru" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.WindSpeed10m, DisplayName = "Rychlost větru 10m (m/s | km/h)", MapTitle = "Max. rychlost větru ČR", LegendTitle = "Vítr (m/s):", Unit = "m/s", DailyVar = "wind_speed_10m_max", HourlyVar = "wind_speed_10m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "vitr" },
             new WeatherParameterInfo { Parameter = WeatherParameter.Cape, DisplayName = "CAPE — Konvekční energie (J/kg)", MapTitle = "Max. CAPE ČR", LegendTitle = "CAPE (J/kg):", Unit = "J/kg", DailyVar = "cape", HourlyVar = "cape", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "cape" },
             new WeatherParameterInfo { Parameter = WeatherParameter.FreezingLevelHeight, DisplayName = "Výška nulové izotermy (m n. m.)", MapTitle = "Výška nulové izotermy (0 °C) ČR", LegendTitle = "Hladina 0 °C (m):", Unit = "m", DailyVar = "freezing_level_height", HourlyVar = "freezing_level_height", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "nulova_izoterma" },
             new WeatherParameterInfo { Parameter = WeatherParameter.UtciMax, DisplayName = "UTCI — Max. tepelná zátěž (°C)", MapTitle = "Max. UTCI (tepelná zátěž) ČR", LegendTitle = "UTCI (°C):", Unit = "°C", DailyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", HourlyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "utci" },
             new WeatherParameterInfo { Parameter = WeatherParameter.SignificantWeather, DisplayName = "Significant Weather — Významné počasí (WMO)", MapTitle = "Significant Weather ČR", LegendTitle = "Počasí:", Unit = "WMO", DailyVar = "weather_code", HourlyVar = "weather_code", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "sigwx" }
         };
 
-        public static List<WarningPreset> GetWarningPresets(WeatherParameter param)
+        public static List<WarningPreset> GetWarningPresets(WeatherParameter param, bool windInMs = true)
         {
             switch (param)
             {
@@ -163,6 +163,15 @@ namespace MeteoSrazky
                     };
                 case WeatherParameter.WindGusts10m:
                 case WeatherParameter.WindSpeed10m:
+                    if (windInMs)
+                    {
+                        return new List<WarningPreset>
+                        {
+                            new WarningPreset("ČHMÚ 1. st. — Silný vítr (18 m/s ≈ 65 km/h)", 18.0),
+                            new WarningPreset("ČHMÚ 2. st. — Velmi silný vítr (25 m/s ≈ 90 km/h)", 25.0),
+                            new WarningPreset("ČHMÚ 3. st. — Extrémní vítr / orkán (30 m/s ≈ 110 km/h)", 30.0)
+                        };
+                    }
                     return new List<WarningPreset>
                     {
                         new WarningPreset("ČHMÚ 1. st. — Silný vítr (65 km/h)", 65.0),
@@ -236,18 +245,28 @@ namespace MeteoSrazky
             return AvailableParameters[0];
         }
 
+        public static string FormatWindDirectionCardinal(double deg)
+        {
+            double d = ((deg % 360.0) + 360.0) % 360.0;
+            string[] dirs = { "S", "SV", "V", "JV", "J", "JZ", "Z", "SZ" };
+            int idx = (int)Math.Round(d / 45.0) % 8;
+            return dirs[idx];
+        }
+
         public static readonly List<WeatherModelInfo> AvailableModels = new List<WeatherModelInfo>
         {
+            // Lokální a regionální modely s vysokým rozlišením
             new WeatherModelInfo { Id = "chmi_aladin_cz_1km", DisplayName = "ALADIN CZ (1 km, ČHMÚ)", Provider = "ČHMÚ" },
-            new WeatherModelInfo { Id = "ecmwf_ifs025", DisplayName = "ECMWF IFS 0.25°", Provider = "ECMWF" },
-            new WeatherModelInfo { Id = "icon_eu", DisplayName = "ICON-EU (Evropa)", Provider = "DWD" },
             new WeatherModelInfo { Id = "icon_d2", DisplayName = "ICON-D2 (2.2 km)", Provider = "DWD" },
             new WeatherModelInfo { Id = "dwd_icon_d2_ruc_native", DisplayName = "ICON-D2 RUC (DWD)", Provider = "DWD" },
+            new WeatherModelInfo { Id = "icon_eu", DisplayName = "ICON-EU (Evropa)", Provider = "DWD" },
+            new WeatherModelInfo { Id = "meteofrance_arpege_europe", DisplayName = "ARPEGE Europe", Provider = "Météo-France" },
+            // Globální modely a alternativní zdroje
+            new WeatherModelInfo { Id = "ecmwf_ifs025", DisplayName = "ECMWF IFS 0.25°", Provider = "ECMWF" },
             new WeatherModelInfo { Id = "gfs_global", DisplayName = "GFS Global", Provider = "NOAA" },
             new WeatherModelInfo { Id = "gem_global", DisplayName = "GEM Global", Provider = "CMC" },
-            new WeatherModelInfo { Id = "jma_seamless", DisplayName = "JMA Seamless", Provider = "JMA" },
             new WeatherModelInfo { Id = "ukmo_seamless", DisplayName = "UKMO Seamless", Provider = "Met Office" },
-            new WeatherModelInfo { Id = "meteofrance_arpege_europe", DisplayName = "ARPEGE Europe", Provider = "Météo-France" },
+            new WeatherModelInfo { Id = "jma_seamless", DisplayName = "JMA Seamless", Provider = "JMA" },
             new WeatherModelInfo { Id = "metno_seamless", DisplayName = "MET Norway (YR.no / ECMWF)", Provider = "MET Norway" },
             new WeatherModelInfo { Id = "brightsky_dwd", DisplayName = "Bright Sky (DWD Open Data)", Provider = "DWD / BrightSky" }
         };

@@ -2,6 +2,23 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [1.4.1] - 2026-11-30
+### Added
+- **Wind Units (`m/s` / `km/h`) & Wind Barbs (`praporky větru`)**:
+  - Defaulted wind speed and wind gust units to **`m/s`** with an instant **`m/s` / `km/h`** switcher next to the parameter dropdown (with 0 extra network calls and automatic ČHMÚ wind warning threshold scaling, e.g., `18 / 25 / 30 m/s`).
+  - Added `wind_direction_10m` fetching (Open-Meteo, MET Norway, Bright Sky), standard meteorological **wind barbs** rendered on wind maps, and cardinal + degree wind direction in hover tooltips.
+- **`Minimum` Regional/ORP Aggregation**: Added **`Minimum v oblasti (ze sítě ČR)`** (`RegionAggregationMode.RegionMin`) to the regional/ORP aggregation selector.
+### Changed
+- **Larger Multi-view Cards**: Increased Multi-view and *Výběr oblast* map card size from `400×278` to `550×376` for clearer readability.
+- **Model & Summary Ordering + Gray Summary Frames**: Grouped local/regional models before global/alternative models in the model list, placed individual weather models **first** and calculated ensemble quantities (`Medián`, `P10`, `P90`, `Průměr`, `Extrém`, `Rozptyl`, `Shoda modelů`) **at the end**, and styled calculated summary cards/headers with a distinct **gray** frame.
+- **2-Letter Czech Region Codes**: Simplified 3-letter region codes to 2-letter codes (`PH, SC, JC, PL, KV, UL, LB, HK, PA, VY, JM, OL, ZL, MS`).
+- **Warning Toggle Rules**: Warning overlay now auto-enables **only** for **UTCI** and is disabled for **Cloud Cover** (`Oblačnost`).
+- Updated the built-in **User Guide (`HelpDialog.cs`)** for v1.4.1.
+### Fixed
+- **Timeline Arrow Key Focus**: Pressing `←` / `→` when the timeline slider is active/focused now steps through forecast time steps instead of panning the map.
+- **Hover Tooltip Positioning (`ZoomablePictureBox.cs`)**: Flips the hover badge above/left of the cursor near eastern/bottom map edges (e.g., `ZL`, `MS`) so the mouse cursor no longer obscures the displayed value.
+- **ICON-D2 / ICON-D2 RUC `400 Bad Request` Fix (`WeatherService.cs`)**: Automatically caps the eastern Open-Meteo grid boundary at `18.50° E` when `icon_d2` or `dwd_icon_d2_ruc_native` is selected so edge points near `18.85° E` no longer exceed DWD ICON-D2's domain and fail the batch request.
+
 ## [1.4.0] - 2026-11-24
 ### Added
 - **Ensemble Threshold Agreement & Percentiles (`EnsembleStats.cs`)**:

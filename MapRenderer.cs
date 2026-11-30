@@ -243,8 +243,10 @@ namespace MeteoSrazky
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 g.Clear(Color.FromArgb(245, 248, 252));
 
-                // Top header bar
-                using (var headerBrush = new SolidBrush(Color.FromArgb(15, 23, 42)))
+                // Top header bar (gray for calculated summary quantities, dark navy for weather models)
+                bool isSummary = EnsembleStats.IsSummaryMapKey(modelKey);
+                Color headerCol = isSummary ? Color.FromArgb(71, 85, 105) : Color.FromArgb(15, 23, 42);
+                using (var headerBrush = new SolidBrush(headerCol))
                 {
                     g.FillRectangle(headerBrush, 0, 0, width, 78);
                 }
@@ -455,7 +457,7 @@ namespace MeteoSrazky
                                     warnVal = wSum > 0 ? (sum / wSum) : 0.0;
                                     c = isAgreementMap
                                         ? GetAgreementColor(warnVal)
-                                        : GetValueColor(warnVal, result.Parameter);
+                                        : GetValueColor(warnVal, result.Parameter, result.WindInMs);
                                 }
 
                                 if (!isAgreementMap &&
@@ -497,14 +499,14 @@ namespace MeteoSrazky
 
                             string regCode = CzechData.FindRegionCode(sumLat / n, sumLon / n);
                             // Special check for Prague (polygon 0) inside Central Bohemia
-                            if (ri == 0) regCode = "PHA";
+                            if (ri == 0) regCode = "PH";
 
                             double? rVal = null;
                             if (!string.IsNullOrEmpty(regCode))
                                 valuesByRegion.TryGetValue(regCode, out rVal);
 
                             Color fillCol = rVal.HasValue
-                                ? (isAgreementMap ? GetAgreementColor(rVal.Value) : GetValueColor(rVal.Value, result.Parameter))
+                                ? (isAgreementMap ? GetAgreementColor(rVal.Value) : GetValueColor(rVal.Value, result.Parameter, result.WindInMs))
                                 : Color.FromArgb(226, 232, 240);
 
                             using (var regBrush = new SolidBrush(fillCol))
@@ -535,6 +537,12 @@ namespace MeteoSrazky
                         g.DrawPath(krajePen, krajePath);
                     }
 
+                    // 3.5 Wind barbs (praporky větru) on wind speed / gust maps
+                    if (!isAgreementMap && (result.Parameter == WeatherParameter.WindSpeed10m || result.Parameter == WeatherParameter.WindGusts10m))
+                    {
+                        DrawWindBarbsOverlay(g, result, modelKey, projRect);
+                    }
+
                     // 4. Regional capital cities & value pills
                     using (var valFont = new Font("Segoe UI", 9f, FontStyle.Bold))
                     using (var cityFont = new Font("Segoe UI", 8f, FontStyle.Regular))
@@ -547,7 +555,7 @@ namespace MeteoSrazky
                         foreach (var r in CzechData.Regions)
                         {
                             PointF p = Project(r.Latitude, r.Longitude, projRect);
-                            float offsetY = r.Code == "STC" ? 18f : -27f;
+                            float offsetY = r.Code == "SC" ? 18f : -27f;
 
                             if (!string.IsNullOrEmpty(r.CapitalCity))
                             {
@@ -594,7 +602,13 @@ namespace MeteoSrazky
                         }
                     }
 
-                    DrawLegendAndSummary(g, width, height, result, isAgreementMap, paramInfo.LegendTitle, unit,
+                    string legendTitle = paramInfo.LegendTitle;
+                    if (result.Parameter == WeatherParameter.WindGusts10m)
+                        legendTitle = "Nárazy (" + unit + "):";
+                    else if (result.Parameter == WeatherParameter.WindSpeed10m)
+                        legendTitle = "Vítr (" + unit + "):";
+
+                    DrawLegendAndSummary(g, width, height, result, isAgreementMap, legendTitle, unit,
                         countAll > 0 ? (double?)(sumAll / countAll) : null,
                         countAll > 0 ? (double?)minVal : null,
                         countAll > 0 ? (double?)maxVal : null);
@@ -727,11 +741,11 @@ namespace MeteoSrazky
                     return;
                 }
 
-                double[] stops = GetLegendStops(result.Parameter);
+                double[] stops = GetLegendStops(result.Parameter, result.WindInMs);
                 int x = 185;
                 for (int i = 0; i < stops.Length; i++)
                 {
-                    Color c = GetValueColor(stops[i], result.Parameter);
+                    Color c = GetValueColor(stops[i], result.Parameter, result.WindInMs);
                     using (var b = new SolidBrush(c))
                     using (var p = new Pen(Color.FromArgb(148, 163, 184), 1f))
                     {
@@ -752,12 +766,148 @@ namespace MeteoSrazky
             }
         }
 
-        public static Color GetPrecipColor(double mm)
+        private static void DrawWindBarbsOverlay(Graphics g, ForecastResult result, string modelKey, Rectangle projRect)
         {
-            return GetValueColor(mm, WeatherParameter.TotalPrecipitation);
+            if (result == null || result.GridPoints == null || result.GridPoints.Count == 0)
+                return;
+
+            var drawnScreen = new List<PointF>();
+            using (var barbPen = new Pen(Color.FromArgb(205, 15, 23, 42), 1.6f))
+            using (var haloPen = new Pen(Color.FromArgb(180, 255, 255, 255), 3.2f))
+            using (var barbBrush = new SolidBrush(Color.FromArgb(205, 15, 23, 42)))
+            {
+                barbPen.StartCap = LineCap.Round;
+                barbPen.EndCap = LineCap.Round;
+                haloPen.StartCap = LineCap.Round;
+                haloPen.EndCap = LineCap.Round;
+
+                for (int i = 0; i < result.GridPoints.Count; i++)
+                {
+                    var gp = result.GridPoints[i];
+                    if (string.IsNullOrEmpty(gp.RegionCode))
+                        continue;
+
+                    double? spd = null;
+                    double? dir = null;
+
+                    if (EnsembleStats.IsSummaryMapKey(modelKey))
+                    {
+                        double sSum = 0, sinSum = 0, cosSum = 0;
+                        int sCnt = 0, dCnt = 0;
+                        foreach (var m in result.Models)
+                        {
+                            double? mv = WeatherService.GetGridPointValue(gp, m.Id, result.SelectedTimeStepIndex);
+                            double? md = WeatherService.GetGridPointWindDirection(gp, m.Id, result.SelectedTimeStepIndex);
+                            if (mv.HasValue) { sSum += mv.Value; sCnt++; }
+                            if (md.HasValue)
+                            {
+                                double rad = md.Value * Math.PI / 180.0;
+                                sinSum += Math.Sin(rad);
+                                cosSum += Math.Cos(rad);
+                                dCnt++;
+                            }
+                        }
+                        if (sCnt > 0) spd = sSum / sCnt;
+                        if (dCnt > 0) dir = (Math.Atan2(sinSum, cosSum) * 180.0 / Math.PI + 360.0) % 360.0;
+                    }
+                    else if (!string.IsNullOrEmpty(modelKey))
+                    {
+                        spd = WeatherService.GetGridPointValue(gp, modelKey, result.SelectedTimeStepIndex);
+                        dir = WeatherService.GetGridPointWindDirection(gp, modelKey, result.SelectedTimeStepIndex);
+                    }
+
+                    if (!spd.HasValue || !dir.HasValue)
+                        continue;
+
+                    PointF pt = Project(gp.Latitude, gp.Longitude, projRect);
+
+                    // Keep >= 72 px spacing between wind barbs so map stays readable
+                    bool tooClose = false;
+                    for (int j = 0; j < drawnScreen.Count; j++)
+                    {
+                        float dx = pt.X - drawnScreen[j].X;
+                        float dy = pt.Y - drawnScreen[j].Y;
+                        if (dx * dx + dy * dy < 72f * 72f) { tooClose = true; break; }
+                    }
+                    if (tooClose) continue;
+                    drawnScreen.Add(pt);
+
+                    double speedMs = result.WindInMs ? spd.Value : (spd.Value / 3.6);
+                    DrawSingleWindBarb(g, pt, speedMs, dir.Value, haloPen, barbPen, barbBrush);
+                }
+            }
         }
 
-        public static double[] GetLegendStops(WeatherParameter param)
+        private static void DrawSingleWindBarb(Graphics g, PointF origin, double speedMs, double dirDeg, Pen haloPen, Pen pen, Brush brush)
+        {
+            double knots = speedMs * 1.94384;
+            int roundedKt = (int)(Math.Round(knots / 5.0) * 5);
+
+            double rad = dirDeg * Math.PI / 180.0;
+            // Meteorological direction: 0° = North (up), 90° = East (right)
+            float ux = (float)Math.Sin(rad);
+            float uy = -(float)Math.Cos(rad);
+            // Perpendicular vector to the right of the staff (Northern Hemisphere convention)
+            float px = (float)Math.Cos(rad);
+            float py = (float)Math.Sin(rad);
+
+            float staffLen = 28f;
+            PointF tip = new PointF(origin.X + ux * staffLen, origin.Y + uy * staffLen);
+
+            if (roundedKt < 3)
+            {
+                g.DrawEllipse(haloPen, origin.X - 4f, origin.Y - 4f, 8f, 8f);
+                g.DrawEllipse(pen, origin.X - 4f, origin.Y - 4f, 8f, 8f);
+                return;
+            }
+
+            g.DrawLine(haloPen, origin, tip);
+            g.DrawLine(pen, origin, tip);
+            g.FillEllipse(brush, origin.X - 2.3f, origin.Y - 2.3f, 4.6f, 4.6f);
+
+            int rem = roundedKt;
+            float pos = staffLen;
+
+            // 50 kt pennants
+            while (rem >= 50 && pos > 6f)
+            {
+                PointF p1 = new PointF(origin.X + ux * pos, origin.Y + uy * pos);
+                PointF p2 = new PointF(origin.X + ux * (pos - 6f), origin.Y + uy * (pos - 6f));
+                PointF pApex = new PointF(p1.X + px * 11f, p1.Y + py * 11f);
+                g.FillPolygon(brush, new PointF[] { p1, p2, pApex });
+                rem -= 50;
+                pos -= 8f;
+            }
+
+            // 10 kt long barbs
+            while (rem >= 10 && pos > 4f)
+            {
+                PointF pBase = new PointF(origin.X + ux * pos, origin.Y + uy * pos);
+                PointF pEnd = new PointF(pBase.X + px * 10.5f + ux * 2.5f, pBase.Y + py * 10.5f + uy * 2.5f);
+                g.DrawLine(haloPen, pBase, pEnd);
+                g.DrawLine(pen, pBase, pEnd);
+                rem -= 10;
+                pos -= 4.5f;
+            }
+
+            // 5 kt half-barb
+            if (rem >= 5 && pos > 2f)
+            {
+                if (roundedKt == 5)
+                    pos = staffLen - 4.5f;
+                PointF pBase = new PointF(origin.X + ux * pos, origin.Y + uy * pos);
+                PointF pEnd = new PointF(pBase.X + px * 5.8f + ux * 1.4f, pBase.Y + py * 5.8f + uy * 1.4f);
+                g.DrawLine(haloPen, pBase, pEnd);
+                g.DrawLine(pen, pBase, pEnd);
+            }
+        }
+
+        public static Color GetPrecipColor(double mm)
+        {
+            return GetValueColor(mm, WeatherParameter.TotalPrecipitation, false);
+        }
+
+        public static double[] GetLegendStops(WeatherParameter param, bool windInMs = false)
         {
             switch (param)
             {
@@ -772,7 +922,9 @@ namespace MeteoSrazky
                     return new double[] { 0, 10, 25, 40, 55, 70, 85, 95 };
                 case WeatherParameter.WindGusts10m:
                 case WeatherParameter.WindSpeed10m:
-                    return new double[] { 10, 20, 30, 40, 50, 65, 80, 100 };
+                    return windInMs
+                        ? new double[] { 3, 6, 9, 12, 15, 18, 22, 28 }
+                        : new double[] { 10, 20, 30, 40, 50, 65, 80, 100 };
                 case WeatherParameter.Cape:
                     return new double[] { 0, 100, 300, 600, 1000, 1500, 2200, 3000 };
                 case WeatherParameter.FreezingLevelHeight:
@@ -784,7 +936,7 @@ namespace MeteoSrazky
             }
         }
 
-        public static Color GetValueColor(double val, WeatherParameter param)
+        public static Color GetValueColor(double val, WeatherParameter param, bool windInMs = false)
         {
             switch (param)
             {
@@ -825,12 +977,13 @@ namespace MeteoSrazky
 
                 case WeatherParameter.WindGusts10m:
                 case WeatherParameter.WindSpeed10m:
-                    if (val < 20.0) return Color.FromArgb(220, 252, 231);
-                    if (val < 35.0) return Color.FromArgb(134, 239, 172);
-                    if (val < 50.0) return Color.FromArgb(253, 224, 71);
-                    if (val < 65.0) return Color.FromArgb(251, 146, 60);
-                    if (val < 80.0) return Color.FromArgb(239, 68, 68);
-                    if (val < 100.0) return Color.FromArgb(192, 38, 211);
+                    double kmh = windInMs ? (val * 3.6) : val;
+                    if (kmh < 20.0) return Color.FromArgb(220, 252, 231);
+                    if (kmh < 35.0) return Color.FromArgb(134, 239, 172);
+                    if (kmh < 50.0) return Color.FromArgb(253, 224, 71);
+                    if (kmh < 65.0) return Color.FromArgb(251, 146, 60);
+                    if (kmh < 80.0) return Color.FromArgb(239, 68, 68);
+                    if (kmh < 100.0) return Color.FromArgb(192, 38, 211);
                     return Color.FromArgb(126, 34, 206);
 
                 case WeatherParameter.Cape:

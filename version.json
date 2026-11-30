@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "downloadUrl": "https://github.com/tomkvapil/MeteoBarbucha/releases/latest/download/MeteoBarbucha.exe",
-  "notes": "Verze 1.4.0: Mapa pravděpodobnostní shody modelů, medián a percentily P10/P90, klouzavé úhrny 1–24 h, tabulka 206 ORP, parametry CAPE / hladina 0 °C / rosný bod, rozšířený termodiagram (13 hladin + indexy LCL, KI, TT, LI, CAPE), prahy ČHMÚ, přehledné okno Nastavení, šifrování klíčů DPAPI a offline režim."
+  "notes": "Verze 1.4.1: Větší mapy v Multi-view, vítr v m/s (s přepínačem na km/h) a meteorologické praporky směru větru, agregace Minimum v oblasti, 2písmenné zkratky krajů (PH, SC, ZL...), výchozí výstraha jen pro UTCI, seřazení modelů (lokální + globální) před vypočtené veličiny v šedém rámečku a vylepšené ovládání časové osy a kurzorových štítků."
 }

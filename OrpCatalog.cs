@@ -260,7 +260,7 @@ namespace MeteoSrazky
                 for (int s = 0; s < OfficialOrpSeeds.Length; s++)
                 {
                     var seed = OfficialOrpSeeds[s];
-                    string reg = CzechData.FindRegionCode(seed.Lat, seed.Lon) ?? "STC";
+                    string reg = CzechData.FindRegionCode(seed.Lat, seed.Lon) ?? "SC";
                     var info = new OrpAreaInfo
                     {
                         Name = seed.Name,
@@ -419,6 +419,10 @@ namespace MeteoSrazky
                     else if (mode == RegionAggregationMode.RegionMax)
                     {
                         rowDict[m.Id] = Math.Round(EnsembleStats.IsBelowThresholdWarning(result.Parameter) ? min : max, 2);
+                    }
+                    else if (mode == RegionAggregationMode.RegionMin)
+                    {
+                        rowDict[m.Id] = Math.Round(min, 2);
                     }
                     else
                     {

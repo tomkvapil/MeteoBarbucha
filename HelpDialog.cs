@@ -65,24 +65,25 @@ namespace MeteoSrazky
             AppendHeading(rtb, "1. Rychlý postup a šetrný start bez automatického stahování", 11.5f);
             AppendText(rtb,
                 "1) Po spuštění nejsou záměrně zaškrtnuty žádné modely a nic se nestahuje, aby se šetřily limity otevřených API.\n" +
-                "2) Zaškrtněte požadované modely (nebo klikněte na rychlou předvolbu Hi-Res, Globální, Alt. zdroje či Vše) a stiskněte „Stáhnout data a spočítat“.\n" +
-                "   • Probíhající stahování ukazuje přesný postup a lze jej kdykoli přerušit tlačítkem „✕ Zrušit“.\n" +
-                "   • Jakmile proběhne první stažení, každá další změna parametru již automaticky načte data pro vybrané modely (s 500ms prodlevou a využitím 12h mezipaměti).\n" +
-                "3) Všechna období v režimu „Horizont dopředu“ začínají od aktuální celé hodiny (+24 až +168 h), takže se srážky i teploty porovnávají napříč všemi zdroji nad identickým časovým úsekem.\n\n");
+                "2) Modely jsou přehledně rozděleny na lokální/regionální (ALADIN, ICON-D2, ICON-EU, ARPEGE) a globální/alternativní (ECMWF, GFS, GEM, UKMO, JMA, MET Norway, Bright Sky).\n" +
+                "3) Zaškrtněte požadované modely (nebo klikněte na rychlou předvolbu Hi-Res, Globální, Alt. zdroje či Vše) a stiskněte „Stáhnout data a spočítat“.\n" +
+                "   • Jakmile proběhne první stažení, každá další změna parametru již automaticky načte data pro vybrané modely.\n" +
+                "4) Všechna období v režimu „Horizont dopředu“ začínají od aktuální celé hodiny (+24 až +168 h), takže se data porovnávají nad identickým časovým úsekem.\n" +
+                "5) Výpočet za kraj / ORP podporuje Průměr, Maximum, Minimum i hodnotu ve správním městě. Kraje mají přehledné 2písmenné zkratky (PH, SC, JC, PL, KV, UL, LB, HK, PA, VY, JM, OL, ZL, MS).\n\n");
 
-            AppendHeading(rtb, "2. Pravděpodobnostní shoda, percentily, klouzavé úhrny a ORP", 11.5f);
+            AppendHeading(rtb, "2. Vítr (m/s, km/h, praporky), Výstrahy, Shoda a ORP", 11.5f);
             AppendText(rtb,
-                "• Mapa a sloupec Shoda modelů (%): Ukazuje procento modelů překračujících zvolený práh (např. ≥ 30 mm u srážek nebo ≤ −12 °C u minimální teploty). Tlačítko „Prahy ČHMÚ ▾“ nabízí přednastavené stupně nebezpečí.\n" +
-                "• Medián (P50) a percentily P10 / P90: Robustní statistiky odolné vůči odlehlým běhům jednotlivých modelů v tabulkách, mapách i ve stínovaném pásmu meteogramu.\n" +
-                "• Klouzavý úhrn / okno (1h, 3h, 6h, 12h, 24h): Okamžitě bez síťového dotazu přepočítá maximální krátkodobou intenzitu nebo klouzavý úhrn v rámci zvoleného období.\n" +
-                "• Záložka Tabulka ORP (206 obcí): Hodnoty pro všech 206 obcí s rozšířenou působností z vyhlazeného pole mapy, s vyhledáváním, filtrem nadprahové shody, řazením podle libovolného sloupce, exportem do CSV a dvojklikem pro otevření meteogramu.\n" +
-                "• Kontrola stáří běhu a odvozených veličin: Modely se stářím běhu > 12 hodin jsou zvýrazněny oranžovým varováním (⚠ >12h). Dopočtené veličiny u alternativních zdrojů jsou označeny symbolem * a poznámkou v hlavičce mapy.\n\n");
+                "• Vítr a nárazy větru: Výchozí jednotkou je m/s s možností okamžitého přepnutí na km/h vedle výběru parametru. Mapy větru vykreslují také standardní meteorologické praporky směru a rychlosti větru a v popisku pod kurzorem ukazují i směr (např. SZ 310°).\n" +
+                "• Výstraha ≥ / ≤: Automaticky se zapíná pouze u parametru UTCI; u oblačnosti je výstraha vypnutá. Pro ostatní parametry (srážky, vítr, sníh, teploty, CAPE) ji lze kdykoli zapnout ručně nebo přes tlačítko „Prahy ČHMÚ ▾“.\n" +
+                "• Pořadí a odlišení map: V Multi-view i výběru map jsou vždy nejprve zobrazeny jednotlivé modely (tmavě modrá hlavička) a na konci vypočtené souhrnné veličiny (Medián P50, P10, P90, Průměr, Extrém, Rozptyl, Shoda modelů) v šedém rámečku.\n" +
+                "• Klouzavý úhrn / okno (1h–24h) a Tabulka ORP (206 obcí): Okamžitý přepočet krátkodobých intenzit i detailní tabulka pro všech 206 ORP s vyhledáváním, řazením a CSV exportem.\n\n");
 
-            AppendHeading(rtb, "3. Konvekční parametry, Termodiagram a Časová osa", 11.5f);
+            AppendHeading(rtb, "3. Konvekční parametry, Termodiagram, Časová osa a Mapy", 11.5f);
             AppendText(rtb,
-                "• 13 parametrů: Srážky, Sníh, T2m Max/Min, T850, Rosný bod 2m, Oblačnost, Nárazy a Rychlost větru 10m, CAPE (J/kg), Výška nulové izotermy (m n. m.), UTCI a Significant Weather.\n" +
-                "• Rozšířený předpovědní termodiagram (Skew-T / Emagram): U parametru Significant Weather otevře kliknutí na mapu jednotlivého modelu vertikální sondáž ve 13 hladinách (1000–200 hPa) se suchými adiabatami a panelem indexů (LCL, K-Index, Total Totals, Lifted Index, CAPE, hladina 0 °C). Pokud přízemní zdroj nemá výškové hladiny, diagram transparentně uvede použitý výškový model.\n" +
-                "• Klávesové zkratky časové osy: Mezerník spustí/pozastaví animaci (▶ Přehrát / ⏸ Pauza), šipky ← / → (v záložce Výběr oblast Alt+← / Alt+→) krokují po hodinách.\n\n");
+                "• 13 parametrů včetně CAPE (J/kg), Výšky nulové izotermy (m n. m.) a Rosného bodu 2m (°C).\n" +
+                "• Rozšířený předpovědní termodiagram (Skew-T / Emagram): U parametru Significant Weather otevře kliknutí na mapu jednotlivého modelu vertikální sondáž ve 13 hladinách (1000–200 hPa) s panelem indexů (LCL, K-Index, Total Totals, Lifted Index, CAPE, hladina 0 °C).\n" +
+                "• Časová osa: Pokud je aktivní časový posuvník (kliknete na něj), šipky ← / → posouvají přímo časové kroky místo mapy; Mezerník spouští/pozastavuje animaci (▶ Přehrát / ⏸ Pauza).\n" +
+                "• Chytré plovoucí popisky: Při najetí myší na východní či okrajové oblasti ČR (např. ZL, MS) se popisek automaticky odkloní od kurzoru, aby nezakrýval hodnoty.\n\n");
 
             AppendHeading(rtb, "4. Okno ⚙ Nastavení, šifrování klíčů, offline záloha a diagnostika", 11.5f);
             AppendText(rtb,

@@ -15,6 +15,7 @@ namespace MeteoSrazky
         public int ParamIndex { get; set; }
         public int AutoHoursIndex { get; set; }
         public bool AutoRunEnabled { get; set; }
+        public bool WindUseKmh { get; set; }
         public int DataSourceIndex { get; set; }
         public string UpdateManifestUrl { get; set; }
         public double UtciWarningThreshold { get; set; }
@@ -140,6 +141,7 @@ namespace MeteoSrazky
                     ParamIndex = settings.ParamIndex,
                     AutoHoursIndex = settings.AutoHoursIndex,
                     AutoRunEnabled = settings.AutoRunEnabled,
+                    WindUseKmh = settings.WindUseKmh,
                     DataSourceIndex = settings.DataSourceIndex,
                     UpdateManifestUrl = settings.UpdateManifestUrl,
                     UtciWarningThreshold = settings.UtciWarningThreshold,

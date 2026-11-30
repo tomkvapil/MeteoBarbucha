@@ -35,6 +35,7 @@ namespace MeteoSrazky
 
         // Sidebar operational controls
         private ComboBox _cmbParam;
+        private ComboBox _cmbWindUnit;
         private ComboBox _cmbRollingWindow;
         private CheckBox _chkWarn;
         private NumericUpDown _numWarn;
@@ -204,17 +205,48 @@ namespace MeteoSrazky
 
             int y = 10;
 
-            var lblParam = new Label { Text = "Parametr předpovědi:", Font = new Font("Segoe UI", 9.2f, FontStyle.Bold), Location = new Point(14, y), AutoSize = true };
+            var lblParam = new Label { Text = "Parametr předpovědi (a jednotka větru):", Font = new Font("Segoe UI", 9.2f, FontStyle.Bold), Location = new Point(14, y), AutoSize = true };
             y += 20;
             _cmbParam = new ComboBox
             {
                 Location = new Point(14, y),
-                Width = 294,
+                Width = 224,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             foreach (var p in CzechData.AvailableParameters)
                 _cmbParam.Items.Add(p);
             _cmbParam.SelectedIndex = 0;
+
+            _cmbWindUnit = new ComboBox
+            {
+                Location = new Point(244, y),
+                Width = 64,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Enabled = false
+            };
+            _cmbWindUnit.Items.AddRange(new object[] { "m/s", "km/h" });
+            _cmbWindUnit.SelectedIndex = 0;
+            _cmbWindUnit.SelectedIndexChanged += (s, e) =>
+            {
+                if (_suppressAutoFetch) return;
+                bool toMs = IsWindInMs();
+                var p = GetSelectedParameter();
+                if (p == WeatherParameter.WindSpeed10m || p == WeatherParameter.WindGusts10m)
+                {
+                    _suppressAutoFetch = true;
+                    try
+                    {
+                        double scaled = toMs ? ((double)_numWarn.Value / 3.6) : ((double)_numWarn.Value * 3.6);
+                        _numWarn.Value = Math.Max(_numWarn.Minimum, Math.Min(_numWarn.Maximum, (decimal)Math.Round(scaled, 1)));
+                    }
+                    finally { _suppressAutoFetch = false; }
+                }
+                if (_lastResult != null && (_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m))
+                {
+                    WeatherService.ConvertWindUnits(_lastResult, toMs);
+                    RefreshAllViewsFromLastResult();
+                }
+            };
 
             var paramDebounceTimer = new System.Windows.Forms.Timer { Interval = 500 };
             paramDebounceTimer.Tick += async (s, e) =>
@@ -307,7 +339,8 @@ namespace MeteoSrazky
             _cmbAggMode.Items.AddRange(new object[]
             {
                 "Průměr v oblasti (ze sítě ČR)",
-                "Maximum / extrém v oblasti (ze sítě ČR)",
+                "Maximum v oblasti (ze sítě ČR)",
+                "Minimum v oblasti (ze sítě ČR)",
                 "Správní město (1 bod)"
             });
             _cmbAggMode.SelectedIndex = 0;
@@ -490,7 +523,7 @@ namespace MeteoSrazky
 
             sidebar.Controls.AddRange(new Control[]
             {
-                lblParam, _cmbParam,
+                lblParam, _cmbParam, _cmbWindUnit,
                 lblWin, _cmbRollingWindow,
                 _chkWarn, _numWarn, _btnWarnPresets,
                 lblAgg, _cmbAggMode,
@@ -972,10 +1005,15 @@ namespace MeteoSrazky
             _lblSettingsSummary.Text = "Zdroj: " + dsName + autoPart;
         }
 
+        private bool IsWindInMs()
+        {
+            return _cmbWindUnit == null || _cmbWindUnit.SelectedIndex != 1;
+        }
+
         private void ShowWarningPresetsMenu()
         {
             var menu = new ContextMenuStrip();
-            var presets = CzechData.GetWarningPresets(GetSelectedParameter());
+            var presets = CzechData.GetWarningPresets(GetSelectedParameter(), IsWindInMs());
             foreach (var p in presets)
             {
                 var preset = p;
@@ -1139,7 +1177,8 @@ namespace MeteoSrazky
         private RegionAggregationMode GetSelectedAggMode()
         {
             if (_cmbAggMode.SelectedIndex == 1) return RegionAggregationMode.RegionMax;
-            if (_cmbAggMode.SelectedIndex == 2) return RegionAggregationMode.PointValue;
+            if (_cmbAggMode.SelectedIndex == 2) return RegionAggregationMode.RegionMin;
+            if (_cmbAggMode.SelectedIndex == 3) return RegionAggregationMode.PointValue;
             return RegionAggregationMode.RegionAverage;
         }
 
@@ -1267,17 +1306,27 @@ namespace MeteoSrazky
             _suppressAutoFetch = true;
             try
             {
+                bool isWind = (p == WeatherParameter.WindSpeed10m || p == WeatherParameter.WindGusts10m);
+                if (_cmbWindUnit != null)
+                    _cmbWindUnit.Enabled = isWind;
+
+                bool warnAllowed = (p != WeatherParameter.CloudCover);
+                _chkWarn.Enabled = warnAllowed;
+                _numWarn.Enabled = warnAllowed;
+                _btnWarnPresets.Enabled = warnAllowed;
+
+                // Auto-enable warning overlay ONLY for UTCI; keep unchecked for CloudCover and other parameters by default
+                _chkWarn.Checked = (p == WeatherParameter.UtciMax);
                 _chkWarn.Text = EnsembleStats.IsBelowThresholdWarning(p) ? "Výstraha ≤" : "Výstraha ≥";
 
                 switch (p)
                 {
                     case WeatherParameter.UtciMax:
-                        _chkWarn.Checked = true;
                         _numWarn.Value = 32.0m;
                         break;
                     case WeatherParameter.WindGusts10m:
                     case WeatherParameter.WindSpeed10m:
-                        _numWarn.Value = 65.0m;
+                        _numWarn.Value = IsWindInMs() ? 18.0m : 65.0m;
                         break;
                     case WeatherParameter.TotalPrecipitation:
                         _numWarn.Value = 30.0m;
@@ -1429,7 +1478,7 @@ namespace MeteoSrazky
                 {
                     _lastResult = await _weatherService.FetchPrecipitationAsync(
                         models, days, startHour, endHour, param,
-                        _meteologixApiKey, AppendLog, ct, ds, _openMeteoKeyOrUrl, ReportDownloadProgress);
+                        _meteologixApiKey, AppendLog, ct, ds, _openMeteoKeyOrUrl, ReportDownloadProgress, IsWindInMs());
                     if (ct.IsCancellationRequested) return;
 
                     _resultCache[cacheKey] = _lastResult;
@@ -1595,6 +1644,9 @@ namespace MeteoSrazky
                 if (s.AutoHoursIndex >= 0 && s.AutoHoursIndex < _cmbAutoHoursCount())
                     _autoHoursIndex = s.AutoHoursIndex;
                 _autoRunEnabled = s.AutoRunEnabled;
+                if (_cmbWindUnit != null)
+                    _cmbWindUnit.SelectedIndex = s.WindUseKmh ? 1 : 0;
+                UpdateDefaultWarningForParam();
 
                 if (s.UtciWarningThreshold >= -50 && s.UtciWarningThreshold <= 5000)
                     _numWarn.Value = (decimal)s.UtciWarningThreshold;
@@ -1627,6 +1679,7 @@ namespace MeteoSrazky
                 ForecastDaysIndex = _cmbDays.SelectedIndex,
                 AutoHoursIndex = _autoHoursIndex,
                 AutoRunEnabled = _autoRunEnabled,
+                WindUseKmh = !IsWindInMs(),
                 UtciWarningThreshold = (double)_numWarn.Value
             };
             SettingsManager.Save(s);
@@ -1681,18 +1734,38 @@ namespace MeteoSrazky
             _modelMapKeys.Clear();
             _cmbMapSelect.Items.Clear();
 
+            // 1) Individual weather models FIRST (sorted: local/regional high-res first, then global)
+            foreach (var model in result.Models)
+            {
+                var modelValues = new Dictionary<string, double?>();
+                foreach (var r in CzechData.Regions)
+                {
+                    double? v;
+                    regionalTable[r.Code].TryGetValue(mIdOrModel(model), out v);
+                    modelValues[r.Code] = v;
+                }
+                string title = model.DisplayName;
+                if (EnsembleStats.IsModelRunStale(result, model.Id))
+                    title = "⚠ " + title;
+
+                _modelMapsData[title] = modelValues;
+                _modelMapKeys[title] = model.Id;
+                _cmbMapSelect.Items.Add(title);
+            }
+
+            // 2) Calculated / derived ensemble quantities AT THE END
             string op = EnsembleStats.IsBelowThresholdWarning(result.Parameter) ? "≤" : "≥";
             string thStr = result.EffectiveAgreementThreshold.ToString("0.#", CultureInfo.InvariantCulture) + " " + result.Unit;
 
             var summaryDefs = new[]
             {
-                Tuple.Create("Shoda modelů " + op + " " + thStr + " (%)", EnsembleStats.KeyAgreement),
                 Tuple.Create("Medián modelů (P50)", EnsembleStats.KeyMedian),
-                Tuple.Create("Percentil P90 (horní scénář)", EnsembleStats.KeyP90),
                 Tuple.Create("Percentil P10 (spodní odhad)", EnsembleStats.KeyP10),
+                Tuple.Create("Percentil P90 (horní scénář)", EnsembleStats.KeyP90),
                 Tuple.Create("Průměr všech modelů", EnsembleStats.KeyMean),
                 Tuple.Create("Extrém / Maximum ze všech modelů", EnsembleStats.KeyMax),
-                Tuple.Create("Rozptyl modelů (Max - Min)", EnsembleStats.KeySpread)
+                Tuple.Create("Rozptyl modelů (Max - Min)", EnsembleStats.KeySpread),
+                Tuple.Create("Shoda modelů " + op + " " + thStr + " (%)", EnsembleStats.KeyAgreement)
             };
 
             var rowVals = new List<double>();
@@ -1717,28 +1790,15 @@ namespace MeteoSrazky
                 _cmbMapSelect.Items.Add(def.Item1);
             }
 
-            foreach (var model in result.Models)
-            {
-                var modelValues = new Dictionary<string, double?>();
-                foreach (var r in CzechData.Regions)
-                {
-                    double? v;
-                    regionalTable[r.Code].TryGetValue(model.Id, out v);
-                    modelValues[r.Code] = v;
-                }
-                string title = model.DisplayName;
-                if (EnsembleStats.IsModelRunStale(result, model.Id))
-                    title = "⚠ " + title;
-
-                _modelMapsData[title] = modelValues;
-                _modelMapKeys[title] = model.Id;
-                _cmbMapSelect.Items.Add(title);
-            }
-
             int restoreIdx = prevSelected != null ? _cmbMapSelect.Items.IndexOf(prevSelected) : -1;
-            _cmbMapSelect.SelectedIndex = restoreIdx >= 0 ? restoreIdx : 1; // Default to Medián (P50)
+            _cmbMapSelect.SelectedIndex = restoreIdx >= 0 ? restoreIdx : 0;
 
             PopulateMultiView();
+        }
+
+        private static string mIdOrModel(WeatherModelInfo m)
+        {
+            return m.Id;
         }
 
         private async void PopulateMultiView()
@@ -1798,13 +1858,18 @@ namespace MeteoSrazky
                 _multiViewThumbnails.Add(fullBmp);
 
                 bool stale = EnsembleStats.IsModelRunStale(resultRef, modelKey);
-                Color headerCol = stale ? Color.FromArgb(180, 83, 9) : Color.FromArgb(15, 23, 42);
+                bool isSummary = EnsembleStats.IsSummaryMapKey(modelKey);
+                Color headerCol = stale
+                    ? Color.FromArgb(180, 83, 9)
+                    : (isSummary ? Color.FromArgb(100, 116, 139) : Color.FromArgb(15, 23, 42));
+                Color cardFrameCol = isSummary ? Color.FromArgb(148, 163, 184) : Color.White;
 
                 var card = new Panel
                 {
-                    Size = new Size(400, 278),
-                    Margin = new Padding(8),
-                    BackColor = Color.White,
+                    Size = new Size(550, 376),
+                    Margin = new Padding(10),
+                    Padding = isSummary ? new Padding(2) : Padding.Empty,
+                    BackColor = cardFrameCol,
                     BorderStyle = BorderStyle.FixedSingle,
                     Cursor = Cursors.Hand
                 };
@@ -1842,9 +1907,10 @@ namespace MeteoSrazky
 
                 var areaCard = new Panel
                 {
-                    Size = new Size(400, 278),
-                    Margin = new Padding(8),
-                    BackColor = Color.White,
+                    Size = new Size(550, 376),
+                    Margin = new Padding(10),
+                    Padding = isSummary ? new Padding(2) : Padding.Empty,
+                    BackColor = cardFrameCol,
                     BorderStyle = BorderStyle.FixedSingle
                 };
 
@@ -1980,6 +2046,15 @@ namespace MeteoSrazky
             {
                 valText = CzechData.GetWmoShortLabel(val.Value) + " (" + ((int)Math.Round(val.Value)) + ")";
             }
+            else if (_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m)
+            {
+                valText = val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + _lastResult.Unit;
+                double? dir = !EnsembleStats.IsSummaryMapKey(modelKey)
+                    ? WeatherService.GetGridPointWindDirection(nearest, modelKey, _lastResult.SelectedTimeStepIndex)
+                    : null;
+                if (dir.HasValue)
+                    valText += " (" + CzechData.FormatWindDirectionCardinal(dir.Value) + " " + ((int)Math.Round(dir.Value)) + "°)";
+            }
             else
             {
                 valText = val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + _lastResult.Unit;
@@ -1997,6 +2072,23 @@ namespace MeteoSrazky
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // When the timeline TrackBar is focused/active, arrow keys ALWAYS control the timeline (never pan the map)
+            if (_trkTimeStep != null && _trkTimeStep.Enabled && _trkTimeStep.Focused)
+            {
+                if (keyData == Keys.Left)
+                {
+                    StopTimelinePlayback();
+                    _trkTimeStep.Value = Math.Max(_trkTimeStep.Minimum, _trkTimeStep.Value - 1);
+                    return true;
+                }
+                if (keyData == Keys.Right)
+                {
+                    StopTimelinePlayback();
+                    _trkTimeStep.Value = Math.Min(_trkTimeStep.Maximum, _trkTimeStep.Value + 1);
+                    return true;
+                }
+            }
+
             // Keyboard shortcuts for timeline when focus is not inside a text/number editor
             if (!(ActiveControl is TextBoxBase) && !(ActiveControl is NumericUpDown) && !(ActiveControl is ComboBox))
             {
@@ -2027,6 +2119,9 @@ namespace MeteoSrazky
         protected override void OnKeyDown(KeyEventArgs e)
         {
             base.OnKeyDown(e);
+            if (_trkTimeStep != null && _trkTimeStep.Focused)
+                return;
+
             if (_tabs != null && _tabs.SelectedTab == _tabArea && !(ActiveControl is TextBoxBase))
             {
                 if (e.KeyCode == Keys.Add || e.KeyCode == Keys.Oemplus)
@@ -2152,7 +2247,7 @@ namespace MeteoSrazky
         {
             Color bg = isAgreementCol
                 ? MapRenderer.GetAgreementColor(val)
-                : MapRenderer.GetValueColor(val, result.Parameter);
+                : MapRenderer.GetValueColor(val, result.Parameter, result.WindInMs);
             Color fg = MapRenderer.GetIdealTextColor(bg);
             cell.Style.BackColor = bg;
             cell.Style.ForeColor = fg;
@@ -2421,7 +2516,7 @@ namespace MeteoSrazky
         private static void SetNumericSortableCell(DataGridViewCell cell, double val, ForecastResult result, bool isAgree)
         {
             cell.Value = Math.Round(val, 1);
-            Color bg = isAgree ? MapRenderer.GetAgreementColor(val) : MapRenderer.GetValueColor(val, result.Parameter);
+            Color bg = isAgree ? MapRenderer.GetAgreementColor(val) : MapRenderer.GetValueColor(val, result.Parameter, result.WindInMs);
             cell.Style.BackColor = bg;
             cell.Style.ForeColor = MapRenderer.GetIdealTextColor(bg);
             if (!isAgree && result.WarningThreshold.HasValue && EnsembleStats.ExceedsThreshold(val, result.WarningThreshold.Value, result.Parameter))

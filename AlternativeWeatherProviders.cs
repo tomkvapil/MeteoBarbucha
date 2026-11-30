@@ -33,6 +33,7 @@ namespace MeteoSrazky
             public double? DewPointC;
             public double? WindKmh;
             public double? GustKmh;
+            public double? WindDirDeg;
             public double? CloudPct;
             public double? PrecipMm;
             public double? SnowCm;
@@ -48,6 +49,8 @@ namespace MeteoSrazky
             public Dictionary<string, List<HourlyRecord>> RecordsByModel = new Dictionary<string, List<HourlyRecord>>();
             public Dictionary<string, double?> AggValueByModel = new Dictionary<string, double?>();
             public Dictionary<string, double?[]> SeriesByModel = new Dictionary<string, double?[]>();
+            public Dictionary<string, double?> WindDirByModel = new Dictionary<string, double?>();
+            public Dictionary<string, double?[]> WindDirSeriesByModel = new Dictionary<string, double?[]>();
         }
 
         public static List<WeatherModelInfo> GetDefaultAlternativeModels()
@@ -266,6 +269,7 @@ namespace MeteoSrazky
                 await Task.WhenAll(tasks).ConfigureAwait(false);
 
                 int validSamples = 0;
+                bool isWindParam = (paramInfo.Parameter == WeatherParameter.WindSpeed10m || paramInfo.Parameter == WeatherParameter.WindGusts10m);
                 foreach (var sp in samples)
                 {
                     List<HourlyRecord> recs;
@@ -275,8 +279,23 @@ namespace MeteoSrazky
                     double? aggVal = EvaluateWindowAggregate(recs, windowStart, windowEnd, paramInfo);
                     double?[] series = EvaluateTimelineSeries(recs, result.TimeSteps, paramInfo);
 
+                    if (isWindParam && result.WindInMs)
+                    {
+                        if (aggVal.HasValue) aggVal = Math.Round(aggVal.Value / 3.6, 2);
+                        if (series != null)
+                        {
+                            for (int si = 0; si < series.Length; si++)
+                                if (series[si].HasValue) series[si] = Math.Round(series[si].Value / 3.6, 2);
+                        }
+                    }
+
                     sp.AggValueByModel[model.Id] = aggVal;
                     sp.SeriesByModel[model.Id] = series;
+                    if (isWindParam)
+                    {
+                        sp.WindDirByModel[model.Id] = EvaluatePeakWindDirection(recs, windowStart, windowEnd, paramInfo.Parameter);
+                        sp.WindDirSeriesByModel[model.Id] = EvaluateWindDirectionSeries(recs, result.TimeSteps);
+                    }
                     if (aggVal.HasValue)
                         validSamples++;
                 }
@@ -327,6 +346,17 @@ namespace MeteoSrazky
                         double?[] ser;
                         samples[i].SeriesByModel.TryGetValue(model.Id, out ser);
                         result.GridPoints[i].ModelSeries[model.Id] = ser;
+
+                        if (isWindParam)
+                        {
+                            double? wd;
+                            samples[i].WindDirByModel.TryGetValue(model.Id, out wd);
+                            result.GridPoints[i].WindDirectionValues[model.Id] = wd;
+
+                            double?[] wds;
+                            samples[i].WindDirSeriesByModel.TryGetValue(model.Id, out wds);
+                            result.GridPoints[i].WindDirectionSeries[model.Id] = wds;
+                        }
                     }
                 }
                 else
@@ -597,6 +627,44 @@ namespace MeteoSrazky
             return series;
         }
 
+        private static double? EvaluatePeakWindDirection(List<HourlyRecord> recs, DateTime startLocal, DateTime endLocal, WeatherParameter param)
+        {
+            double maxSpd = double.MinValue;
+            double? bestDir = null;
+            foreach (var r in recs)
+            {
+                if (r.LocalHour < startLocal || r.LocalHour > endLocal || !r.WindDirDeg.HasValue)
+                    continue;
+                double? v = GetRecordParameterValue(r, param);
+                if (v.HasValue && v.Value >= maxSpd)
+                {
+                    maxSpd = v.Value;
+                    bestDir = Math.Round(r.WindDirDeg.Value, 1);
+                }
+            }
+            return bestDir;
+        }
+
+        private static double?[] EvaluateWindDirectionSeries(List<HourlyRecord> recs, List<string> timeSteps)
+        {
+            if (timeSteps == null || timeSteps.Count == 0) return null;
+            var byHour = new Dictionary<string, HourlyRecord>();
+            foreach (var r in recs)
+            {
+                string key = r.LocalHour.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
+                if (!byHour.ContainsKey(key))
+                    byHour[key] = r;
+            }
+            var series = new double?[timeSteps.Count];
+            for (int i = 0; i < timeSteps.Count; i++)
+            {
+                HourlyRecord hr;
+                if (byHour.TryGetValue(timeSteps[i], out hr) && hr.WindDirDeg.HasValue)
+                    series[i] = Math.Round(hr.WindDirDeg.Value, 1);
+            }
+            return series;
+        }
+
         private static double? ComputeDewPointC(double? tempC, double? rhPct)
         {
             if (!tempC.HasValue || !rhPct.HasValue) return null;
@@ -670,6 +738,7 @@ namespace MeteoSrazky
                 double? cloudPct = ReadDouble(details, "cloud_area_fraction");
                 double? wsMs = ReadDouble(details, "wind_speed");
                 double? wgMs = ReadDouble(details, "wind_speed_of_gust");
+                double? windDir = ReadDouble(details, "wind_from_direction");
                 double? windKmh = wsMs.HasValue ? (double?)Math.Round(wsMs.Value * 3.6, 2) : null;
                 double? gustKmh = wgMs.HasValue ? (double?)Math.Round(wgMs.Value * 3.6, 2) : null;
 
@@ -709,6 +778,7 @@ namespace MeteoSrazky
                         DewPointC = dewC,
                         WindKmh = windKmh,
                         GustKmh = gustKmh,
+                        WindDirDeg = windDir,
                         CloudPct = cloudPct,
                         PrecipMm = slotPrecip,
                         SnowCm = slotSnow,
@@ -772,6 +842,7 @@ namespace MeteoSrazky
                 double? dewC = ReadDouble(w, "dew_point") ?? ComputeDewPointC(tempC, rhPct);
                 double? windKmh = ReadDouble(w, "wind_speed");
                 double? gustKmh = ReadDouble(w, "wind_gust_speed");
+                double? windDir = ReadDouble(w, "wind_direction");
                 double? cloudPct = ReadDouble(w, "cloud_cover");
                 double? precipMm = ReadDouble(w, "precipitation");
                 double? solarKwh = ReadDouble(w, "solar");
@@ -789,6 +860,7 @@ namespace MeteoSrazky
                     DewPointC = dewC,
                     WindKmh = windKmh,
                     GustKmh = gustKmh,
+                    WindDirDeg = windDir,
                     CloudPct = cloudPct,
                     PrecipMm = precipMm,
                     SnowCm = snowCm,

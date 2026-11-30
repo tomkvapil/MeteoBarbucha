@@ -89,6 +89,7 @@ namespace MeteoSrazky
     {
         RegionAverage,
         RegionMax,
+        RegionMin,
         PointValue
     }
 
@@ -109,12 +110,16 @@ namespace MeteoSrazky
         public Dictionary<string, double?> ModelValues { get; set; }
         public Dictionary<string, double?> BaseModelValues { get; set; }
         public Dictionary<string, double?[]> ModelSeries { get; set; }
+        public Dictionary<string, double?> WindDirectionValues { get; set; }
+        public Dictionary<string, double?[]> WindDirectionSeries { get; set; }
 
         public GeoGridPoint()
         {
             ModelValues = new Dictionary<string, double?>();
             BaseModelValues = new Dictionary<string, double?>();
             ModelSeries = new Dictionary<string, double?[]>();
+            WindDirectionValues = new Dictionary<string, double?>();
+            WindDirectionSeries = new Dictionary<string, double?[]>();
         }
     }
 
@@ -125,6 +130,7 @@ namespace MeteoSrazky
         public int RollingWindowHours { get; set; }
         public WeatherParameter Parameter { get; set; }
         public string Unit { get; set; }
+        public bool WindInMs { get; set; }
         public string DataSourceLabel { get; set; }
         public bool IsOfflineFallback { get; set; }
         public DateTime OfflineCachedAt { get; set; }
