@@ -43,7 +43,10 @@ namespace MeteoSrazky
         private ComboBox _cmbAggMode;
         private RadioButton _rbDays;
         private RadioButton _rbHours;
+        private RadioButton _rbPresets;
         private ComboBox _cmbDays;
+        private ComboBox _cmbPresetGroup;
+        private ComboBox _cmbPresetItem;
         private DateTimePicker _dtpStart;
         private DateTimePicker _dtpEnd;
         private Label _lblHourRange;
@@ -62,6 +65,7 @@ namespace MeteoSrazky
         private TrackBar _trkTimeStep;
         private Label _lblTimeStep;
         private Button _btnPlayTimeline;
+        private ComboBox _cmbPlaySpeed;
         private TabControl _tabs;
         private DataGridView _grid;
 
@@ -75,6 +79,12 @@ namespace MeteoSrazky
         private ComboBox _cmbMapSelect;
         private Label _lblSelectMap;
         private ZoomablePictureBox _picMap;
+        private Label _lblOd;
+        private Label _lblDo;
+        private int _periodAnchorY;
+        private Label _lblModelsHeader;
+        private LinkLabel _lnkHiRes, _lnkGlobal, _lnkAlt, _lnkAll, _lnkNone;
+        private LinkLabel _lnkSettingsSidebar;
         private FlowLayoutPanel _multiViewPanel;
         private Button _btnBackToMultiView;
         private Button _btnResetZoom;
@@ -86,7 +96,32 @@ namespace MeteoSrazky
         private float _areaZoom = 1.0f;
         private PointF _areaPan = PointF.Empty;
         private bool _syncingAreaView;
-        private readonly List<Bitmap> _multiViewThumbnails = new List<Bitmap>();
+
+        private class BufferedFlowLayoutPanel : FlowLayoutPanel
+        {
+            public BufferedFlowLayoutPanel()
+            {
+                DoubleBuffered = true;
+            }
+        }
+
+        private class MultiViewCardSlot
+        {
+            public string ModelKey;
+            public Panel MultiCard;
+            public Label MultiTitle;
+            public PictureBox MultiPic;
+            public Panel AreaCard;
+            public Label AreaTitle;
+            public ZoomablePictureBox AreaPic;
+        }
+
+        private readonly List<MultiViewCardSlot> _cardSlots = new List<MultiViewCardSlot>();
+        private string _lastCardSignature = "";
+        private readonly List<Bitmap> _activeDisplayedBitmaps = new List<Bitmap>();
+        private readonly Dictionary<string, List<Tuple<string, string, Bitmap>>> _frameCache = new Dictionary<string, List<Tuple<string, string, Bitmap>>>();
+        private readonly List<string> _frameCacheOrder = new List<string>();
+        private readonly object _frameRenderLock = new object();
 
         // Log & Status
         private TextBox _txtLog;
@@ -102,6 +137,7 @@ namespace MeteoSrazky
             FormClosing += (s, e) =>
             {
                 StopTimelinePlayback();
+                ClearFrameCache();
                 SaveCurrentSettings();
             };
             Shown += async (s, e) => await CheckForUpdatesOnStartupAsync();
@@ -116,6 +152,14 @@ namespace MeteoSrazky
             Font = new Font("Segoe UI", 9.5f);
             BackColor = Color.FromArgb(241, 245, 249);
             KeyPreview = true;
+            try
+            {
+                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            }
+            catch
+            {
+                // Ignore if executable icon cannot be extracted
+            }
 
             // Top Header
             var header = new Panel
@@ -380,7 +424,8 @@ namespace MeteoSrazky
             y += 23;
 
             DateTime nowHour = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
-            var lblOd = new Label { Text = "Od:", Location = new Point(28, y + 3), AutoSize = true };
+            _periodAnchorY = y;
+            _lblOd = new Label { Text = "Od:", Location = new Point(28, y + 3), AutoSize = true };
             _dtpStart = new DateTimePicker
             {
                 Location = new Point(62, y),
@@ -392,7 +437,7 @@ namespace MeteoSrazky
             };
             y += 26;
 
-            var lblDo = new Label { Text = "Do:", Location = new Point(28, y + 3), AutoSize = true };
+            _lblDo = new Label { Text = "Do:", Location = new Point(28, y + 3), AutoSize = true };
             _dtpEnd = new DateTimePicker
             {
                 Location = new Point(62, y),
@@ -416,24 +461,61 @@ namespace MeteoSrazky
 
             _rbDays.CheckedChanged += (s, e) => UpdatePeriodModeUi();
             _rbHours.CheckedChanged += (s, e) => UpdatePeriodModeUi();
+
+            _rbPresets = new RadioButton
+            {
+                Text = "Předpovědi:",
+                Location = new Point(14, y),
+                AutoSize = true
+            };
+            _cmbPresetGroup = new ComboBox
+            {
+                Location = new Point(114, y - 2),
+                Width = 194,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Enabled = false
+            };
+            foreach (var grp in ForecastPeriodPresets.GetGroups())
+                _cmbPresetGroup.Items.Add(grp);
+            _cmbPresetGroup.SelectedIndex = 0;
+            y += 25;
+
+            _cmbPresetItem = new ComboBox
+            {
+                Location = new Point(28, y),
+                Width = 280,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Enabled = false
+            };
+            PopulatePresetSubItems();
+            y += 26;
+
+            _rbPresets.CheckedChanged += (s, e) => UpdatePeriodModeUi();
+            _cmbPresetGroup.SelectedIndexChanged += (s, e) =>
+            {
+                PopulatePresetSubItems();
+                UpdateHourRangeLabel();
+            };
+            _cmbPresetItem.SelectedIndexChanged += (s, e) => UpdateHourRangeLabel();
+
             _dtpStart.ValueChanged += (s, e) => UpdateHourRangeLabel();
             _dtpEnd.ValueChanged += (s, e) => UpdateHourRangeLabel();
 
-            var lblModels = new Label { Text = "Meteorologické modely:", Font = new Font("Segoe UI", 9.2f, FontStyle.Bold), Location = new Point(14, y), AutoSize = true };
+            _lblModelsHeader = new Label { Text = "Meteorologické modely:", Font = new Font("Segoe UI", 9.2f, FontStyle.Bold), Location = new Point(14, y), AutoSize = true };
             y += 20;
 
             // Preset links row for quick model group selection
-            var lnkHiRes = new LinkLabel { Text = "Hi-Res", Location = new Point(14, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
-            var lnkGlobal = new LinkLabel { Text = "Globální", Location = new Point(64, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
-            var lnkAlt = new LinkLabel { Text = "Alt. zdroje", Location = new Point(122, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
-            var lnkAll = new LinkLabel { Text = "Vše", Location = new Point(202, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
-            var lnkNone = new LinkLabel { Text = "Nic", Location = new Point(236, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
+            _lnkHiRes = new LinkLabel { Text = "Hi-Res", Location = new Point(14, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
+            _lnkGlobal = new LinkLabel { Text = "Globální", Location = new Point(64, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
+            _lnkAlt = new LinkLabel { Text = "Alt. zdroje", Location = new Point(122, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
+            _lnkAll = new LinkLabel { Text = "Vše", Location = new Point(202, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
+            _lnkNone = new LinkLabel { Text = "Nic", Location = new Point(236, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
 
-            lnkHiRes.Click += (s, e) => SelectModelPreset("hires");
-            lnkGlobal.Click += (s, e) => SelectModelPreset("global");
-            lnkAlt.Click += (s, e) => SelectModelPreset("alt");
-            lnkAll.Click += (s, e) => SetAllModelsChecked(true);
-            lnkNone.Click += (s, e) => SetAllModelsChecked(false);
+            _lnkHiRes.Click += (s, e) => SelectModelPreset("hires");
+            _lnkGlobal.Click += (s, e) => SelectModelPreset("global");
+            _lnkAlt.Click += (s, e) => SelectModelPreset("alt");
+            _lnkAll.Click += (s, e) => SetAllModelsChecked(true);
+            _lnkNone.Click += (s, e) => SetAllModelsChecked(false);
             y += 19;
 
             _chkModels = new CheckedListBox
@@ -502,14 +584,14 @@ namespace MeteoSrazky
             _btnSaveAll.Click += (s, e) => SaveAllResults(true);
             y += 40;
 
-            var lnkSettingsSidebar = new LinkLabel
+            _lnkSettingsSidebar = new LinkLabel
             {
                 Text = "⚙ Zdroj dat, API klíče, cache a automatika...",
                 Location = new Point(14, y),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.6f, FontStyle.Bold)
             };
-            lnkSettingsSidebar.Click += (s, e) => OpenSettingsDialog();
+            _lnkSettingsSidebar.Click += (s, e) => OpenSettingsDialog();
             y += 19;
 
             _lblSettingsSummary = new Label
@@ -527,10 +609,12 @@ namespace MeteoSrazky
                 lblWin, _cmbRollingWindow,
                 _chkWarn, _numWarn, _btnWarnPresets,
                 lblAgg, _cmbAggMode,
-                lblHorizont, _rbDays, _cmbDays, _rbHours, lblOd, _dtpStart, lblDo, _dtpEnd, _lblHourRange,
-                lblModels, lnkHiRes, lnkGlobal, lnkAlt, lnkAll, lnkNone, _chkModels,
-                _btnCancelFetch, _btnRun, _btnSaveAll, lnkSettingsSidebar, _lblSettingsSummary
+                lblHorizont, _rbDays, _cmbDays, _rbHours, _lblOd, _dtpStart, _lblDo, _dtpEnd, _lblHourRange, _rbPresets, _cmbPresetGroup, _cmbPresetItem,
+                _lblModelsHeader, _lnkHiRes, _lnkGlobal, _lnkAlt, _lnkAll, _lnkNone, _chkModels,
+                _btnCancelFetch, _btnRun, _btnSaveAll, _lnkSettingsSidebar, _lblSettingsSummary
             });
+
+            UpdateSidebarPeriodLayout();
 
             // Background Timers
             _autoTimer = new System.Windows.Forms.Timer();
@@ -590,10 +674,26 @@ namespace MeteoSrazky
             _timelinePlayTimer = new System.Windows.Forms.Timer { Interval = 900 };
             _timelinePlayTimer.Tick += (s, e) => AdvanceTimelineStep();
 
+            _cmbPlaySpeed = new ComboBox
+            {
+                Location = new Point(182, 5),
+                Width = 56,
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            _cmbPlaySpeed.Items.AddRange(new object[] { "0.5×", "1×", "2×" });
+            _cmbPlaySpeed.SelectedIndex = 1;
+            _cmbPlaySpeed.SelectedIndexChanged += (s, e) =>
+            {
+                if (_timelinePlayTimer != null)
+                {
+                    _timelinePlayTimer.Interval = _cmbPlaySpeed.SelectedIndex == 0 ? 1800 : (_cmbPlaySpeed.SelectedIndex == 2 ? 450 : 900);
+                }
+            };
+
             _trkTimeStep = new TrackBar
             {
-                Location = new Point(184, 3),
-                Width = 370,
+                Location = new Point(242, 3),
+                Width = 340,
                 Minimum = -1,
                 Maximum = -1,
                 Value = -1,
@@ -605,11 +705,11 @@ namespace MeteoSrazky
                 Text = "Celé období (souhrn)   |   Zkratky: Mezerník (přehrát), ← / → (krok)",
                 ForeColor = Color.FromArgb(37, 99, 235),
                 Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                Location = new Point(562, 10),
+                Location = new Point(588, 10),
                 AutoSize = true
             };
             _trkTimeStep.ValueChanged += (s, e) => OnTimeStepChanged();
-            timelineBar.Controls.AddRange(new Control[] { lblTimeTitle, _btnPlayTimeline, _trkTimeStep, _lblTimeStep });
+            timelineBar.Controls.AddRange(new Control[] { lblTimeTitle, _btnPlayTimeline, _cmbPlaySpeed, _trkTimeStep, _lblTimeStep });
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
 
@@ -719,7 +819,7 @@ namespace MeteoSrazky
             _picMap.ImageClicked += pt => OpenMeteogramAtPixel(pt, _cmbMapSelect.SelectedItem != null ? _cmbMapSelect.SelectedItem.ToString() : null);
             _btnResetZoom.Click += (s, e) => _picMap.ResetView();
 
-            _multiViewPanel = new FlowLayoutPanel
+            _multiViewPanel = new BufferedFlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
@@ -806,7 +906,7 @@ namespace MeteoSrazky
 
             areaTop.Controls.AddRange(new Control[] { lblArea, _cmbAreaPreset, btnZoomIn, btnZoomOut, btnAreaReset, lblAreaHint });
 
-            _areaMultiViewPanel = new FlowLayoutPanel
+            _areaMultiViewPanel = new BufferedFlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
@@ -1063,13 +1163,92 @@ namespace MeteoSrazky
             }
         }
 
+        private void PopulatePresetSubItems()
+        {
+            if (_cmbPresetItem == null || _cmbPresetGroup == null) return;
+            _cmbPresetItem.Items.Clear();
+            var grp = _cmbPresetGroup.SelectedItem as ForecastPresetGroup;
+            if (grp != null)
+            {
+                foreach (var item in grp.Items)
+                    _cmbPresetItem.Items.Add(item);
+                if (_cmbPresetItem.Items.Count > 0)
+                    _cmbPresetItem.SelectedIndex = 0;
+            }
+        }
+
+        private Tuple<DateTime, DateTime> GetSelectedPresetRange()
+        {
+            var item = _cmbPresetItem != null ? _cmbPresetItem.SelectedItem as ForecastPresetItem : null;
+            DateTime today = DateTime.Today;
+            if (item != null && item.RangeFactory != null)
+                return item.RangeFactory(today);
+            return Tuple.Create(today.AddHours(6), today.AddHours(22));
+        }
+
         private void UpdatePeriodModeUi()
         {
             bool daysMode = _rbDays.Checked;
+            bool hoursMode = _rbHours.Checked;
+            bool presetsMode = _rbPresets != null && _rbPresets.Checked;
             _cmbDays.Enabled = daysMode;
-            _dtpStart.Enabled = !daysMode;
-            _dtpEnd.Enabled = !daysMode;
+            _dtpStart.Enabled = hoursMode;
+            _dtpEnd.Enabled = hoursMode;
+            if (_cmbPresetGroup != null) _cmbPresetGroup.Enabled = presetsMode;
+            if (_cmbPresetItem != null) _cmbPresetItem.Enabled = presetsMode;
+            UpdateSidebarPeriodLayout();
             UpdateHourRangeLabel();
+        }
+
+        private void UpdateSidebarPeriodLayout()
+        {
+            if (_lblOd == null || _rbPresets == null) return;
+            bool showCustom = _rbHours.Checked;
+            _lblOd.Visible = showCustom;
+            _dtpStart.Visible = showCustom;
+            _lblDo.Visible = showCustom;
+            _dtpEnd.Visible = showCustom;
+
+            int y = _periodAnchorY;
+            if (showCustom)
+            {
+                _lblOd.Location = new Point(28, y + 3);
+                _dtpStart.Location = new Point(62, y);
+                y += 26;
+                _lblDo.Location = new Point(28, y + 3);
+                _dtpEnd.Location = new Point(62, y);
+                y += 24;
+            }
+
+            _lblHourRange.Location = new Point(32, y);
+            y += 20;
+            _rbPresets.Location = new Point(14, y);
+            _cmbPresetGroup.Location = new Point(114, y - 2);
+            y += 25;
+            _cmbPresetItem.Location = new Point(28, y);
+            y += 27;
+
+            _lblModelsHeader.Location = new Point(14, y);
+            y += 20;
+            _lnkHiRes.Location = new Point(14, y);
+            _lnkGlobal.Location = new Point(64, y);
+            _lnkAlt.Location = new Point(122, y);
+            _lnkAll.Location = new Point(202, y);
+            _lnkNone.Location = new Point(236, y);
+            y += 19;
+
+            _chkModels.Location = new Point(14, y);
+            _chkModels.Height = showCustom ? 174 : 224;
+            y += _chkModels.Height + 8;
+
+            _btnRun.Location = new Point(14, y);
+            _btnCancelFetch.Location = new Point(224, y);
+            y += 43;
+            _btnSaveAll.Location = new Point(14, y);
+            y += 40;
+            _lnkSettingsSidebar.Location = new Point(14, y);
+            y += 19;
+            _lblSettingsSummary.Location = new Point(14, y);
         }
 
         private void UpdateHourRangeLabel()
@@ -1078,6 +1257,14 @@ namespace MeteoSrazky
             {
                 _lblHourRange.Text = "Režim: od aktuální hodiny dopředu";
                 _lblHourRange.ForeColor = Color.FromArgb(100, 116, 139);
+                return;
+            }
+
+            if (_rbPresets != null && _rbPresets.Checked)
+            {
+                var range = GetSelectedPresetRange();
+                _lblHourRange.Text = "Úsek: " + ForecastPeriodPresets.FormatRangePreview(range.Item1, range.Item2);
+                _lblHourRange.ForeColor = Color.FromArgb(37, 99, 235);
                 return;
             }
 
@@ -1463,8 +1650,19 @@ namespace MeteoSrazky
             try
             {
                 int days = GetSelectedDays();
-                DateTime? startHour = _rbHours.Checked ? (DateTime?)_dtpStart.Value : null;
-                DateTime? endHour = _rbHours.Checked ? (DateTime?)_dtpEnd.Value : null;
+                DateTime? startHour = null;
+                DateTime? endHour = null;
+                if (_rbHours.Checked)
+                {
+                    startHour = _dtpStart.Value;
+                    endHour = _dtpEnd.Value;
+                }
+                else if (_rbPresets != null && _rbPresets.Checked)
+                {
+                    var pr = GetSelectedPresetRange();
+                    startHour = pr.Item1;
+                    endHour = pr.Item2;
+                }
                 WeatherParameter param = GetSelectedParameter();
 
                 string cacheKey = BuildCacheKey(models, days, startHour, endHour, param, ds);
@@ -1480,6 +1678,8 @@ namespace MeteoSrazky
                         models, days, startHour, endHour, param,
                         _meteologixApiKey, AppendLog, ct, ds, _openMeteoKeyOrUrl, ReportDownloadProgress, IsWindInMs());
                     if (ct.IsCancellationRequested) return;
+
+                    ClearFrameCache();
 
                     _resultCache[cacheKey] = _lastResult;
                     _cacheOrder.Remove(cacheKey);
@@ -1641,6 +1841,17 @@ namespace MeteoSrazky
                     _cmbAggMode.SelectedIndex = s.AggModeIndex;
                 if (s.ForecastDaysIndex >= 0 && s.ForecastDaysIndex < _cmbDays.Items.Count)
                     _cmbDays.SelectedIndex = s.ForecastDaysIndex;
+                if (s.PresetGroupIndex >= 0 && _cmbPresetGroup != null && s.PresetGroupIndex < _cmbPresetGroup.Items.Count)
+                {
+                    _cmbPresetGroup.SelectedIndex = s.PresetGroupIndex;
+                    PopulatePresetSubItems();
+                }
+                if (s.PresetItemIndex >= 0 && _cmbPresetItem != null && s.PresetItemIndex < _cmbPresetItem.Items.Count)
+                    _cmbPresetItem.SelectedIndex = s.PresetItemIndex;
+                if (s.PeriodModeIndex == 1) _rbHours.Checked = true;
+                else if (s.PeriodModeIndex == 2 && _rbPresets != null) _rbPresets.Checked = true;
+                else _rbDays.Checked = true;
+                UpdatePeriodModeUi();
                 if (s.AutoHoursIndex >= 0 && s.AutoHoursIndex < _cmbAutoHoursCount())
                     _autoHoursIndex = s.AutoHoursIndex;
                 _autoRunEnabled = s.AutoRunEnabled;
@@ -1677,6 +1888,9 @@ namespace MeteoSrazky
                 ParamIndex = _cmbParam.SelectedIndex,
                 AggModeIndex = _cmbAggMode.SelectedIndex,
                 ForecastDaysIndex = _cmbDays.SelectedIndex,
+                PeriodModeIndex = (_rbPresets != null && _rbPresets.Checked) ? 2 : (_rbHours.Checked ? 1 : 0),
+                PresetGroupIndex = _cmbPresetGroup != null ? _cmbPresetGroup.SelectedIndex : 0,
+                PresetItemIndex = _cmbPresetItem != null ? _cmbPresetItem.SelectedIndex : 0,
                 AutoHoursIndex = _autoHoursIndex,
                 AutoRunEnabled = _autoRunEnabled,
                 WindUseKmh = !IsWindInMs(),
@@ -1801,25 +2015,208 @@ namespace MeteoSrazky
             return m.Id;
         }
 
+        private string BuildFrameCacheKey(ForecastResult res, int stepIdx)
+        {
+            if (res == null) return "";
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}|{1}|{2}|{3}|{4}|{5}|{6}",
+                res.GetHashCode(),
+                stepIdx,
+                res.RollingWindowHours,
+                GetSelectedAggMode(),
+                res.WarningThreshold.HasValue ? res.WarningThreshold.Value.ToString("0.##", CultureInfo.InvariantCulture) : "none",
+                res.EffectiveAgreementThreshold.ToString("0.##", CultureInfo.InvariantCulture),
+                res.WindInMs);
+        }
+
+        private void ClearFrameCache()
+        {
+            lock (_frameRenderLock)
+            {
+                foreach (var kv in _frameCache)
+                {
+                    foreach (var item in kv.Value)
+                    {
+                        if (item.Item3 != null && !_activeDisplayedBitmaps.Contains(item.Item3))
+                            item.Item3.Dispose();
+                    }
+                }
+                _frameCache.Clear();
+                _frameCacheOrder.Clear();
+            }
+        }
+
+        private static ForecastResult CloneResultForStep(ForecastResult src, int stepIdx)
+        {
+            return new ForecastResult
+            {
+                FetchedAt = src.FetchedAt,
+                ForecastDays = src.ForecastDays,
+                RollingWindowHours = src.RollingWindowHours,
+                Parameter = src.Parameter,
+                Unit = src.Unit,
+                WindInMs = src.WindInMs,
+                DataSourceLabel = src.DataSourceLabel,
+                IsOfflineFallback = src.IsOfflineFallback,
+                OfflineCachedAt = src.OfflineCachedAt,
+                WarningThreshold = src.WarningThreshold,
+                EffectiveAgreementThreshold = src.EffectiveAgreementThreshold,
+                PeriodDescription = src.PeriodDescription,
+                Dates = src.Dates,
+                TimeSteps = src.TimeSteps,
+                SelectedTimeStepIndex = stepIdx,
+                Models = src.Models,
+                RegionModelSums = src.RegionModelSums,
+                BaseRegionModelSums = src.BaseRegionModelSums,
+                GridPoints = src.GridPoints,
+                ModelRunTimes = src.ModelRunTimes,
+                ModelRunUtcTimes = src.ModelRunUtcTimes,
+                ModelNotes = src.ModelNotes
+            };
+        }
+
+        private List<Tuple<string, string, Bitmap>> RenderJobsParallel(ForecastResult resultForStep, List<Tuple<string, string, Dictionary<string, double?>>> jobs)
+        {
+            var arr = new Tuple<string, string, Bitmap>[jobs.Count];
+            System.Threading.Tasks.Parallel.For(0, jobs.Count, i =>
+            {
+                var job = jobs[i];
+                Bitmap bmp = MapRenderer.RenderMapBitmap(job.Item2, job.Item1, resultForStep, job.Item3);
+                arr[i] = Tuple.Create(job.Item1, job.Item2, bmp);
+            });
+            return new List<Tuple<string, string, Bitmap>>(arr);
+        }
+
+        private async void PrewarmNextFramesAsync(ForecastResult resultRef, List<Tuple<string, string, Dictionary<string, double?>>> baseJobs)
+        {
+            if (resultRef == null || resultRef.TimeSteps == null || resultRef.TimeSteps.Count < 2)
+                return;
+
+            int cur = resultRef.SelectedTimeStepIndex;
+            int max = resultRef.TimeSteps.Count - 1;
+            var aggMode = GetSelectedAggMode();
+
+            for (int offset = 1; offset <= 2; offset++)
+            {
+                if (_lastResult != resultRef || _timelinePlayTimer == null || !_timelinePlayTimer.Enabled)
+                    return;
+
+                int nextStep = cur + offset;
+                if (nextStep < 0 || nextStep > max)
+                    nextStep = (nextStep > max) ? (nextStep - (max + 1)) : 0;
+
+                string fKey = BuildFrameCacheKey(resultRef, nextStep);
+                lock (_frameRenderLock)
+                {
+                    if (_frameCache.ContainsKey(fKey))
+                        continue;
+                }
+
+                var stepCopy = CloneResultForStep(resultRef, nextStep);
+                var rendered = await Task.Run(() =>
+                {
+                    var regTbl = WeatherService.ComputeRegionalTable(stepCopy, aggMode);
+                    var stepJobs = new List<Tuple<string, string, Dictionary<string, double?>>>(baseJobs.Count);
+                    var rowVals = new List<double>();
+                    foreach (var bj in baseJobs)
+                    {
+                        string mName = bj.Item1;
+                        string mKey = bj.Item2;
+                        var mDict = new Dictionary<string, double?>();
+                        if (EnsembleStats.IsSummaryMapKey(mKey))
+                        {
+                            foreach (var r in CzechData.Regions)
+                            {
+                                rowVals.Clear();
+                                foreach (var m in stepCopy.Models)
+                                {
+                                    double? v;
+                                    regTbl[r.Code].TryGetValue(m.Id, out v);
+                                    if (v.HasValue) rowVals.Add(v.Value);
+                                }
+                                int hits, tot;
+                                mDict[r.Code] = EnsembleStats.ComputeSummaryFromValues(rowVals, mKey, stepCopy.EffectiveAgreementThreshold, stepCopy.Parameter, out hits, out tot);
+                            }
+                        }
+                        else
+                        {
+                            foreach (var r in CzechData.Regions)
+                            {
+                                double? v;
+                                regTbl[r.Code].TryGetValue(mKey, out v);
+                                mDict[r.Code] = v;
+                            }
+                        }
+                        stepJobs.Add(Tuple.Create(mName, mKey, mDict));
+                    }
+                    return RenderJobsParallel(stepCopy, stepJobs);
+                });
+
+                if (_lastResult != resultRef)
+                {
+                    foreach (var item in rendered) item.Item3.Dispose();
+                    return;
+                }
+
+                StoreFrameInCache(fKey, rendered);
+            }
+        }
+
+        private void StoreFrameInCache(string frameKey, List<Tuple<string, string, Bitmap>> rendered)
+        {
+            lock (_frameRenderLock)
+            {
+                if (_frameCache.ContainsKey(frameKey))
+                {
+                    foreach (var item in rendered)
+                    {
+                        if (item.Item3 != null && !_activeDisplayedBitmaps.Contains(item.Item3))
+                            item.Item3.Dispose();
+                    }
+                    return;
+                }
+
+                _frameCache[frameKey] = rendered;
+                _frameCacheOrder.Remove(frameKey);
+                _frameCacheOrder.Add(frameKey);
+
+                while (_frameCacheOrder.Count > 10)
+                {
+                    string oldest = _frameCacheOrder[0];
+                    _frameCacheOrder.RemoveAt(0);
+                    List<Tuple<string, string, Bitmap>> evicted;
+                    if (_frameCache.TryGetValue(oldest, out evicted))
+                    {
+                        _frameCache.Remove(oldest);
+                        foreach (var item in evicted)
+                        {
+                            if (item.Item3 != null && !_activeDisplayedBitmaps.Contains(item.Item3))
+                                item.Item3.Dispose();
+                        }
+                    }
+                }
+            }
+        }
+
         private async void PopulateMultiView()
         {
-            _multiViewPanel.SuspendLayout();
-            _areaMultiViewPanel.SuspendLayout();
-            _multiViewPanel.Controls.Clear();
-            _areaMultiViewPanel.Controls.Clear();
-            _areaCards.Clear();
-            foreach (var bmp in _multiViewThumbnails)
-                bmp.Dispose();
-            _multiViewThumbnails.Clear();
-
             if (_lastResult == null)
             {
+                _multiViewPanel.SuspendLayout();
+                _areaMultiViewPanel.SuspendLayout();
+                _multiViewPanel.Controls.Clear();
+                _areaMultiViewPanel.Controls.Clear();
+                _cardSlots.Clear();
+                _areaCards.Clear();
+                _lastCardSignature = "";
                 _multiViewPanel.ResumeLayout();
                 _areaMultiViewPanel.ResumeLayout();
                 return;
             }
 
             var renderJobs = new List<Tuple<string, string, Dictionary<string, double?>>>();
+            var sigParts = new List<string>();
             foreach (var item in _cmbMapSelect.Items)
             {
                 string modelName = item.ToString();
@@ -1828,125 +2225,196 @@ namespace MeteoSrazky
                     continue;
                 string modelKey = _modelMapKeys.ContainsKey(modelName) ? _modelMapKeys[modelName] : null;
                 renderJobs.Add(Tuple.Create(modelName, modelKey, values));
+                sigParts.Add(modelKey ?? modelName);
             }
+            string signature = string.Join("|", sigParts);
             var resultRef = _lastResult;
+            int stepSnapshot = resultRef.SelectedTimeStepIndex;
+            string frameKey = BuildFrameCacheKey(resultRef, stepSnapshot);
 
-            var rendered = await Task.Run(() =>
+            List<Tuple<string, string, Bitmap>> rendered = null;
+            lock (_frameRenderLock)
             {
-                var list = new List<Tuple<string, string, Bitmap>>();
-                foreach (var job in renderJobs)
+                List<Tuple<string, string, Bitmap>> cachedFrame;
+                if (_frameCache.TryGetValue(frameKey, out cachedFrame))
                 {
-                    Bitmap bmp = MapRenderer.RenderMapBitmap(job.Item2, job.Item1, resultRef, job.Item3);
-                    list.Add(Tuple.Create(job.Item1, job.Item2, bmp));
+                    rendered = cachedFrame;
                 }
-                return list;
-            });
+            }
 
-            if (_lastResult != resultRef)
+            if (rendered == null)
             {
-                foreach (var r in rendered) r.Item3.Dispose();
+                var stepCopy = CloneResultForStep(resultRef, stepSnapshot);
+                rendered = await Task.Run(() => RenderJobsParallel(stepCopy, renderJobs));
+
+                if (_lastResult != resultRef || _lastResult.SelectedTimeStepIndex != stepSnapshot)
+                {
+                    StoreFrameInCache(frameKey, rendered);
+                    return;
+                }
+                StoreFrameInCache(frameKey, rendered);
+            }
+
+            var prevDisplayed = new List<Bitmap>(_activeDisplayedBitmaps);
+            _activeDisplayedBitmaps.Clear();
+
+            bool canReuseInPlace = (_lastCardSignature == signature && _cardSlots.Count == rendered.Count);
+
+            if (canReuseInPlace)
+            {
+                for (int i = 0; i < rendered.Count; i++)
+                {
+                    var entry = rendered[i];
+                    var slot = _cardSlots[i];
+                    Bitmap fullBmp = entry.Item3;
+                    _activeDisplayedBitmaps.Add(fullBmp);
+
+                    if (slot.MultiTitle.Text != entry.Item1)
+                        slot.MultiTitle.Text = entry.Item1;
+                    if (slot.AreaTitle.Text != entry.Item1)
+                        slot.AreaTitle.Text = entry.Item1;
+
+                    slot.MultiPic.Image = fullBmp;
+                    slot.AreaPic.Image = fullBmp;
+                }
+            }
+            else
+            {
+                _multiViewPanel.SuspendLayout();
+                _areaMultiViewPanel.SuspendLayout();
+                _multiViewPanel.Controls.Clear();
+                _areaMultiViewPanel.Controls.Clear();
+                _cardSlots.Clear();
+                _areaCards.Clear();
+                _lastCardSignature = signature;
+
+                foreach (var entry in rendered)
+                {
+                    string modelName = entry.Item1;
+                    string modelKey = entry.Item2;
+                    Bitmap fullBmp = entry.Item3;
+                    _activeDisplayedBitmaps.Add(fullBmp);
+
+                    bool stale = EnsembleStats.IsModelRunStale(resultRef, modelKey);
+                    bool isSummary = EnsembleStats.IsSummaryMapKey(modelKey);
+                    Color headerCol = stale
+                        ? Color.FromArgb(180, 83, 9)
+                        : (isSummary ? Color.FromArgb(100, 116, 139) : Color.FromArgb(15, 23, 42));
+                    Color cardFrameCol = isSummary ? Color.FromArgb(148, 163, 184) : Color.White;
+
+                    var card = new Panel
+                    {
+                        Size = new Size(550, 376),
+                        Margin = new Padding(10),
+                        Padding = isSummary ? new Padding(2) : Padding.Empty,
+                        BackColor = cardFrameCol,
+                        BorderStyle = BorderStyle.FixedSingle,
+                        Cursor = Cursors.Hand
+                    };
+
+                    var cardTitle = new Label
+                    {
+                        Text = modelName,
+                        Dock = DockStyle.Top,
+                        Height = 28,
+                        BackColor = headerCol,
+                        ForeColor = Color.White,
+                        Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                        TextAlign = ContentAlignment.MiddleLeft,
+                        Padding = new Padding(8, 0, 0, 0),
+                        Cursor = Cursors.Hand
+                    };
+
+                    var pic = new PictureBox
+                    {
+                        Dock = DockStyle.Fill,
+                        Image = fullBmp,
+                        SizeMode = PictureBoxSizeMode.Zoom,
+                        BackColor = Color.FromArgb(245, 248, 252),
+                        Cursor = Cursors.Hand
+                    };
+
+                    EventHandler openDetail = (s, e) => SwitchToDetailView(modelName);
+                    card.Click += openDetail;
+                    cardTitle.Click += openDetail;
+                    pic.Click += openDetail;
+
+                    card.Controls.Add(pic);
+                    card.Controls.Add(cardTitle);
+                    _multiViewPanel.Controls.Add(card);
+
+                    var areaCard = new Panel
+                    {
+                        Size = new Size(550, 376),
+                        Margin = new Padding(10),
+                        Padding = isSummary ? new Padding(2) : Padding.Empty,
+                        BackColor = cardFrameCol,
+                        BorderStyle = BorderStyle.FixedSingle
+                    };
+
+                    var areaTitle = new Label
+                    {
+                        Text = modelName,
+                        Dock = DockStyle.Top,
+                        Height = 28,
+                        BackColor = headerCol,
+                        ForeColor = Color.White,
+                        Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                        TextAlign = ContentAlignment.MiddleLeft,
+                        Padding = new Padding(8, 0, 0, 0)
+                    };
+
+                    var areaPic = new ZoomablePictureBox
+                    {
+                        Dock = DockStyle.Fill,
+                        Image = fullBmp,
+                        BackColor = Color.FromArgb(245, 248, 252)
+                    };
+                    areaPic.SetView(_areaZoom, _areaPan, false);
+                    areaPic.ViewChanged += (z, p) => SyncAreaView(areaPic, z, p);
+                    areaPic.ImageMouseMoved += pt => OnAreaMapMouseMoved(areaPic, modelName, pt);
+                    areaPic.ImageClicked += pt => OpenMeteogramAtPixel(pt, modelName);
+
+                    _areaCards.Add(areaPic);
+                    areaCard.Controls.Add(areaPic);
+                    areaCard.Controls.Add(areaTitle);
+                    _areaMultiViewPanel.Controls.Add(areaCard);
+
+                    _cardSlots.Add(new MultiViewCardSlot
+                    {
+                        ModelKey = modelKey,
+                        MultiCard = card,
+                        MultiTitle = cardTitle,
+                        MultiPic = pic,
+                        AreaCard = areaCard,
+                        AreaTitle = areaTitle,
+                        AreaPic = areaPic
+                    });
+                }
+
                 _multiViewPanel.ResumeLayout();
                 _areaMultiViewPanel.ResumeLayout();
-                return;
+                if (!_picMap.Visible)
+                    SwitchToMultiView();
             }
 
-            foreach (var entry in rendered)
+            // Safely dispose previously displayed bitmaps that are no longer in _frameCache or displayed
+            lock (_frameRenderLock)
             {
-                string modelName = entry.Item1;
-                string modelKey = entry.Item2;
-                Bitmap fullBmp = entry.Item3;
-                _multiViewThumbnails.Add(fullBmp);
+                var cachedSet = new HashSet<Bitmap>();
+                foreach (var kv in _frameCache)
+                    foreach (var it in kv.Value)
+                        if (it.Item3 != null) cachedSet.Add(it.Item3);
 
-                bool stale = EnsembleStats.IsModelRunStale(resultRef, modelKey);
-                bool isSummary = EnsembleStats.IsSummaryMapKey(modelKey);
-                Color headerCol = stale
-                    ? Color.FromArgb(180, 83, 9)
-                    : (isSummary ? Color.FromArgb(100, 116, 139) : Color.FromArgb(15, 23, 42));
-                Color cardFrameCol = isSummary ? Color.FromArgb(148, 163, 184) : Color.White;
-
-                var card = new Panel
+                foreach (var oldBmp in prevDisplayed)
                 {
-                    Size = new Size(550, 376),
-                    Margin = new Padding(10),
-                    Padding = isSummary ? new Padding(2) : Padding.Empty,
-                    BackColor = cardFrameCol,
-                    BorderStyle = BorderStyle.FixedSingle,
-                    Cursor = Cursors.Hand
-                };
-
-                var cardTitle = new Label
-                {
-                    Text = modelName,
-                    Dock = DockStyle.Top,
-                    Height = 28,
-                    BackColor = headerCol,
-                    ForeColor = Color.White,
-                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                    TextAlign = ContentAlignment.MiddleLeft,
-                    Padding = new Padding(8, 0, 0, 0),
-                    Cursor = Cursors.Hand
-                };
-
-                var pic = new PictureBox
-                {
-                    Dock = DockStyle.Fill,
-                    Image = fullBmp,
-                    SizeMode = PictureBoxSizeMode.Zoom,
-                    BackColor = Color.FromArgb(245, 248, 252),
-                    Cursor = Cursors.Hand
-                };
-
-                EventHandler openDetail = (s, e) => SwitchToDetailView(modelName);
-                card.Click += openDetail;
-                cardTitle.Click += openDetail;
-                pic.Click += openDetail;
-
-                card.Controls.Add(pic);
-                card.Controls.Add(cardTitle);
-                _multiViewPanel.Controls.Add(card);
-
-                var areaCard = new Panel
-                {
-                    Size = new Size(550, 376),
-                    Margin = new Padding(10),
-                    Padding = isSummary ? new Padding(2) : Padding.Empty,
-                    BackColor = cardFrameCol,
-                    BorderStyle = BorderStyle.FixedSingle
-                };
-
-                var areaTitle = new Label
-                {
-                    Text = modelName,
-                    Dock = DockStyle.Top,
-                    Height = 28,
-                    BackColor = headerCol,
-                    ForeColor = Color.White,
-                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                    TextAlign = ContentAlignment.MiddleLeft,
-                    Padding = new Padding(8, 0, 0, 0)
-                };
-
-                var areaPic = new ZoomablePictureBox
-                {
-                    Dock = DockStyle.Fill,
-                    Image = fullBmp,
-                    BackColor = Color.FromArgb(245, 248, 252)
-                };
-                areaPic.SetView(_areaZoom, _areaPan, false);
-                areaPic.ViewChanged += (z, p) => SyncAreaView(areaPic, z, p);
-                areaPic.ImageMouseMoved += pt => OnAreaMapMouseMoved(areaPic, modelName, pt);
-                areaPic.ImageClicked += pt => OpenMeteogramAtPixel(pt, modelName);
-
-                _areaCards.Add(areaPic);
-                areaCard.Controls.Add(areaPic);
-                areaCard.Controls.Add(areaTitle);
-                _areaMultiViewPanel.Controls.Add(areaCard);
+                    if (oldBmp != null && !_activeDisplayedBitmaps.Contains(oldBmp) && !cachedSet.Contains(oldBmp))
+                        oldBmp.Dispose();
+                }
             }
 
-            _multiViewPanel.ResumeLayout();
-            _areaMultiViewPanel.ResumeLayout();
-            if (!_picMap.Visible)
-                SwitchToMultiView();
+            if (_timelinePlayTimer != null && _timelinePlayTimer.Enabled)
+                PrewarmNextFramesAsync(resultRef, renderJobs);
         }
 
         private void SyncAreaView(ZoomablePictureBox source, float zoom, PointF pan)

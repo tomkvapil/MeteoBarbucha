@@ -2,6 +2,21 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [1.4.2] - 2026-12-02
+### Added
+- **Predefined Operational Forecast Periods (`Předpovědi`, `ForecastPeriodPresets.cs`)**: Added a third period selection mode alongside Horizon and Custom Hours (with persisted selection in `SettingsManager.cs` and dynamic collapsing of custom `Od / Do` date pickers when inactive):
+  - **Ranní**: Today `06:00–22:00`, Night `22:00–07:00`, Tomorrow `07:00–00:00`.
+  - **Odpolední**: Afternoon `12:00–22:00`, Night `22:00–07:00`, Tomorrow `07:00–00:00`.
+  - **Střednědobá**: Day 1 (`D+2`), Day 2 (`D+3`), Day 3 (`D+4`).
+  - **Večerní**: Evening/Night `18:00–07:00`, Tomorrow `07:00–00:00`.
+  - **Ikonky**: Morning `05:00–08:00` and Afternoon `12:00–16:00` (`17:00` during April–September) for Today, Tomorrow, and Day After Tomorrow.
+  - **Silnice**: Večerní (`22–01`, `01–04`, `04–07`), Noční (`04–07`, `07–10`, `10–13`), Ranní (`10–13`, `13–16`, `16–19`), Odpolední (`16–19`, `19–22`, `22–01`), and Střednědobé (`Noc`, `Zítra`, `Pozítří`, `Popozítří`).
+- **Playback Speed Control (`0.5× / 1× / 2×`)**: Added animation speed selector next to `▶ Přehrát` on the timeline bar.
+- **Application Icon & Windows File Version Metadata (`MeteoBarbucha.ico`, `AssemblyInfo.cs`)**: Embedded a multi-resolution Windows `.ico` (16–256 px) into `MeteoBarbucha.exe` and `MainForm`, and added assembly version metadata (`FileVersion 1.4.2.0`, `ProductVersion 1.4.2`) visible in Windows File Properties → Details.
+### Changed
+- **Smooth Multi-view Playback (`MainForm.cs`)**: Replaced per-frame control reconstruction (`Controls.Clear()`) with double-buffered in-place image swapping, `Parallel.For` multi-core map rendering, and background 2-step lookahead frame pre-caching for flicker-free timeline animation.
+- Updated the built-in **User Guide (`HelpDialog.cs`)** for v1.4.2.
+
 ## [1.4.1] - 2026-11-30
 ### Added
 - **Wind Units (`m/s` / `km/h`) & Wind Barbs (`praporky větru`)**:

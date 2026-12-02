@@ -69,6 +69,7 @@ namespace MeteoSrazky
                 "3) Zaškrtněte požadované modely (nebo klikněte na rychlou předvolbu Hi-Res, Globální, Alt. zdroje či Vše) a stiskněte „Stáhnout data a spočítat“.\n" +
                 "   • Jakmile proběhne první stažení, každá další změna parametru již automaticky načte data pro vybrané modely.\n" +
                 "4) Všechna období v režimu „Horizont dopředu“ začínají od aktuální celé hodiny (+24 až +168 h), takže se data porovnávají nad identickým časovým úsekem.\n" +
+                "   • Režim „Předpovědi“ nabízí předvolené směnové úseky (Ranní, Odpolední, Střednědobá, Večerní, Ikonky s automatickým prodloužením do 17 h od dubna do září a kompletní sekce Silnice).\n" +
                 "5) Výpočet za kraj / ORP podporuje Průměr, Maximum, Minimum i hodnotu ve správním městě. Kraje mají přehledné 2písmenné zkratky (PH, SC, JC, PL, KV, UL, LB, HK, PA, VY, JM, OL, ZL, MS).\n\n");
 
             AppendHeading(rtb, "2. Vítr (m/s, km/h, praporky), Výstrahy, Shoda a ORP", 11.5f);
@@ -82,7 +83,7 @@ namespace MeteoSrazky
             AppendText(rtb,
                 "• 13 parametrů včetně CAPE (J/kg), Výšky nulové izotermy (m n. m.) a Rosného bodu 2m (°C).\n" +
                 "• Rozšířený předpovědní termodiagram (Skew-T / Emagram): U parametru Significant Weather otevře kliknutí na mapu jednotlivého modelu vertikální sondáž ve 13 hladinách (1000–200 hPa) s panelem indexů (LCL, K-Index, Total Totals, Lifted Index, CAPE, hladina 0 °C).\n" +
-                "• Časová osa: Pokud je aktivní časový posuvník (kliknete na něj), šipky ← / → posouvají přímo časové kroky místo mapy; Mezerník spouští/pozastavuje animaci (▶ Přehrát / ⏸ Pauza).\n" +
+                "• Časová osa: Pokud je aktivní časový posuvník (kliknete na něj), šipky ← / → posouvají přímo časové kroky místo mapy; Mezerník spouští/pozastavuje animaci (▶ Přehrát / ⏸ Pauza) s možností volby rychlosti (0.5×, 1×, 2×). Multi-view využívá paralelní vykreslování a předvýpočet snímků pro plynulé přechody bez probliknutí.\n" +
                 "• Chytré plovoucí popisky: Při najetí myší na východní či okrajové oblasti ČR (např. ZL, MS) se popisek automaticky odkloní od kurzoru, aby nezakrýval hodnoty.\n\n");
 
             AppendHeading(rtb, "4. Okno ⚙ Nastavení, šifrování klíčů, offline záloha a diagnostika", 11.5f);

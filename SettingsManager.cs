@@ -12,6 +12,9 @@ namespace MeteoSrazky
         public string OutputDir { get; set; }
         public int AggModeIndex { get; set; }
         public int ForecastDaysIndex { get; set; }
+        public int PeriodModeIndex { get; set; }
+        public int PresetGroupIndex { get; set; }
+        public int PresetItemIndex { get; set; }
         public int ParamIndex { get; set; }
         public int AutoHoursIndex { get; set; }
         public bool AutoRunEnabled { get; set; }
@@ -138,6 +141,9 @@ namespace MeteoSrazky
                     OutputDir = settings.OutputDir,
                     AggModeIndex = settings.AggModeIndex,
                     ForecastDaysIndex = settings.ForecastDaysIndex,
+                    PeriodModeIndex = settings.PeriodModeIndex,
+                    PresetGroupIndex = settings.PresetGroupIndex,
+                    PresetItemIndex = settings.PresetItemIndex,
                     ParamIndex = settings.ParamIndex,
                     AutoHoursIndex = settings.AutoHoursIndex,
                     AutoRunEnabled = settings.AutoRunEnabled,
