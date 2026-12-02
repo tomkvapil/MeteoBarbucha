@@ -38,7 +38,33 @@ namespace MeteoSrazky
         Cape,
         FreezingLevelHeight,
         UtciMax,
+        WinterRoadIndex,
         SignificantWeather
+    }
+
+    public enum ComparisonMode
+    {
+        StandardValues = 0,
+        DiffFromReferenceModel = 1,
+        RunToRunTrend = 2
+    }
+
+    public class ChmiStationObservation
+    {
+        public string Wsi { get; set; }
+        public string Name { get; set; }
+        public string RegionCode { get; set; }
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public double Elevation { get; set; }
+        public DateTime ObservedAtLocal { get; set; }
+        public double? CurrentValue { get; set; }
+        public Dictionary<string, double?> HourlyValues { get; set; }
+
+        public ChmiStationObservation()
+        {
+            HourlyValues = new Dictionary<string, double?>();
+        }
     }
 
     public enum TimeAggregation
@@ -112,6 +138,8 @@ namespace MeteoSrazky
         public Dictionary<string, double?[]> ModelSeries { get; set; }
         public Dictionary<string, double?> WindDirectionValues { get; set; }
         public Dictionary<string, double?[]> WindDirectionSeries { get; set; }
+        public Dictionary<string, double?> PrevRunValues { get; set; }
+        public Dictionary<string, double?[]> PrevRunSeries { get; set; }
 
         public GeoGridPoint()
         {
@@ -120,6 +148,8 @@ namespace MeteoSrazky
             ModelSeries = new Dictionary<string, double?[]>();
             WindDirectionValues = new Dictionary<string, double?>();
             WindDirectionSeries = new Dictionary<string, double?[]>();
+            PrevRunValues = new Dictionary<string, double?>();
+            PrevRunSeries = new Dictionary<string, double?[]>();
         }
     }
 
@@ -147,6 +177,12 @@ namespace MeteoSrazky
         public Dictionary<string, string> ModelRunTimes { get; set; }
         public Dictionary<string, DateTime> ModelRunUtcTimes { get; set; }
         public Dictionary<string, string> ModelNotes { get; set; }
+        public ComparisonMode ActiveComparisonMode { get; set; }
+        public string ReferenceModelId { get; set; }
+        public bool ShowChmiStations { get; set; }
+        public List<ChmiStationObservation> ChmiStations { get; set; }
+        public Dictionary<string, string> PreviousModelRunLabels { get; set; }
+        public Dictionary<string, Dictionary<string, double?>> PrevRunRegionSums { get; set; }
 
         public ForecastResult()
         {
@@ -162,6 +198,9 @@ namespace MeteoSrazky
             ModelRunTimes = new Dictionary<string, string>();
             ModelRunUtcTimes = new Dictionary<string, DateTime>();
             ModelNotes = new Dictionary<string, string>();
+            ChmiStations = new List<ChmiStationObservation>();
+            PreviousModelRunLabels = new Dictionary<string, string>();
+            PrevRunRegionSums = new Dictionary<string, Dictionary<string, double?>>();
         }
     }
 }

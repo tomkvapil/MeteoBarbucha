@@ -76,6 +76,8 @@ namespace MeteoSrazky
                     return modelId == MetNoId ? "záření odhadnuto z oblačnosti" : "vypočteno z T, RH, větru a záření";
                 case WeatherParameter.DewPoint2m:
                     return "odvozeno z T2m a RH";
+                case WeatherParameter.WinterRoadIndex:
+                    return "odvozeno z T2m, Td, srážek a sněhu";
                 default:
                     return null;
             }
@@ -558,6 +560,24 @@ namespace MeteoSrazky
 
         private static double? EvaluateWindowAggregate(List<HourlyRecord> recs, DateTime startLocal, DateTime endLocal, WeatherParameterInfo paramInfo)
         {
+            if (paramInfo.Parameter == WeatherParameter.WinterRoadIndex)
+            {
+                int maxHazard = -1;
+                int wetMem = 0;
+                foreach (var r in recs)
+                {
+                    bool hasP = (r.PrecipMm.HasValue && r.PrecipMm.Value >= 0.1) || (r.SnowCm.HasValue && r.SnowCm.Value >= 0.08);
+                    int cat = WinterRoadCalculator.ClassifyHour(r.TempC, r.DewPointC, r.PrecipMm, r.SnowCm, null, null, r.WmoCode, wetMem > 0);
+                    if (r.LocalHour >= startLocal && r.LocalHour <= endLocal && r.TempC.HasValue)
+                    {
+                        if (cat > maxHazard) maxHazard = cat;
+                    }
+                    if (hasP) wetMem = 4;
+                    else if (wetMem > 0) wetMem = (r.TempC.HasValue && r.TempC.Value > 4.0) ? Math.Max(0, wetMem - 2) : (wetMem - 1);
+                }
+                return maxHazard >= 0 ? (double?)maxHazard : null;
+            }
+
             double sum = 0;
             double max = double.MinValue;
             double min = double.MaxValue;
@@ -609,6 +629,28 @@ namespace MeteoSrazky
             }
             else
             {
+                if (paramInfo.Parameter == WeatherParameter.WinterRoadIndex)
+                {
+                    var catByHour = new Dictionary<string, double?>();
+                    int wetMem = 0;
+                    foreach (var r in recs)
+                    {
+                        string key = r.LocalHour.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
+                        bool hasP = (r.PrecipMm.HasValue && r.PrecipMm.Value >= 0.1) || (r.SnowCm.HasValue && r.SnowCm.Value >= 0.08);
+                        if (r.TempC.HasValue && !catByHour.ContainsKey(key))
+                            catByHour[key] = WinterRoadCalculator.ClassifyHour(r.TempC, r.DewPointC, r.PrecipMm, r.SnowCm, null, null, r.WmoCode, wetMem > 0);
+                        if (hasP) wetMem = 4;
+                        else if (wetMem > 0) wetMem = (r.TempC.HasValue && r.TempC.Value > 4.0) ? Math.Max(0, wetMem - 2) : (wetMem - 1);
+                    }
+                    for (int i = 0; i < timeSteps.Count; i++)
+                    {
+                        double? cv;
+                        if (catByHour.TryGetValue(timeSteps[i], out cv))
+                            series[i] = cv;
+                    }
+                    return series;
+                }
+
                 var byHour = new Dictionary<string, HourlyRecord>();
                 foreach (var r in recs)
                 {

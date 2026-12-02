@@ -139,6 +139,7 @@ namespace MeteoSrazky
             new WeatherParameterInfo { Parameter = WeatherParameter.Cape, DisplayName = "CAPE — Konvekční energie (J/kg)", MapTitle = "Max. CAPE ČR", LegendTitle = "CAPE (J/kg):", Unit = "J/kg", DailyVar = "cape", HourlyVar = "cape", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "cape" },
             new WeatherParameterInfo { Parameter = WeatherParameter.FreezingLevelHeight, DisplayName = "Výška nulové izotermy (m n. m.)", MapTitle = "Výška nulové izotermy (0 °C) ČR", LegendTitle = "Hladina 0 °C (m):", Unit = "m", DailyVar = "freezing_level_height", HourlyVar = "freezing_level_height", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "nulova_izoterma" },
             new WeatherParameterInfo { Parameter = WeatherParameter.UtciMax, DisplayName = "UTCI — Max. tepelná zátěž (°C)", MapTitle = "Max. UTCI (tepelná zátěž) ČR", LegendTitle = "UTCI (°C):", Unit = "°C", DailyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", HourlyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "utci" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.WinterRoadIndex, DisplayName = "Zimní a silniční jevy (typ srážek / náledí)", MapTitle = "Zimní a silniční index ČR", LegendTitle = "Silniční jev:", Unit = "st.", DailyVar = "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,freezing_level_height,temperature_850hPa", HourlyVar = "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,freezing_level_height,temperature_850hPa", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "silnice_zima" },
             new WeatherParameterInfo { Parameter = WeatherParameter.SignificantWeather, DisplayName = "Significant Weather — Významné počasí (WMO)", MapTitle = "Significant Weather ČR", LegendTitle = "Počasí:", Unit = "WMO", DailyVar = "weather_code", HourlyVar = "weather_code", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "sigwx" }
         };
 
@@ -214,6 +215,13 @@ namespace MeteoSrazky
                         new WarningPreset("Dusno — práh ČHMÚ (16 °C)", 16.0),
                         new WarningPreset("Silné dusno / vlhkost pro konvekci (19 °C)", 19.0)
                     };
+                case WeatherParameter.WinterRoadIndex:
+                    return new List<WarningPreset>
+                    {
+                        new WarningPreset("Sněžení a horší na vozovce (≥ 3)", 3.0),
+                        new WarningPreset("ČHMÚ — Náledí a ledovka (≥ 4)", 4.0),
+                        new WarningPreset("ČHMÚ — Kritická ledovka / mrznoucí déšť (= 5)", 5.0)
+                    };
                 default:
                     return new List<WarningPreset>
                     {
@@ -256,7 +264,7 @@ namespace MeteoSrazky
         public static readonly List<WeatherModelInfo> AvailableModels = new List<WeatherModelInfo>
         {
             // Lokální a regionální modely s vysokým rozlišením
-            new WeatherModelInfo { Id = "chmi_aladin_cz_1km", DisplayName = "ALADIN CZ (1 km, ČHMÚ)", Provider = "ČHMÚ" },
+            new WeatherModelInfo { Id = "chmi_aladin_cz_1km", DisplayName = "ALADIN CZ", Provider = "ČHMÚ" },
             new WeatherModelInfo { Id = "icon_d2", DisplayName = "ICON-D2 (2.2 km)", Provider = "DWD" },
             new WeatherModelInfo { Id = "dwd_icon_d2_ruc_native", DisplayName = "ICON-D2 RUC (DWD)", Provider = "DWD" },
             new WeatherModelInfo { Id = "icon_eu", DisplayName = "ICON-EU (Evropa)", Provider = "DWD" },

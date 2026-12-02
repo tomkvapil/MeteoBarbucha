@@ -370,6 +370,7 @@ namespace MeteoSrazky
                 return table;
 
             bool hasGrid = result.GridPoints != null && result.GridPoints.Count > 0;
+            bool isStandard = result.ActiveComparisonMode == ComparisonMode.StandardValues;
 
             foreach (var orp in orps)
             {
@@ -380,17 +381,34 @@ namespace MeteoSrazky
                 {
                     if (!hasGrid || m.Id.StartsWith("meteologix_", StringComparison.OrdinalIgnoreCase))
                     {
-                        // Regional-only model: fall back to regional value if available
                         double? regVal = null;
                         if (result.RegionModelSums.ContainsKey(orp.RegionCode))
                             result.RegionModelSums[orp.RegionCode].TryGetValue(m.Id, out regVal);
+                        if (!isStandard && regVal.HasValue)
+                        {
+                            if (result.ActiveComparisonMode == ComparisonMode.DiffFromReferenceModel && !string.IsNullOrEmpty(result.ReferenceModelId))
+                            {
+                                double? refReg;
+                                if (result.RegionModelSums[orp.RegionCode].TryGetValue(result.ReferenceModelId, out refReg) && refReg.HasValue)
+                                    regVal = Math.Round(regVal.Value - refReg.Value, 2);
+                                else
+                                    regVal = null;
+                            }
+                            else if (result.ActiveComparisonMode == ComparisonMode.RunToRunTrend)
+                            {
+                                double? prevReg = null;
+                                if (result.PrevRunRegionSums != null && result.PrevRunRegionSums.ContainsKey(orp.RegionCode))
+                                    result.PrevRunRegionSums[orp.RegionCode].TryGetValue(m.Id, out prevReg);
+                                regVal = prevReg.HasValue ? (double?)Math.Round(regVal.Value - prevReg.Value, 2) : null;
+                            }
+                        }
                         rowDict[m.Id] = regVal;
                         continue;
                     }
 
                     if (mode == RegionAggregationMode.PointValue)
                     {
-                        rowDict[m.Id] = InterpolatePoint4NN(result.GridPoints, m.Id, result.SelectedTimeStepIndex, orp.CenterLat, orp.CenterLon);
+                        rowDict[m.Id] = InterpolatePoint4NN(result, result.GridPoints, m.Id, result.SelectedTimeStepIndex, orp.CenterLat, orp.CenterLon);
                         continue;
                     }
 
@@ -402,7 +420,7 @@ namespace MeteoSrazky
                     for (int sp = 0; sp < orp.SamplePointsLatLon.Count; sp++)
                     {
                         var pt = orp.SamplePointsLatLon[sp];
-                        double? v = InterpolatePoint4NN(result.GridPoints, m.Id, result.SelectedTimeStepIndex, pt.Y, pt.X);
+                        double? v = InterpolatePoint4NN(result, result.GridPoints, m.Id, result.SelectedTimeStepIndex, pt.Y, pt.X);
                         if (v.HasValue)
                         {
                             sum += v.Value;
@@ -418,7 +436,7 @@ namespace MeteoSrazky
                     }
                     else if (mode == RegionAggregationMode.RegionMax)
                     {
-                        rowDict[m.Id] = Math.Round(EnsembleStats.IsBelowThresholdWarning(result.Parameter) ? min : max, 2);
+                        rowDict[m.Id] = Math.Round((isStandard && EnsembleStats.IsBelowThresholdWarning(result.Parameter)) ? min : max, 2);
                     }
                     else if (mode == RegionAggregationMode.RegionMin)
                     {
@@ -434,14 +452,14 @@ namespace MeteoSrazky
             return table;
         }
 
-        private static double? InterpolatePoint4NN(List<GeoGridPoint> grid, string modelId, int stepIdx, double lat, double lon)
+        private static double? InterpolatePoint4NN(ForecastResult result, List<GeoGridPoint> grid, string modelId, int stepIdx, double lat, double lon)
         {
             double d0 = double.MaxValue, d1 = double.MaxValue, d2 = double.MaxValue, d3 = double.MaxValue;
             double? v0 = null, v1 = null, v2 = null, v3 = null;
 
             for (int i = 0; i < grid.Count; i++)
             {
-                double? gv = WeatherService.GetGridPointValue(grid[i], modelId, stepIdx);
+                double? gv = WeatherService.GetEffectiveGridPointValue(result, grid[i], modelId, stepIdx);
                 if (!gv.HasValue) continue;
 
                 double dLat = lat - grid[i].Latitude;

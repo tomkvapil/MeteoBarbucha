@@ -66,6 +66,11 @@ namespace MeteoSrazky
         private Label _lblTimeStep;
         private Button _btnPlayTimeline;
         private ComboBox _cmbPlaySpeed;
+        private ComboBox _cmbCompareMode;
+        private Label _lblRefModel;
+        private ComboBox _cmbRefModel;
+        private CheckBox _chkShowChmiObs;
+        private Label _lblChmiObsStatus;
         private TabControl _tabs;
         private DataGridView _grid;
 
@@ -646,7 +651,7 @@ namespace MeteoSrazky
             var timelineBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 38,
+                Height = 76,
                 BackColor = Color.White,
                 Padding = new Padding(10, 4, 10, 4)
             };
@@ -693,8 +698,9 @@ namespace MeteoSrazky
 
             _trkTimeStep = new TrackBar
             {
-                Location = new Point(242, 3),
-                Width = 340,
+                Location = new Point(242, 4),
+                AutoSize = false,
+                Size = new Size(340, 28),
                 Minimum = -1,
                 Maximum = -1,
                 Value = -1,
@@ -710,7 +716,72 @@ namespace MeteoSrazky
                 AutoSize = true
             };
             _trkTimeStep.ValueChanged += (s, e) => OnTimeStepChanged();
-            timelineBar.Controls.AddRange(new Control[] { lblTimeTitle, _btnPlayTimeline, _cmbPlaySpeed, _trkTimeStep, _lblTimeStep });
+
+            // Row 2: Ensemble comparison modes + Live ČHMÚ station observations
+            var lblComp = new Label
+            {
+                Text = "Porovnání:",
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                Location = new Point(10, 45),
+                AutoSize = true
+            };
+            _cmbCompareMode = new ComboBox
+            {
+                Location = new Point(82, 42),
+                Width = 220,
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            _cmbCompareMode.Items.AddRange(new object[]
+            {
+                "Standardní hodnoty",
+                "Δ Odchylka od ref. modelu",
+                "Δ Změna oproti min. běhu"
+            });
+            _cmbCompareMode.SelectedIndex = 0;
+            _cmbCompareMode.SelectedIndexChanged += (s, e) => OnComparisonOrStationOptionChanged();
+
+            _lblRefModel = new Label
+            {
+                Text = "Ref. model:",
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                Location = new Point(312, 45),
+                AutoSize = true,
+                Enabled = false
+            };
+            _cmbRefModel = new ComboBox
+            {
+                Location = new Point(386, 42),
+                Width = 205,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Enabled = false
+            };
+            _cmbRefModel.SelectedIndexChanged += (s, e) => OnComparisonOrStationOptionChanged();
+
+            _chkShowChmiObs = new CheckBox
+            {
+                Text = "Měření stanic ČHMÚ (OpenData)",
+                Location = new Point(608, 44),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(6, 95, 70),
+                Cursor = Cursors.Hand
+            };
+            _chkShowChmiObs.CheckedChanged += async (s, e) => await OnChmiStationsToggledAsync();
+
+            _lblChmiObsStatus = new Label
+            {
+                Text = "",
+                Location = new Point(834, 46),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.3f),
+                ForeColor = Color.FromArgb(100, 116, 139)
+            };
+
+            timelineBar.Controls.AddRange(new Control[]
+            {
+                lblTimeTitle, _btnPlayTimeline, _cmbPlaySpeed, _trkTimeStep, _lblTimeStep,
+                lblComp, _cmbCompareMode, _lblRefModel, _cmbRefModel, _chkShowChmiObs, _lblChmiObsStatus
+            });
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
 
@@ -1537,6 +1608,9 @@ namespace MeteoSrazky
                     case WeatherParameter.DewPoint2m:
                         _numWarn.Value = 16.0m;
                         break;
+                    case WeatherParameter.WinterRoadIndex:
+                        _numWarn.Value = 4.0m;
+                        break;
                     default:
                         _numWarn.Value = 30.0m;
                         break;
@@ -1698,6 +1772,17 @@ namespace MeteoSrazky
                 _lastResult.WarningThreshold = _chkWarn.Checked ? (double?)_numWarn.Value : null;
                 _lastResult.SelectedTimeStepIndex = -1;
 
+                PopulateReferenceModelCombo(_lastResult);
+                ApplyComparisonFieldsToResult(_lastResult);
+                if (_chkShowChmiObs != null && _chkShowChmiObs.Checked)
+                {
+                    await LoadChmiStationsForResultAsync(_lastResult);
+                }
+                else if (_lblChmiObsStatus != null)
+                {
+                    _lblChmiObsStatus.Text = "";
+                }
+
                 SetupTimelineForResult(_lastResult);
                 RefreshAllViewsFromLastResult();
                 UpdateDataAgeStatus();
@@ -1733,6 +1818,110 @@ namespace MeteoSrazky
             OnAreaMapMouseMoved(_picMap, _cmbMapSelect.SelectedItem.ToString(), imgPt);
         }
 
+        private void PopulateReferenceModelCombo(ForecastResult result)
+        {
+            if (_cmbRefModel == null || result == null) return;
+            string prevId = (_cmbRefModel.SelectedItem as WeatherModelInfo) != null
+                ? ((WeatherModelInfo)_cmbRefModel.SelectedItem).Id
+                : null;
+
+            _suppressAutoFetch = true;
+            try
+            {
+                _cmbRefModel.Items.Clear();
+                int pickIdx = 0;
+                for (int i = 0; i < result.Models.Count; i++)
+                {
+                    var m = result.Models[i];
+                    _cmbRefModel.Items.Add(m);
+                    if (!string.IsNullOrEmpty(prevId) && m.Id == prevId)
+                        pickIdx = i;
+                    else if (string.IsNullOrEmpty(prevId) && (m.Id == "chmi_aladin_cz_1km" || (m.Id == "icon_d2" && pickIdx == 0)))
+                        pickIdx = i;
+                }
+                if (_cmbRefModel.Items.Count > 0)
+                    _cmbRefModel.SelectedIndex = pickIdx;
+            }
+            finally
+            {
+                _suppressAutoFetch = false;
+            }
+        }
+
+        private void ApplyComparisonFieldsToResult(ForecastResult result)
+        {
+            if (result == null) return;
+            int modeIdx = _cmbCompareMode != null ? _cmbCompareMode.SelectedIndex : 0;
+            result.ActiveComparisonMode = modeIdx == 1
+                ? ComparisonMode.DiffFromReferenceModel
+                : (modeIdx == 2 ? ComparisonMode.RunToRunTrend : ComparisonMode.StandardValues);
+
+            var refM = _cmbRefModel != null ? (_cmbRefModel.SelectedItem as WeatherModelInfo) : null;
+            result.ReferenceModelId = refM != null ? refM.Id : (result.Models.Count > 0 ? result.Models[0].Id : null);
+            result.ShowChmiStations = (_chkShowChmiObs != null && _chkShowChmiObs.Checked);
+        }
+
+        private void OnComparisonOrStationOptionChanged()
+        {
+            bool isRefDiff = (_cmbCompareMode != null && _cmbCompareMode.SelectedIndex == 1);
+            if (_lblRefModel != null) _lblRefModel.Enabled = isRefDiff;
+            if (_cmbRefModel != null) _cmbRefModel.Enabled = isRefDiff && _cmbRefModel.Items.Count > 0;
+
+            if (_suppressAutoFetch || _lastResult == null) return;
+            ApplyComparisonFieldsToResult(_lastResult);
+            ClearFrameCache();
+            RefreshAllViewsFromLastResult();
+        }
+
+        private async Task OnChmiStationsToggledAsync()
+        {
+            if (_lastResult == null) return;
+            _lastResult.ShowChmiStations = _chkShowChmiObs.Checked;
+            if (_chkShowChmiObs.Checked)
+            {
+                await LoadChmiStationsForResultAsync(_lastResult);
+            }
+            else if (_lblChmiObsStatus != null)
+            {
+                _lblChmiObsStatus.Text = "";
+            }
+            ClearFrameCache();
+            BuildSummaryMaps(_lastResult);
+            if (_picMap.Visible) DisplaySelectedMap();
+        }
+
+        private async Task LoadChmiStationsForResultAsync(ForecastResult result)
+        {
+            if (result == null) return;
+            if (!ChmiOpenDataService.IsParameterSupported(result.Parameter))
+            {
+                result.ChmiStations = new List<ChmiStationObservation>();
+                if (_lblChmiObsStatus != null)
+                    _lblChmiObsStatus.Text = "Parametr stanice neměří";
+                return;
+            }
+
+            if (_lblChmiObsStatus != null)
+                _lblChmiObsStatus.Text = "Načítám ČHMÚ...";
+
+            var stations = await ChmiOpenDataService.FetchObservationsAsync(result.Parameter, AppendLog);
+            result.ChmiStations = stations ?? new List<ChmiStationObservation>();
+            if (_lblChmiObsStatus != null)
+            {
+                if (result.ChmiStations.Count > 0)
+                {
+                    DateTime maxObs = DateTime.MinValue;
+                    foreach (var s in result.ChmiStations)
+                        if (s.ObservedAtLocal > maxObs) maxObs = s.ObservedAtLocal;
+                    _lblChmiObsStatus.Text = string.Format(CultureInfo.InvariantCulture, "✓ {0} stanic ({1:HH:mm})", result.ChmiStations.Count, maxObs);
+                }
+                else
+                {
+                    _lblChmiObsStatus.Text = "Stanice nedostupné";
+                }
+            }
+        }
+
         private double? LookupPointValue(GeoGridPoint nearest, string modelKey, out int agreeHits, out int agreeTotal)
         {
             agreeHits = 0;
@@ -1745,14 +1934,14 @@ namespace MeteoSrazky
                 var vals = new List<double>(_lastResult.Models.Count);
                 foreach (var m in _lastResult.Models)
                 {
-                    double? mv = WeatherService.GetGridPointValue(nearest, m.Id, step);
+                    double? mv = WeatherService.GetEffectiveGridPointValue(_lastResult, nearest, m.Id, step);
                     if (mv.HasValue)
                         vals.Add(mv.Value);
                 }
                 return EnsembleStats.ComputeSummaryFromValues(vals, modelKey, _lastResult.EffectiveAgreementThreshold, _lastResult.Parameter, out agreeHits, out agreeTotal);
             }
 
-            return WeatherService.GetGridPointValue(nearest, modelKey, step);
+            return WeatherService.GetEffectiveGridPointValue(_lastResult, nearest, modelKey, step);
         }
 
         private void OpenMeteogramAtPixel(PointF imgPt, string modelName)
@@ -2021,14 +2210,17 @@ namespace MeteoSrazky
             if (res == null) return "";
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "{0}|{1}|{2}|{3}|{4}|{5}|{6}",
+                "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}",
                 res.GetHashCode(),
                 stepIdx,
                 res.RollingWindowHours,
                 GetSelectedAggMode(),
                 res.WarningThreshold.HasValue ? res.WarningThreshold.Value.ToString("0.##", CultureInfo.InvariantCulture) : "none",
                 res.EffectiveAgreementThreshold.ToString("0.##", CultureInfo.InvariantCulture),
-                res.WindInMs);
+                res.WindInMs,
+                res.ActiveComparisonMode,
+                res.ReferenceModelId ?? "",
+                res.ShowChmiStations);
         }
 
         private void ClearFrameCache()
@@ -2073,7 +2265,13 @@ namespace MeteoSrazky
                 GridPoints = src.GridPoints,
                 ModelRunTimes = src.ModelRunTimes,
                 ModelRunUtcTimes = src.ModelRunUtcTimes,
-                ModelNotes = src.ModelNotes
+                ModelNotes = src.ModelNotes,
+                ActiveComparisonMode = src.ActiveComparisonMode,
+                ReferenceModelId = src.ReferenceModelId,
+                ShowChmiStations = src.ShowChmiStations,
+                ChmiStations = src.ChmiStations,
+                PreviousModelRunLabels = src.PreviousModelRunLabels,
+                PrevRunRegionSums = src.PrevRunRegionSums
             };
         }
 
@@ -2507,6 +2705,9 @@ namespace MeteoSrazky
             string modelKey = _modelMapKeys.ContainsKey(modelName) ? _modelMapKeys[modelName] : null;
             int hits, tot;
             double? val = LookupPointValue(nearest, modelKey, out hits, out tot);
+            bool isDelta = (_lastResult.ActiveComparisonMode != ComparisonMode.StandardValues) &&
+                           modelKey != EnsembleStats.KeyAgreement &&
+                           modelKey != EnsembleStats.KeySpread;
 
             string valText;
             if (!val.HasValue)
@@ -2517,9 +2718,18 @@ namespace MeteoSrazky
             {
                 valText = string.Format(CultureInfo.InvariantCulture, "{0:0} % ({1}/{2} modelů)", val.Value, hits, tot);
             }
+            else if (isDelta)
+            {
+                string sign = val.Value > 0.005 ? "+" : "";
+                valText = sign + val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + _lastResult.Unit;
+            }
             else if (_lastResult.Parameter == WeatherParameter.SignificantWeather)
             {
                 valText = CzechData.GetWmoShortLabel(val.Value) + " (" + ((int)Math.Round(val.Value)) + ")";
+            }
+            else if (_lastResult.Parameter == WeatherParameter.WinterRoadIndex)
+            {
+                valText = WinterRoadCalculator.GetFullLabel(val.Value);
             }
             else if (_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m)
             {
@@ -2535,14 +2745,39 @@ namespace MeteoSrazky
                 valText = val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + _lastResult.Unit;
             }
 
-            bool isWarn = modelKey != EnsembleStats.KeyAgreement &&
+            // Append live ČHMÚ station readout & bias if cursor is near an active station pin
+            string chmiHoverPart = "";
+            var nearSt = MapRenderer.FindNearestChmiStation(_lastResult, imgPt.Value, 26.0);
+            if (nearSt != null)
+            {
+                double? stVal = nearSt.CurrentValue;
+                if (_lastResult.SelectedTimeStepIndex >= 0 && _lastResult.SelectedTimeStepIndex < _lastResult.TimeSteps.Count)
+                {
+                    double? hv;
+                    if (nearSt.HourlyValues.TryGetValue(_lastResult.TimeSteps[_lastResult.SelectedTimeStepIndex], out hv))
+                        stVal = hv;
+                }
+                if (stVal.HasValue)
+                {
+                    double dispSt = stVal.Value;
+                    if ((_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m) && !_lastResult.WindInMs)
+                        dispSt = Math.Round(dispSt * 3.6, 1);
+
+                    string diffStr = (!isDelta && val.HasValue && modelKey != EnsembleStats.KeyAgreement)
+                        ? string.Format(CultureInfo.InvariantCulture, ", Δ {0:+0.1;-0.1;0.0}", val.Value - dispSt)
+                        : "";
+                    chmiHoverPart = string.Format(CultureInfo.InvariantCulture, " | ● ČHMÚ {0}: {1:0.1} {2}{3}", nearSt.Name, dispSt, _lastResult.Unit, diffStr);
+                }
+            }
+
+            bool isWarn = !isDelta && modelKey != EnsembleStats.KeyAgreement &&
                           _lastResult.WarningThreshold.HasValue &&
                           val.HasValue &&
                           EnsembleStats.ExceedsThreshold(val.Value, _lastResult.WarningThreshold.Value, _lastResult.Parameter);
-            string overlayText = (isWarn ? "⚠ " : "") + valText + " (" + regionCode + ")" + (isWarn ? " — VÝSTRAHA!" : "");
+            string overlayText = (isWarn ? "⚠ " : "") + valText + " (" + regionCode + ")" + chmiHoverPart + (isWarn ? " — VÝSTRAHA!" : "");
             if (targetBox != null)
                 targetBox.SetHoverOverlay(overlayText, targetBox.PointToClient(Cursor.Position));
-            _lblStatus.Text = string.Format(CultureInfo.InvariantCulture, "Kurzor: {0:0.00}° N, {1:0.00}° E ({2})  |  {3}: {4}{5}", lat, lon, regionCode, modelName, valText, isWarn ? "  [⚠ VÝSTRAHA]" : "");
+            _lblStatus.Text = string.Format(CultureInfo.InvariantCulture, "Kurzor: {0:0.00}° N, {1:0.00}° E ({2})  |  {3}: {4}{5}{6}", lat, lon, regionCode, modelName, valText, chmiHoverPart, isWarn ? "  [⚠ VÝSTRAHA]" : "");
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -2720,14 +2955,17 @@ namespace MeteoSrazky
 
         private static void StyleValueCell(DataGridViewCell cell, double val, ForecastResult result, bool isAgreementCol)
         {
+            bool isDelta = !isAgreementCol && result.ActiveComparisonMode != ComparisonMode.StandardValues;
             Color bg = isAgreementCol
                 ? MapRenderer.GetAgreementColor(val)
-                : MapRenderer.GetValueColor(val, result.Parameter, result.WindInMs);
+                : (isDelta
+                    ? MapRenderer.GetAnomalyColor(val, result.Parameter, result.WindInMs)
+                    : MapRenderer.GetValueColor(val, result.Parameter, result.WindInMs));
             Color fg = MapRenderer.GetIdealTextColor(bg);
             cell.Style.BackColor = bg;
             cell.Style.ForeColor = fg;
 
-            if (!isAgreementCol && result.WarningThreshold.HasValue && EnsembleStats.ExceedsThreshold(val, result.WarningThreshold.Value, result.Parameter))
+            if (!isAgreementCol && !isDelta && result.WarningThreshold.HasValue && EnsembleStats.ExceedsThreshold(val, result.WarningThreshold.Value, result.Parameter))
             {
                 cell.Style.Font = new Font("Segoe UI", 9.2f, FontStyle.Bold);
                 cell.Value = "⚠ " + Convert.ToString(cell.Value, CultureInfo.InvariantCulture);
@@ -2800,9 +3038,15 @@ namespace MeteoSrazky
                     regionalTable[r.Code].TryGetValue(m.Id, out val);
                     if (val.HasValue)
                     {
-                        row.Cells[m.Id].Value = result.Parameter == WeatherParameter.SignificantWeather
-                            ? ((int)Math.Round(val.Value)) + " — " + CzechData.GetWmoShortLabel(val.Value)
-                            : val.Value.ToString("0.0", CultureInfo.InvariantCulture);
+                        bool isDeltaCell = result.ActiveComparisonMode != ComparisonMode.StandardValues;
+                        if (isDeltaCell)
+                            row.Cells[m.Id].Value = val.Value.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture);
+                        else if (result.Parameter == WeatherParameter.SignificantWeather)
+                            row.Cells[m.Id].Value = ((int)Math.Round(val.Value)) + " — " + CzechData.GetWmoShortLabel(val.Value);
+                        else if (result.Parameter == WeatherParameter.WinterRoadIndex)
+                            row.Cells[m.Id].Value = ((int)Math.Round(val.Value)) + " — " + WinterRoadCalculator.GetShortLabel(val.Value);
+                        else
+                            row.Cells[m.Id].Value = val.Value.ToString("0.0", CultureInfo.InvariantCulture);
                         StyleValueCell(row.Cells[m.Id], val.Value, result, false);
                         rowVals.Add(val.Value);
                         modelTotals[m.Id] += val.Value;
@@ -2878,7 +3122,10 @@ namespace MeteoSrazky
 
         private static void SetSummaryCell(DataGridViewCell cell, double val, ForecastResult result, bool isAgree)
         {
-            cell.Value = val.ToString("0.0", CultureInfo.InvariantCulture);
+            bool isDelta = !isAgree && result.ActiveComparisonMode != ComparisonMode.StandardValues;
+            cell.Value = isDelta
+                ? val.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture)
+                : val.ToString("0.0", CultureInfo.InvariantCulture);
             StyleValueCell(cell, val, result, isAgree);
         }
 
@@ -2990,11 +3237,16 @@ namespace MeteoSrazky
 
         private static void SetNumericSortableCell(DataGridViewCell cell, double val, ForecastResult result, bool isAgree)
         {
+            bool isDelta = !isAgree && result.ActiveComparisonMode != ComparisonMode.StandardValues;
             cell.Value = Math.Round(val, 1);
-            Color bg = isAgree ? MapRenderer.GetAgreementColor(val) : MapRenderer.GetValueColor(val, result.Parameter, result.WindInMs);
+            Color bg = isAgree
+                ? MapRenderer.GetAgreementColor(val)
+                : (isDelta
+                    ? MapRenderer.GetAnomalyColor(val, result.Parameter, result.WindInMs)
+                    : MapRenderer.GetValueColor(val, result.Parameter, result.WindInMs));
             cell.Style.BackColor = bg;
             cell.Style.ForeColor = MapRenderer.GetIdealTextColor(bg);
-            if (!isAgree && result.WarningThreshold.HasValue && EnsembleStats.ExceedsThreshold(val, result.WarningThreshold.Value, result.Parameter))
+            if (!isAgree && !isDelta && result.WarningThreshold.HasValue && EnsembleStats.ExceedsThreshold(val, result.WarningThreshold.Value, result.Parameter))
             {
                 cell.Style.Font = new Font("Segoe UI", 9.2f, FontStyle.Bold);
             }

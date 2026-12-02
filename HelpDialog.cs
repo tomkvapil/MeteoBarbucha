@@ -65,7 +65,7 @@ namespace MeteoSrazky
             AppendHeading(rtb, "1. Rychlý postup a šetrný start bez automatického stahování", 11.5f);
             AppendText(rtb,
                 "1) Po spuštění nejsou záměrně zaškrtnuty žádné modely a nic se nestahuje, aby se šetřily limity otevřených API.\n" +
-                "2) Modely jsou přehledně rozděleny na lokální/regionální (ALADIN, ICON-D2, ICON-EU, ARPEGE) a globální/alternativní (ECMWF, GFS, GEM, UKMO, JMA, MET Norway, Bright Sky).\n" +
+                "2) Modely jsou přehledně rozděleny na lokální/regionální (ALADIN CZ, ICON-D2, ICON-EU, ARPEGE) a globální/alternativní (ECMWF, GFS, GEM, UKMO, JMA, MET Norway, Bright Sky).\n" +
                 "3) Zaškrtněte požadované modely (nebo klikněte na rychlou předvolbu Hi-Res, Globální, Alt. zdroje či Vše) a stiskněte „Stáhnout data a spočítat“.\n" +
                 "   • Jakmile proběhne první stažení, každá další změna parametru již automaticky načte data pro vybrané modely.\n" +
                 "4) Všechna období v režimu „Horizont dopředu“ začínají od aktuální celé hodiny (+24 až +168 h), takže se data porovnávají nad identickým časovým úsekem.\n" +
@@ -79,12 +79,13 @@ namespace MeteoSrazky
                 "• Pořadí a odlišení map: V Multi-view i výběru map jsou vždy nejprve zobrazeny jednotlivé modely (tmavě modrá hlavička) a na konci vypočtené souhrnné veličiny (Medián P50, P10, P90, Průměr, Extrém, Rozptyl, Shoda modelů) v šedém rámečku.\n" +
                 "• Klouzavý úhrn / okno (1h–24h) a Tabulka ORP (206 obcí): Okamžitý přepočet krátkodobých intenzit i detailní tabulka pro všech 206 ORP s vyhledáváním, řazením a CSV exportem.\n\n");
 
-            AppendHeading(rtb, "3. Konvekční parametry, Termodiagram, Časová osa a Mapy", 11.5f);
+            AppendHeading(rtb, "3. Zimní silniční index, Termodiagram, Porovnání běhů a Stanice ČHMÚ", 11.5f);
             AppendText(rtb,
-                "• 13 parametrů včetně CAPE (J/kg), Výšky nulové izotermy (m n. m.) a Rosného bodu 2m (°C).\n" +
-                "• Rozšířený předpovědní termodiagram (Skew-T / Emagram): U parametru Significant Weather otevře kliknutí na mapu jednotlivého modelu vertikální sondáž ve 13 hladinách (1000–200 hPa) s panelem indexů (LCL, K-Index, Total Totals, Lifted Index, CAPE, hladina 0 °C).\n" +
-                "• Časová osa: Pokud je aktivní časový posuvník (kliknete na něj), šipky ← / → posouvají přímo časové kroky místo mapy; Mezerník spouští/pozastavuje animaci (▶ Přehrát / ⏸ Pauza) s možností volby rychlosti (0.5×, 1×, 2×). Multi-view využívá paralelní vykreslování a předvýpočet snímků pro plynulé přechody bez probliknutí.\n" +
-                "• Chytré plovoucí popisky: Při najetí myší na východní či okrajové oblasti ČR (např. ZL, MS) se popisek automaticky odkloní od kurzoru, aby nezakrýval hodnoty.\n\n");
+                "• 14 parametrů včetně Zimních a silničních jevů (škála 0–5: 0 Bez jevů, 1 Déšť, 2 Déšť se sněhem, 3 Sněžení, 4 Náledí/namrzání, 5 Mrznoucí déšť/ledovka), CAPE (J/kg), Výšky nulové izotermy (m n. m.) a Rosného bodu 2m (°C).\n" +
+                "• Rozšířený předpovědní termodiagram (Skew-T / Emagram): Dostupný kliknutím na mapu Significant Weather i tlačítkem „🌡 Termodiagram“ přímo z libovolného meteogramu. Zobrazuje 13 hladin (1000–200 hPa), křivku částice, CAPE/CIN, hladiny LCL/LFC/EL, vektorový střih větru (0–1 km a 0–6 km) s praporky a zvýraznění teplotních inverzí.\n" +
+                "• Ansámblový meteogram a porovnání modelů: Horní lišta „Porovnání“ umožňuje jedním kliknutím přepnout tabulky i mapy na „Δ Odchylku od ref. modelu“ (např. oproti ALADIN / ICON-D2) nebo „Δ Změnu oproti min. běhu“ (Run-to-Run trend mezi běhy modelu). Meteogram vykresluje pásmo P10–P90, medián, spaghetti křivky a interaktivní odečet pod kurzorem.\n" +
+                "• Aktuální měření stanic ČHMÚ (OpenData): Přepínač „Měření stanic ČHMÚ (OpenData)“ zobrazí přímo v mapách i v meteogramu reálná 10minutová měření ze sítě stanic ČHMÚ a v popisku ukáže i odchylku modelu od skutečnosti.\n" +
+                "• Časová osa: Šipky ← / → posouvají časové kroky, Mezerník spouští animaci (0.5×, 1×, 2×) s plynulým předvýpočtem snímků.\n\n");
 
             AppendHeading(rtb, "4. Okno ⚙ Nastavení, šifrování klíčů, offline záloha a diagnostika", 11.5f);
             AppendText(rtb,

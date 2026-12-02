@@ -168,6 +168,7 @@ namespace MeteoSrazky
                     throw new Exception("Meteologix API nevrátilo žádná data pro žádný z krajů ČR. Ověřte platnost API klíče a povolené lokality na accounts.meteologix.com.");
                 result.DataSourceLabel = "Meteologix API (14 bodů)";
                 EnsembleStats.SnapshotBaseValues(result);
+                RunHistoryStore.UpdateAndAttachPreviousRuns(result);
                 return result;
             }
 
@@ -207,6 +208,7 @@ namespace MeteoSrazky
 
                 result.DataSourceLabel = string.Join(" + ", srcParts);
                 EnsembleStats.SnapshotBaseValues(result);
+                RunHistoryStore.UpdateAndAttachPreviousRuns(result);
                 return result;
             }
 
@@ -269,6 +271,7 @@ namespace MeteoSrazky
 
             result.DataSourceLabel = activeSources.Count > 0 ? string.Join(" + ", activeSources) : "Open-Meteo API";
             EnsembleStats.SnapshotBaseValues(result);
+            RunHistoryStore.UpdateAndAttachPreviousRuns(result);
             return result;
         }
 
@@ -488,6 +491,49 @@ namespace MeteoSrazky
             return gp.ModelValues.TryGetValue(modelId, out v) ? v : null;
         }
 
+        public static double? GetPrevRunGridPointValue(GeoGridPoint gp, string modelId, int timeStepIndex)
+        {
+            if (gp == null || string.IsNullOrEmpty(modelId)) return null;
+            if (timeStepIndex >= 0)
+            {
+                double?[] series;
+                if (gp.PrevRunSeries != null && gp.PrevRunSeries.TryGetValue(modelId, out series) && series != null && timeStepIndex < series.Length)
+                    return series[timeStepIndex];
+                return null;
+            }
+            double? v;
+            return (gp.PrevRunValues != null && gp.PrevRunValues.TryGetValue(modelId, out v)) ? v : null;
+        }
+
+        public static double? GetEffectiveGridPointValue(ForecastResult result, GeoGridPoint gp, string modelId, int timeStepIndex)
+        {
+            double? raw = GetGridPointValue(gp, modelId, timeStepIndex);
+            if (result == null || result.ActiveComparisonMode == ComparisonMode.StandardValues)
+                return raw;
+            if (!raw.HasValue)
+                return null;
+
+            if (result.ActiveComparisonMode == ComparisonMode.DiffFromReferenceModel)
+            {
+                if (string.IsNullOrEmpty(result.ReferenceModelId))
+                    return raw;
+                double? refVal = GetGridPointValue(gp, result.ReferenceModelId, timeStepIndex);
+                if (!refVal.HasValue)
+                    return null;
+                return Math.Round(raw.Value - refVal.Value, 2);
+            }
+
+            if (result.ActiveComparisonMode == ComparisonMode.RunToRunTrend)
+            {
+                double? prevVal = GetPrevRunGridPointValue(gp, modelId, timeStepIndex);
+                if (!prevVal.HasValue)
+                    return null;
+                return Math.Round(raw.Value - prevVal.Value, 2);
+            }
+
+            return raw;
+        }
+
         public static double? GetGridPointWindDirection(GeoGridPoint gp, string modelId, int timeStepIndex)
         {
             if (gp == null || string.IsNullOrEmpty(modelId)) return null;
@@ -513,6 +559,7 @@ namespace MeteoSrazky
             double factor = toMs ? (1.0 / 3.6) : 3.6;
             ScaleRegionDict(result.RegionModelSums, factor);
             ScaleRegionDict(result.BaseRegionModelSums, factor);
+            ScaleRegionDict(result.PrevRunRegionSums, factor);
 
             if (result.GridPoints != null)
             {
@@ -520,9 +567,20 @@ namespace MeteoSrazky
                 {
                     ScaleModelDict(gp.ModelValues, factor);
                     ScaleModelDict(gp.BaseModelValues, factor);
+                    ScaleModelDict(gp.PrevRunValues, factor);
                     if (gp.ModelSeries != null)
                     {
                         foreach (var kv in gp.ModelSeries)
+                        {
+                            if (kv.Value == null) continue;
+                            for (int i = 0; i < kv.Value.Length; i++)
+                                if (kv.Value[i].HasValue)
+                                    kv.Value[i] = Math.Round(kv.Value[i].Value * factor, 2);
+                        }
+                    }
+                    if (gp.PrevRunSeries != null)
+                    {
+                        foreach (var kv in gp.PrevRunSeries)
                         {
                             if (kv.Value == null) continue;
                             for (int i = 0; i < kv.Value.Length; i++)
@@ -587,11 +645,12 @@ namespace MeteoSrazky
 
         public static Dictionary<string, Dictionary<string, double?>> ComputeRegionalTable(ForecastResult result, RegionAggregationMode mode)
         {
-            if ((mode == RegionAggregationMode.PointValue && result.SelectedTimeStepIndex < 0) || result.GridPoints == null || result.GridPoints.Count == 0)
+            bool isStandard = (result == null || result.ActiveComparisonMode == ComparisonMode.StandardValues);
+            if (isStandard && ((mode == RegionAggregationMode.PointValue && result.SelectedTimeStepIndex < 0) || result.GridPoints == null || result.GridPoints.Count == 0))
                 return result.RegionModelSums;
 
             var table = new Dictionary<string, Dictionary<string, double?>>();
-            bool belowWarn = EnsembleStats.IsBelowThresholdWarning(result.Parameter);
+            bool belowWarn = isStandard && EnsembleStats.IsBelowThresholdWarning(result.Parameter);
 
             foreach (var r in CzechData.Regions)
             {
@@ -603,16 +662,19 @@ namespace MeteoSrazky
                     double min = double.MaxValue;
                     int cnt = 0;
 
-                    foreach (var gp in result.GridPoints)
+                    if (result.GridPoints != null)
                     {
-                        if (gp.RegionCode != r.Code) continue;
-                        double? v = GetGridPointValue(gp, m.Id, result.SelectedTimeStepIndex);
-                        if (v.HasValue)
+                        foreach (var gp in result.GridPoints)
                         {
-                            sum += v.Value;
-                            if (v.Value > max) max = v.Value;
-                            if (v.Value < min) min = v.Value;
-                            cnt++;
+                            if (gp.RegionCode != r.Code) continue;
+                            double? v = GetEffectiveGridPointValue(result, gp, m.Id, result.SelectedTimeStepIndex);
+                            if (v.HasValue)
+                            {
+                                sum += v.Value;
+                                if (v.Value > max) max = v.Value;
+                                if (v.Value < min) min = v.Value;
+                                cnt++;
+                            }
                         }
                     }
 
@@ -631,6 +693,24 @@ namespace MeteoSrazky
                     {
                         double? fallback;
                         result.RegionModelSums[r.Code].TryGetValue(m.Id, out fallback);
+                        if (!isStandard && fallback.HasValue)
+                        {
+                            if (result.ActiveComparisonMode == ComparisonMode.DiffFromReferenceModel && !string.IsNullOrEmpty(result.ReferenceModelId))
+                            {
+                                double? refReg;
+                                if (result.RegionModelSums[r.Code].TryGetValue(result.ReferenceModelId, out refReg) && refReg.HasValue)
+                                    fallback = Math.Round(fallback.Value - refReg.Value, 2);
+                                else
+                                    fallback = null;
+                            }
+                            else if (result.ActiveComparisonMode == ComparisonMode.RunToRunTrend)
+                            {
+                                double? prevReg = null;
+                                if (result.PrevRunRegionSums != null && result.PrevRunRegionSums.ContainsKey(r.Code))
+                                    result.PrevRunRegionSums[r.Code].TryGetValue(m.Id, out prevReg);
+                                fallback = prevReg.HasValue ? (double?)Math.Round(fallback.Value - prevReg.Value, 2) : null;
+                            }
+                        }
                         table[r.Code][m.Id] = fallback;
                     }
                     else
@@ -651,6 +731,19 @@ namespace MeteoSrazky
         {
             if (paramInfo.Parameter == WeatherParameter.UtciMax)
                 return ComputeMaxUtciForModel(section, modelId, isSingleModel);
+
+            if (paramInfo.Parameter == WeatherParameter.WinterRoadIndex)
+            {
+                double?[] ser = ComputeWinterRoadSeriesForModel(section, modelId, isSingleModel);
+                if (ser == null) return null;
+                double maxCat = -1;
+                foreach (var v in ser)
+                {
+                    if (v.HasValue && v.Value > maxCat)
+                        maxCat = v.Value;
+                }
+                return maxCat >= 0 ? (double?)maxCat : null;
+            }
 
             string key = varPrefix + "_" + modelId;
             if (!section.ContainsKey(key) && isSingleModel && section.ContainsKey(varPrefix))
@@ -768,6 +861,9 @@ namespace MeteoSrazky
                 return arr;
             }
 
+            if (paramInfo.Parameter == WeatherParameter.WinterRoadIndex)
+                return ComputeWinterRoadSeriesForModel(section, modelId, isSingleModel);
+
             object[] raw = GetVarArray(section, varPrefix, modelId, isSingleModel);
             if (raw == null) return null;
             var outArr = new double?[raw.Length];
@@ -777,6 +873,19 @@ namespace MeteoSrazky
                     outArr[i] = Math.Round(Convert.ToDouble(raw[i], CultureInfo.InvariantCulture), 2);
             }
             return outArr;
+        }
+
+        private static double?[] ComputeWinterRoadSeriesForModel(Dictionary<string, object> section, string modelId, bool isSingleModel)
+        {
+            double?[] t2m = ExtractRawSeries(section, "temperature_2m", modelId, isSingleModel);
+            if (t2m == null) return null;
+            double?[] td = ExtractRawSeries(section, "dew_point_2m", modelId, isSingleModel);
+            double?[] pr = ExtractRawSeries(section, "precipitation", modelId, isSingleModel);
+            double?[] sn = ExtractRawSeries(section, "snowfall", modelId, isSingleModel);
+            double?[] frz = ExtractRawSeries(section, "freezing_level_height", modelId, isSingleModel);
+            double?[] t850 = ExtractRawSeries(section, "temperature_850hPa", modelId, isSingleModel);
+            double?[] wmo = ExtractRawSeries(section, "weather_code", modelId, isSingleModel);
+            return WinterRoadCalculator.ComputeSeries(t2m, td, pr, sn, frz, t850, wmo);
         }
 
         private static async Task<string> GetStringWithRetryAsync(string url, CancellationToken ct, Action<string> log)

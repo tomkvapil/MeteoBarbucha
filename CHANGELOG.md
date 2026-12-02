@@ -2,6 +2,24 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [1.4.3] - 2026-12-02
+### Added
+- **Winter & Road Weather Index (`WinterRoadCalculator.cs`, `WeatherParameter.WinterRoadIndex`)**:
+  - Derived 0–5 operational road-weather classification (`0 Bez jevů`, `1 Déšť`, `2 Déšť se sněhem`, `3 Sněžení`, `4 Náledí / namrzání`, `5 Mrznoucí déšť / ledovka`) combining `T2m`, `Td2m`, precipitation, snowfall, `0 °C` isotherm, `T850`, WMO freezing codes, and wet-pavement freezing memory across Open-Meteo, MET Norway, and Bright Sky, with dedicated ČHMÚ warning presets.
+- **Enhanced Convective, Shear & Inversion Sounding (`ThermodiagramDialog.cs`)**:
+  - Added full parcel ascent trajectory on Skew-T / Emagram, **CAPE & CIN**, **LCL / LFC / EL** level markers, **vectorial vertical wind shear (`0–1 km` and `0–6 km` bulk shear in `m/s`)** with upper-air wind barbs, and automatic **temperature inversion detection (`1000–700 hPa`)** highlighted with amber bands and `+ΔT` strength/altitude readouts.
+  - Added one-click **`🌡 Termodiagram`** launch directly from any parameter's `MeteogramDialog`.
+- **Ensemble Comparison Modes — Reference Model Anomaly & Run-to-Run Trend (`RunHistoryStore.cs`, `ComparisonMode`)**:
+  - Added GZIP-compressed history of distinct model runs (`%AppData%\MeteoBarbucha\runs\`) aligned by valid forecast timestamp.
+  - Added instant toolbar switcher between **`Standardní hodnoty`**, **`Δ Odchylka od ref. modelu`** (`Model − Ref. model`, e.g. ALADIN / ICON-D2), and **`Δ Změna oproti min. běhu`** (`Aktuální − Minulý běh`) with diverging blue–white–red anomaly palettes across maps, Kraje & ORP tables, and meteograms.
+- **Live ČHMÚ OpenData Station Observations (`ChmiOpenDataService.cs`)**:
+  - Integrated real-time 10-minute station measurements from `opendata.chmi.cz/meteorology/climate/now/` with 10-minute disk caching, map station pins & model-minus-observation bias (`Δ`) in hover readouts, and observed station curve overlay + interactive hover crosshair in `MeteogramDialog.cs`.
+### Fixed
+- **ČHMÚ Station Map Badge Legibility & Decimal Parsing (`MapRenderer.cs`, `ChmiOpenDataService.cs`)**: Increased ČHMÚ station badge font size (`8 pt` → `10 pt` Bold) and formatted values with a clear decimal comma (`cs-CZ`) so decimals remain clearly legible in scaled Multi-view cards; hardened numeric parsing against locale-comma thousands-separator misinterpretation (`NumberStyles.Float`).
+### Changed
+- **UI Layout & Model Label Polish (`MainForm.cs`, `Regions.cs`)**: Fixed `TrackBar` auto-height overlap with the comparison toolbar row (`Porovnání` / `Ref. model`) and shortened `ALADIN CZ (1 km, ČHMÚ)` to `ALADIN CZ` so the Kraje table column header displays cleanly without truncation.
+- Updated the built-in **User Guide (`HelpDialog.cs`)** and Windows executable version metadata (`1.4.3.0`) for v1.4.3.
+
 ## [1.4.2] - 2026-12-02
 ### Added
 - **Predefined Operational Forecast Periods (`Předpovědi`, `ForecastPeriodPresets.cs`)**: Added a third period selection mode alongside Horizon and Custom Hours (with persisted selection in `SettingsManager.cs` and dynamic collapsing of custom `Od / Do` date pickers when inactive):

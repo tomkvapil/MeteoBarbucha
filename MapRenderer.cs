@@ -228,11 +228,25 @@ namespace MeteoSrazky
             var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
             var paramInfo = CzechData.GetParameterInfo(result.Parameter);
             bool isAgreementMap = (modelKey == EnsembleStats.KeyAgreement);
+            bool isDeltaMode = (result.ActiveComparisonMode != ComparisonMode.StandardValues) &&
+                               !isAgreementMap &&
+                               modelKey != EnsembleStats.KeySpread;
             bool isRegionalOnlyModel = !string.IsNullOrEmpty(modelKey) && modelKey.StartsWith("meteologix_", StringComparison.OrdinalIgnoreCase);
 
             string unit = isAgreementMap ? "%" : (string.IsNullOrEmpty(result.Unit) ? paramInfo.Unit : result.Unit);
             string paramTitle = paramInfo.MapTitle;
-            if (result.RollingWindowHours > 0 && result.SelectedTimeStepIndex < 0)
+            if (result.ActiveComparisonMode == ComparisonMode.DiffFromReferenceModel)
+            {
+                string refName = result.ReferenceModelId ?? "";
+                foreach (var m in result.Models)
+                    if (m.Id == result.ReferenceModelId) { refName = m.DisplayName; break; }
+                paramTitle = "Δ Odchylka (" + paramInfo.FilePrefix.ToUpperInvariant() + ") vs. " + refName;
+            }
+            else if (result.ActiveComparisonMode == ComparisonMode.RunToRunTrend)
+            {
+                paramTitle = "Δ Změna oproti min. běhu — " + paramInfo.MapTitle;
+            }
+            else if (result.RollingWindowHours > 0 && result.SelectedTimeStepIndex < 0)
             {
                 paramTitle = paramTitle + " (Max " + result.RollingWindowHours + "h okno)";
             }
@@ -276,7 +290,17 @@ namespace MeteoSrazky
                     {
                         string rt;
                         if (result.ModelRunTimes.TryGetValue(modelKey, out rt) && !string.IsNullOrEmpty(rt))
+                        {
                             runInfo = "   |   Běh: " + rt;
+                            string prevRt;
+                            if (result.ActiveComparisonMode == ComparisonMode.RunToRunTrend &&
+                                result.PreviousModelRunLabels != null &&
+                                result.PreviousModelRunLabels.TryGetValue(modelKey, out prevRt) &&
+                                !string.IsNullOrEmpty(prevRt))
+                            {
+                                runInfo += " vs. " + prevRt;
+                            }
+                        }
                         else if (EnsembleStats.IsSummaryMapKey(modelKey))
                         {
                             foreach (var m in result.Models)
@@ -372,20 +396,20 @@ namespace MeteoSrazky
                             if (EnsembleStats.IsSummaryMapKey(modelKey))
                             {
                                 tempList.Clear();
-                                foreach (var m in result.Models)
-                                {
-                                    double? mv = WeatherService.GetGridPointValue(gp, m.Id, result.SelectedTimeStepIndex);
-                                    if (mv.HasValue)
-                                        tempList.Add(mv.Value);
+                                    foreach (var m in result.Models)
+                                    {
+                                        double? mv = WeatherService.GetEffectiveGridPointValue(result, gp, m.Id, result.SelectedTimeStepIndex);
+                                        if (mv.HasValue)
+                                            tempList.Add(mv.Value);
+                                    }
+                                    int hits, tot;
+                                    gVal = EnsembleStats.ComputeSummaryFromValues(
+                                        tempList, modelKey, result.EffectiveAgreementThreshold, result.Parameter, out hits, out tot);
                                 }
-                                int hits, tot;
-                                gVal = EnsembleStats.ComputeSummaryFromValues(
-                                    tempList, modelKey, result.EffectiveAgreementThreshold, result.Parameter, out hits, out tot);
-                            }
-                            else
-                            {
-                                gVal = WeatherService.GetGridPointValue(gp, modelKey, result.SelectedTimeStepIndex);
-                            }
+                                else
+                                {
+                                    gVal = WeatherService.GetEffectiveGridPointValue(result, gp, modelKey, result.SelectedTimeStepIndex);
+                                }
 
                             gridVals[gi] = gVal;
                             if (gVal.HasValue) validGridCount++;
@@ -397,7 +421,8 @@ namespace MeteoSrazky
                     {
                         g.Flush();
                         EnsureGridCache(result.GridPoints, projRect, krajePath);
-                        bool categorical = (!isAgreementMap && result.Parameter == WeatherParameter.SignificantWeather);
+                        bool categorical = (!isAgreementMap && !isDeltaMode &&
+                            (result.Parameter == WeatherParameter.SignificantWeather || result.Parameter == WeatherParameter.WinterRoadIndex));
 
                         BitmapData bmpData = bmp.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
                         int totalBytes = Math.Abs(bmpData.Stride) * height;
@@ -457,10 +482,12 @@ namespace MeteoSrazky
                                     warnVal = wSum > 0 ? (sum / wSum) : 0.0;
                                     c = isAgreementMap
                                         ? GetAgreementColor(warnVal)
-                                        : GetValueColor(warnVal, result.Parameter, result.WindInMs);
+                                        : (isDeltaMode
+                                            ? GetAnomalyColor(warnVal, result.Parameter, result.WindInMs)
+                                            : GetValueColor(warnVal, result.Parameter, result.WindInMs));
                                 }
 
-                                if (!isAgreementMap &&
+                                if (!isAgreementMap && !isDeltaMode &&
                                     result.WarningThreshold.HasValue &&
                                     EnsembleStats.ExceedsThreshold(warnVal, result.WarningThreshold.Value, result.Parameter) &&
                                     ((x + y) % 7 < 2))
@@ -506,7 +533,11 @@ namespace MeteoSrazky
                                 valuesByRegion.TryGetValue(regCode, out rVal);
 
                             Color fillCol = rVal.HasValue
-                                ? (isAgreementMap ? GetAgreementColor(rVal.Value) : GetValueColor(rVal.Value, result.Parameter, result.WindInMs))
+                                ? (isAgreementMap
+                                    ? GetAgreementColor(rVal.Value)
+                                    : (isDeltaMode
+                                        ? GetAnomalyColor(rVal.Value, result.Parameter, result.WindInMs)
+                                        : GetValueColor(rVal.Value, result.Parameter, result.WindInMs)))
                                 : Color.FromArgb(226, 232, 240);
 
                             using (var regBrush = new SolidBrush(fillCol))
@@ -567,18 +598,37 @@ namespace MeteoSrazky
 
                             double? val;
                             valuesByRegion.TryGetValue(r.Code, out val);
-                            bool isWarn = !isAgreementMap &&
+                            bool isWarn = !isAgreementMap && !isDeltaMode &&
                                           result.WarningThreshold.HasValue &&
                                           val.HasValue &&
                                           EnsembleStats.ExceedsThreshold(val.Value, result.WarningThreshold.Value, result.Parameter);
 
-                            string valStr = !val.HasValue
-                                ? "N/A"
-                                : (isAgreementMap
-                                    ? val.Value.ToString("0", CultureInfo.InvariantCulture) + " %"
-                                    : (result.Parameter == WeatherParameter.SignificantWeather
-                                        ? CzechData.GetWmoShortLabel(val.Value)
-                                        : val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + unit));
+                            string valStr;
+                            if (!val.HasValue)
+                            {
+                                valStr = "N/A";
+                            }
+                            else if (isAgreementMap)
+                            {
+                                valStr = val.Value.ToString("0", CultureInfo.InvariantCulture) + " %";
+                            }
+                            else if (isDeltaMode)
+                            {
+                                string sign = val.Value > 0.005 ? "+" : "";
+                                valStr = sign + val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + unit;
+                            }
+                            else if (result.Parameter == WeatherParameter.SignificantWeather)
+                            {
+                                valStr = CzechData.GetWmoShortLabel(val.Value);
+                            }
+                            else if (result.Parameter == WeatherParameter.WinterRoadIndex)
+                            {
+                                valStr = WinterRoadCalculator.GetShortLabel(val.Value);
+                            }
+                            else
+                            {
+                                valStr = val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + unit;
+                            }
 
                             string label = (isWarn ? "⚠ " : "") + r.Code + ": " + valStr;
                             SizeF sz = g.MeasureString(label, valFont);
@@ -602,13 +652,21 @@ namespace MeteoSrazky
                         }
                     }
 
+                    // 4.5 Live ČHMÚ OpenData station observations overlay (if enabled in standard value mode)
+                    if (!isDeltaMode && result.ShowChmiStations && result.ChmiStations != null && result.ChmiStations.Count > 0)
+                    {
+                        DrawChmiStationsOverlay(g, result, projRect, unit);
+                    }
+
                     string legendTitle = paramInfo.LegendTitle;
-                    if (result.Parameter == WeatherParameter.WindGusts10m)
+                    if (isDeltaMode)
+                        legendTitle = "Odchylka Δ (" + unit + "):";
+                    else if (result.Parameter == WeatherParameter.WindGusts10m)
                         legendTitle = "Nárazy (" + unit + "):";
                     else if (result.Parameter == WeatherParameter.WindSpeed10m)
                         legendTitle = "Vítr (" + unit + "):";
 
-                    DrawLegendAndSummary(g, width, height, result, isAgreementMap, legendTitle, unit,
+                    DrawLegendAndSummary(g, width, height, result, isAgreementMap, isDeltaMode, legendTitle, unit,
                         countAll > 0 ? (double?)(sumAll / countAll) : null,
                         countAll > 0 ? (double?)minVal : null,
                         countAll > 0 ? (double?)maxVal : null);
@@ -666,6 +724,7 @@ namespace MeteoSrazky
             int height,
             ForecastResult result,
             bool isAgreementMap,
+            bool isDeltaMode,
             string legendTitle,
             string unit,
             double? avg,
@@ -707,6 +766,63 @@ namespace MeteoSrazky
                 }
 
                 g.DrawString(legendTitle, labelFont, textBrush, 30, barY + 6);
+
+                if (isDeltaMode)
+                {
+                    double[] dStops = GetAnomalyStops(result.Parameter, result.WindInMs);
+                    int dx = 185;
+                    for (int i = 0; i < dStops.Length; i++)
+                    {
+                        Color c = GetAnomalyColor(dStops[i], result.Parameter, result.WindInMs);
+                        using (var b = new SolidBrush(c))
+                        using (var p = new Pen(Color.FromArgb(148, 163, 184), 1f))
+                        {
+                            g.FillRectangle(b, dx, barY + 5, 36, 18);
+                            g.DrawRectangle(p, dx, barY + 5, 36, 18);
+                        }
+                        string sLbl = (dStops[i] > 0 ? "+" : "") + dStops[i].ToString("0.#", CultureInfo.InvariantCulture);
+                        g.DrawString(sLbl, smallFont, textBrush, dx, barY + 26);
+                        dx += 41;
+                    }
+                    string dStats = avg.HasValue
+                        ? string.Format(CultureInfo.InvariantCulture, "Průměr Δ ČR: {0:+0.0;-0.0;0.0} {3}   |   Min: {1:+0.0;-0.0;0.0} {3}   |   Max: {2:+0.0;-0.0;0.0} {3}", avg.Value, min.Value, max.Value, unit)
+                        : "Předchozí běh nebo ref. model není k dispozici.";
+                    SizeF dSz = g.MeasureString(dStats, labelFont);
+                    g.DrawString(dStats, labelFont, textBrush, width - 30 - dSz.Width, barY + 12);
+                    return;
+                }
+
+                if (result.Parameter == WeatherParameter.WinterRoadIndex)
+                {
+                    var wrStops = new[]
+                    {
+                        Tuple.Create(0.0, "Bez jevů"),
+                        Tuple.Create(1.0, "Déšť"),
+                        Tuple.Create(2.0, "Déšť+sn."),
+                        Tuple.Create(3.0, "Sněžení"),
+                        Tuple.Create(4.0, "Náledí"),
+                        Tuple.Create(5.0, "Ledovka!")
+                    };
+                    int wx = 135;
+                    foreach (var st in wrStops)
+                    {
+                        Color c = GetValueColor(st.Item1, result.Parameter);
+                        using (var b = new SolidBrush(c))
+                        using (var p = new Pen(Color.FromArgb(148, 163, 184), 1f))
+                        {
+                            g.FillRectangle(b, wx, barY + 5, 56, 18);
+                            g.DrawRectangle(p, wx, barY + 5, 56, 18);
+                        }
+                        g.DrawString(st.Item2, smallFont, textBrush, wx + 1, barY + 26);
+                        wx += 62;
+                    }
+                    string wrStats = max.HasValue
+                        ? "Max. silniční riziko v ČR: " + WinterRoadCalculator.GetFullLabel(max.Value)
+                        : "Data nejsou pro tento model k dispozici.";
+                    SizeF wrSize = g.MeasureString(wrStats, labelFont);
+                    g.DrawString(wrStats, labelFont, textBrush, width - 30 - wrSize.Width, barY + 12);
+                    return;
+                }
 
                 if (result.Parameter == WeatherParameter.SignificantWeather)
                 {
@@ -1014,6 +1130,15 @@ namespace MeteoSrazky
                     if (val < 46.0) return Color.FromArgb(220, 38, 38);
                     return Color.FromArgb(153, 27, 27);
 
+                case WeatherParameter.WinterRoadIndex:
+                    int wri = (int)Math.Round(val);
+                    if (wri <= 0) return Color.FromArgb(226, 232, 240);
+                    if (wri == 1) return Color.FromArgb(56, 189, 248);
+                    if (wri == 2) return Color.FromArgb(45, 212, 191);
+                    if (wri == 3) return Color.FromArgb(168, 85, 247);
+                    if (wri == 4) return Color.FromArgb(249, 115, 22);
+                    return Color.FromArgb(220, 38, 38);
+
                 case WeatherParameter.SignificantWeather:
                     int wmo = (int)Math.Round(val);
                     if (wmo <= 1) return Color.FromArgb(254, 249, 195);
@@ -1067,6 +1192,157 @@ namespace MeteoSrazky
             float x = (float)(rect.Left + ((lon - MinLon) / (MaxLon - MinLon)) * rect.Width);
             float y = (float)(rect.Bottom - ((lat - MinLat) / (MaxLat - MinLat)) * rect.Height);
             return new PointF(x, y);
+        }
+
+        public static double[] GetAnomalyStops(WeatherParameter param, bool windInMs = false)
+        {
+            switch (param)
+            {
+                case WeatherParameter.Temperature2mMax:
+                case WeatherParameter.Temperature2mMin:
+                case WeatherParameter.Temperature850hPa:
+                case WeatherParameter.DewPoint2m:
+                case WeatherParameter.UtciMax:
+                    return new double[] { -6, -4, -2, -0.5, 0, 0.5, 2, 4, 6 };
+                case WeatherParameter.WindGusts10m:
+                case WeatherParameter.WindSpeed10m:
+                    return windInMs
+                        ? new double[] { -8, -5, -2, -0.5, 0, 0.5, 2, 5, 8 }
+                        : new double[] { -30, -18, -8, -2, 0, 2, 8, 18, 30 };
+                case WeatherParameter.Cape:
+                    return new double[] { -800, -400, -150, -30, 0, 30, 150, 400, 800 };
+                case WeatherParameter.FreezingLevelHeight:
+                    return new double[] { -600, -300, -100, -25, 0, 25, 100, 300, 600 };
+                case WeatherParameter.CloudCover:
+                    return new double[] { -50, -30, -15, -5, 0, 5, 15, 30, 50 };
+                case WeatherParameter.WinterRoadIndex:
+                    return new double[] { -3, -2, -1, 0, 1, 2, 3 };
+                default:
+                    return new double[] { -15, -8, -3, -0.5, 0, 0.5, 3, 8, 15 };
+            }
+        }
+
+        public static Color GetAnomalyColor(double delta, WeatherParameter param, bool windInMs = false)
+        {
+            double[] stops = GetAnomalyStops(param, windInMs);
+            double maxAbs = Math.Abs(stops[stops.Length - 1]);
+            if (maxAbs <= 1e-6) maxAbs = 5.0;
+            double norm = Math.Max(-1.0, Math.Min(1.0, delta / maxAbs));
+
+            if (Math.Abs(norm) < 0.06)
+                return Color.FromArgb(248, 250, 252);
+
+            if (norm < 0)
+            {
+                double t = Math.Min(1.0, -norm);
+                int r = (int)Math.Round(219 - t * (219 - 29));
+                int g = (int)Math.Round(234 - t * (234 - 78));
+                int b = (int)Math.Round(254 - t * (254 - 216));
+                return Color.FromArgb(r, g, b);
+            }
+            else
+            {
+                double t = Math.Min(1.0, norm);
+                int r = (int)Math.Round(254 - t * (254 - 185));
+                int g = (int)Math.Round(226 - t * (226 - 28));
+                int b = (int)Math.Round(226 - t * (226 - 28));
+                return Color.FromArgb(r, g, b);
+            }
+        }
+
+        public static ChmiStationObservation FindNearestChmiStation(ForecastResult result, PointF imgPt, double maxPixelDist = 26.0)
+        {
+            if (result == null || !result.ShowChmiStations || result.ChmiStations == null || result.ChmiStations.Count == 0)
+                return null;
+
+            Rectangle mapRect = new Rectangle(30, 96, MapWidth - 60, MapHeight - 185);
+            Rectangle projRect = FitProjectionRect(mapRect, 24);
+            double bestD2 = maxPixelDist * maxPixelDist;
+            ChmiStationObservation best = null;
+
+            foreach (var st in result.ChmiStations)
+            {
+                PointF sp = Project(st.Latitude, st.Longitude, projRect);
+                double dx = sp.X - imgPt.X;
+                double dy = sp.Y - imgPt.Y;
+                double d2 = dx * dx + dy * dy;
+                if (d2 <= bestD2)
+                {
+                    bestD2 = d2;
+                    best = st;
+                }
+            }
+            return best;
+        }
+
+        private static void DrawChmiStationsOverlay(Graphics g, ForecastResult result, Rectangle projRect, string unit)
+        {
+            string activeTs = (result.SelectedTimeStepIndex >= 0 && result.TimeSteps != null && result.SelectedTimeStepIndex < result.TimeSteps.Count)
+                ? result.TimeSteps[result.SelectedTimeStepIndex]
+                : null;
+
+            var occupied = new List<PointF>();
+            foreach (var r in CzechData.Regions)
+            {
+                PointF rp = Project(r.Latitude, r.Longitude, projRect);
+                occupied.Add(rp);
+            }
+
+            var czCulture = CultureInfo.GetCultureInfo("cs-CZ");
+            using (var stFont = new Font("Segoe UI", 10.0f, FontStyle.Bold))
+            using (var pinBg = new SolidBrush(Color.FromArgb(235, 6, 95, 70)))
+            using (var pinBorder = new Pen(Color.White, 1.4f))
+            using (var whiteBrush = new SolidBrush(Color.White))
+            {
+                foreach (var st in result.ChmiStations)
+                {
+                    double? obsVal = st.CurrentValue;
+                    if (!string.IsNullOrEmpty(activeTs) && st.HourlyValues != null)
+                    {
+                        double? hv;
+                        if (st.HourlyValues.TryGetValue(activeTs, out hv))
+                            obsVal = hv;
+                    }
+                    if (!obsVal.HasValue) continue;
+
+                    double drawVal = obsVal.Value;
+                    if ((result.Parameter == WeatherParameter.WindSpeed10m || result.Parameter == WeatherParameter.WindGusts10m) && !result.WindInMs)
+                        drawVal = Math.Round(drawVal * 3.6, 1);
+
+                    PointF p = Project(st.Latitude, st.Longitude, projRect);
+
+                    // Draw small emerald diamond marker at exact station location
+                    PointF[] diamond = new PointF[]
+                    {
+                        new PointF(p.X, p.Y - 4.5f),
+                        new PointF(p.X + 4.5f, p.Y),
+                        new PointF(p.X, p.Y + 4.5f),
+                        new PointF(p.X - 4.5f, p.Y)
+                    };
+                    g.FillPolygon(pinBg, diamond);
+                    g.DrawPolygon(pinBorder, diamond);
+
+                    // Draw compact value tag if not colliding with regional pills or another tag
+                    bool clash = false;
+                    foreach (var occ in occupied)
+                    {
+                        float dx = p.X - occ.X;
+                        float dy = p.Y - occ.Y;
+                        if (dx * dx + dy * dy < 52f * 52f) { clash = true; break; }
+                    }
+                    if (clash) continue;
+                    occupied.Add(p);
+
+                    string txt = result.Parameter == WeatherParameter.WinterRoadIndex
+                        ? WinterRoadCalculator.GetShortLabel(drawVal)
+                        : drawVal.ToString("0.0", czCulture);
+                    SizeF sz = g.MeasureString(txt, stFont);
+                    RectangleF badge = new RectangleF(p.X + 6f, p.Y - sz.Height / 2f - 1f, sz.Width + 8f, sz.Height + 2f);
+                    g.FillRectangle(pinBg, badge);
+                    g.DrawRectangle(pinBorder, badge.X, badge.Y, badge.Width, badge.Height);
+                    g.DrawString(txt, stFont, whiteBrush, badge.X + 4f, badge.Y + 1f);
+                }
+            }
         }
 
         private static string SanitizeFileName(string name)
