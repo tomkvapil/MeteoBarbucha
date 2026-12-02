@@ -524,7 +524,7 @@ namespace MeteoSrazky
 
             double? obsVal = GetStationStepValue(idx);
             if (obsVal.HasValue && _nearestStation != null && _result.ActiveComparisonMode == ComparisonMode.StandardValues)
-                lines.Add("● ČHMÚ (" + _nearestStation.Name + "): " + obsVal.Value.ToString("0.1", CultureInfo.InvariantCulture) + " " + unit);
+                lines.Add("● ČHMÚ (" + _nearestStation.Name + "): " + obsVal.Value.ToString("0.0", CultureInfo.GetCultureInfo("cs-CZ")) + " " + unit);
 
             var vals = new List<double>();
             foreach (var m in _result.Models)

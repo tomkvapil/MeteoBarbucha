@@ -2759,14 +2759,19 @@ namespace MeteoSrazky
                 }
                 if (stVal.HasValue)
                 {
+                    var cz = CultureInfo.GetCultureInfo("cs-CZ");
                     double dispSt = stVal.Value;
                     if ((_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m) && !_lastResult.WindInMs)
                         dispSt = Math.Round(dispSt * 3.6, 1);
 
-                    string diffStr = (!isDelta && val.HasValue && modelKey != EnsembleStats.KeyAgreement)
-                        ? string.Format(CultureInfo.InvariantCulture, ", Δ {0:+0.1;-0.1;0.0}", val.Value - dispSt)
+                    string stText = _lastResult.Parameter == WeatherParameter.WinterRoadIndex
+                        ? WinterRoadCalculator.GetShortLabel(dispSt)
+                        : string.Format(cz, "{0:0.0} {1}", dispSt, _lastResult.Unit);
+
+                    string diffStr = (!isDelta && val.HasValue && modelKey != EnsembleStats.KeyAgreement && _lastResult.Parameter != WeatherParameter.WinterRoadIndex)
+                        ? string.Format(cz, ", Δ {0:+0.0;-0.0;0.0}", val.Value - dispSt)
                         : "";
-                    chmiHoverPart = string.Format(CultureInfo.InvariantCulture, " | ● ČHMÚ {0}: {1:0.1} {2}{3}", nearSt.Name, dispSt, _lastResult.Unit, diffStr);
+                    chmiHoverPart = string.Format(cz, " | ● ČHMÚ {0}: {1}{2}", nearSt.Name, stText, diffStr);
                 }
             }
 
