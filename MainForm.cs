@@ -107,6 +107,7 @@ namespace MeteoSrazky
 
         private class MultiViewCardSlot
         {
+            public string ModelName;
             public string ModelKey;
             public Panel MultiCard;
             public Label MultiTitle;
@@ -2269,6 +2270,9 @@ namespace MeteoSrazky
                     Bitmap fullBmp = entry.Item3;
                     _activeDisplayedBitmaps.Add(fullBmp);
 
+                    slot.ModelName = entry.Item1;
+                    slot.ModelKey = entry.Item2;
+
                     if (slot.MultiTitle.Text != entry.Item1)
                         slot.MultiTitle.Text = entry.Item1;
                     if (slot.AreaTitle.Text != entry.Item1)
@@ -2334,7 +2338,16 @@ namespace MeteoSrazky
                         Cursor = Cursors.Hand
                     };
 
-                    EventHandler openDetail = (s, e) => SwitchToDetailView(modelName);
+                    var slot = new MultiViewCardSlot
+                    {
+                        ModelName = modelName,
+                        ModelKey = modelKey,
+                        MultiCard = card,
+                        MultiTitle = cardTitle,
+                        MultiPic = pic
+                    };
+
+                    EventHandler openDetail = (s, e) => SwitchToDetailView(slot.ModelName);
                     card.Click += openDetail;
                     cardTitle.Click += openDetail;
                     pic.Click += openDetail;
@@ -2372,24 +2385,18 @@ namespace MeteoSrazky
                     };
                     areaPic.SetView(_areaZoom, _areaPan, false);
                     areaPic.ViewChanged += (z, p) => SyncAreaView(areaPic, z, p);
-                    areaPic.ImageMouseMoved += pt => OnAreaMapMouseMoved(areaPic, modelName, pt);
-                    areaPic.ImageClicked += pt => OpenMeteogramAtPixel(pt, modelName);
+                    areaPic.ImageMouseMoved += pt => OnAreaMapMouseMoved(areaPic, slot.ModelName, pt);
+                    areaPic.ImageClicked += pt => OpenMeteogramAtPixel(pt, slot.ModelName);
 
                     _areaCards.Add(areaPic);
                     areaCard.Controls.Add(areaPic);
                     areaCard.Controls.Add(areaTitle);
                     _areaMultiViewPanel.Controls.Add(areaCard);
 
-                    _cardSlots.Add(new MultiViewCardSlot
-                    {
-                        ModelKey = modelKey,
-                        MultiCard = card,
-                        MultiTitle = cardTitle,
-                        MultiPic = pic,
-                        AreaCard = areaCard,
-                        AreaTitle = areaTitle,
-                        AreaPic = areaPic
-                    });
+                    slot.AreaCard = areaCard;
+                    slot.AreaTitle = areaTitle;
+                    slot.AreaPic = areaPic;
+                    _cardSlots.Add(slot);
                 }
 
                 _multiViewPanel.ResumeLayout();
