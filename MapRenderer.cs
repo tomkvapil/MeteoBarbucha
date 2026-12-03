@@ -320,7 +320,21 @@ namespace MeteoSrazky
                         notePart = "   |   Pozn.: " + result.ModelNotes[modelKey];
                     }
 
-                    string subtitle = "Období: " + dateSpan + runInfo + notePart + "   |   Vygenerováno: " + result.FetchedAt.ToString("dd.MM.yyyy HH:mm");
+                    string chmiNote = "";
+                    if (!isDeltaMode && result.ShowChmiStations && result.ChmiStations != null && result.ChmiStations.Count > 0)
+                    {
+                        DateTime maxObsDt = DateTime.MinValue;
+                        foreach (var st in result.ChmiStations)
+                            if (st.ObservedAtLocal > maxObsDt) maxObsDt = st.ObservedAtLocal;
+                        if (maxObsDt != DateTime.MinValue)
+                            chmiNote += "   |   ● ČHMÚ: " + maxObsDt.ToString("HH:mm", CultureInfo.InvariantCulture);
+                    }
+                    if (!isDeltaMode && result.ShowNetatmoStations && result.NetatmoStations != null && result.NetatmoStations.Count > 0)
+                    {
+                        chmiNote += "   |   ● Netatmo (" + result.NetatmoStations.Count + ")";
+                    }
+
+                    string subtitle = "Období: " + dateSpan + runInfo + chmiNote + notePart + "   |   Vygenerováno: " + result.FetchedAt.ToString("dd.MM.yyyy HH:mm");
                     g.DrawString(subtitle, subFont, mutedBrush, 26, 48);
 
                     // Right-aligned warning pills in header (Offline fallback or Stale run > 12h)
@@ -652,10 +666,14 @@ namespace MeteoSrazky
                         }
                     }
 
-                    // 4.5 Live ČHMÚ OpenData station observations overlay (if enabled in standard value mode)
-                    if (!isDeltaMode && result.ShowChmiStations && result.ChmiStations != null && result.ChmiStations.Count > 0)
+                    // 4.5 Live ČHMÚ & Netatmo station observations overlays
+                    if (!isDeltaMode)
                     {
-                        DrawChmiStationsOverlay(g, result, projRect, unit);
+                        var stOccupied = new List<RectangleF>();
+                        if (result.ShowChmiStations && result.ChmiStations != null && result.ChmiStations.Count > 0)
+                            DrawStationLayer(g, result, result.ChmiStations, projRect, Color.FromArgb(235, 6, 95, 70), false, stOccupied);
+                        if (result.ShowNetatmoStations && result.NetatmoStations != null && result.NetatmoStations.Count > 0)
+                            DrawStationLayer(g, result, result.NetatmoStations, projRect, Color.FromArgb(235, 109, 40, 217), true, stOccupied);
                     }
 
                     string legendTitle = paramInfo.LegendTitle;
@@ -1047,6 +1065,8 @@ namespace MeteoSrazky
                     return new double[] { 0, 500, 1000, 1500, 2200, 3000, 3800, 4500 };
                 case WeatherParameter.UtciMax:
                     return new double[] { -13, 0, 9, 20, 26, 32, 38, 46 };
+                case WeatherParameter.UtciMin:
+                    return new double[] { -27, -13, 0, 9, 18, 26, 32 };
                 default:
                     return new double[] { 0, 0.1, 0.5, 1, 2, 5, 10, 15, 20, 30, 50 };
             }
@@ -1121,6 +1141,8 @@ namespace MeteoSrazky
                     return Color.FromArgb(239, 68, 68);
 
                 case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
+                    if (val < -27.0) return Color.FromArgb(30, 27, 75);
                     if (val < -13.0) return Color.FromArgb(30, 58, 138);
                     if (val < 0.0) return Color.FromArgb(59, 130, 246);
                     if (val < 9.0) return Color.FromArgb(147, 197, 253);
@@ -1203,6 +1225,7 @@ namespace MeteoSrazky
                 case WeatherParameter.Temperature850hPa:
                 case WeatherParameter.DewPoint2m:
                 case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
                     return new double[] { -6, -4, -2, -0.5, 0, 0.5, 2, 4, 6 };
                 case WeatherParameter.WindGusts10m:
                 case WeatherParameter.WindSpeed10m:
@@ -1252,49 +1275,78 @@ namespace MeteoSrazky
 
         public static ChmiStationObservation FindNearestChmiStation(ForecastResult result, PointF imgPt, double maxPixelDist = 26.0)
         {
-            if (result == null || !result.ShowChmiStations || result.ChmiStations == null || result.ChmiStations.Count == 0)
-                return null;
+            if (result == null) return null;
 
             Rectangle mapRect = new Rectangle(30, 96, MapWidth - 60, MapHeight - 185);
             Rectangle projRect = FitProjectionRect(mapRect, 24);
             double bestD2 = maxPixelDist * maxPixelDist;
             ChmiStationObservation best = null;
 
-            foreach (var st in result.ChmiStations)
+            if (result.ShowChmiStations && result.ChmiStations != null)
             {
-                PointF sp = Project(st.Latitude, st.Longitude, projRect);
-                double dx = sp.X - imgPt.X;
-                double dy = sp.Y - imgPt.Y;
-                double d2 = dx * dx + dy * dy;
-                if (d2 <= bestD2)
+                foreach (var st in result.ChmiStations)
                 {
-                    bestD2 = d2;
-                    best = st;
+                    PointF sp = Project(st.Latitude, st.Longitude, projRect);
+                    double dx = sp.X - imgPt.X;
+                    double dy = sp.Y - imgPt.Y;
+                    double d2 = dx * dx + dy * dy;
+                    if (d2 <= bestD2)
+                    {
+                        bestD2 = d2;
+                        best = st;
+                    }
                 }
             }
+
+            if (result.ShowNetatmoStations && result.NetatmoStations != null)
+            {
+                foreach (var st in result.NetatmoStations)
+                {
+                    PointF sp = Project(st.Latitude, st.Longitude, projRect);
+                    double dx = sp.X - imgPt.X;
+                    double dy = sp.Y - imgPt.Y;
+                    double d2 = dx * dx + dy * dy;
+                    if (d2 <= bestD2)
+                    {
+                        bestD2 = d2;
+                        best = st;
+                    }
+                }
+            }
+
             return best;
         }
 
-        private static void DrawChmiStationsOverlay(Graphics g, ForecastResult result, Rectangle projRect, string unit)
+        private static void DrawStationLayer(
+            Graphics g,
+            ForecastResult result,
+            List<ChmiStationObservation> stations,
+            Rectangle projRect,
+            Color badgeColor,
+            bool isCirclePin,
+            List<RectangleF> placedBadges)
         {
             string activeTs = (result.SelectedTimeStepIndex >= 0 && result.TimeSteps != null && result.SelectedTimeStepIndex < result.TimeSteps.Count)
                 ? result.TimeSteps[result.SelectedTimeStepIndex]
                 : null;
 
-            var occupied = new List<PointF>();
+            DateTime activeDt = DateTime.MinValue;
+            if (!string.IsNullOrEmpty(activeTs))
+                DateTime.TryParse(activeTs, CultureInfo.InvariantCulture, DateTimeStyles.None, out activeDt);
+
+            var regionCenters = new List<PointF>();
             foreach (var r in CzechData.Regions)
-            {
-                PointF rp = Project(r.Latitude, r.Longitude, projRect);
-                occupied.Add(rp);
-            }
+                regionCenters.Add(Project(r.Latitude, r.Longitude, projRect));
 
             var czCulture = CultureInfo.GetCultureInfo("cs-CZ");
+            bool isUtci = (result.Parameter == WeatherParameter.UtciMax || result.Parameter == WeatherParameter.UtciMin);
+
             using (var stFont = new Font("Segoe UI", 10.0f, FontStyle.Bold))
-            using (var pinBg = new SolidBrush(Color.FromArgb(235, 6, 95, 70)))
+            using (var pinBg = new SolidBrush(badgeColor))
             using (var pinBorder = new Pen(Color.White, 1.4f))
             using (var whiteBrush = new SolidBrush(Color.White))
             {
-                foreach (var st in result.ChmiStations)
+                foreach (var st in stations)
                 {
                     double? obsVal = st.CurrentValue;
                     if (!string.IsNullOrEmpty(activeTs) && st.HourlyValues != null)
@@ -1302,6 +1354,8 @@ namespace MeteoSrazky
                         double? hv;
                         if (st.HourlyValues.TryGetValue(activeTs, out hv))
                             obsVal = hv;
+                        else if (activeDt != DateTime.MinValue && activeDt < st.ObservedAtLocal.AddMinutes(-90))
+                            continue;
                     }
                     if (!obsVal.HasValue) continue;
 
@@ -1311,36 +1365,73 @@ namespace MeteoSrazky
 
                     PointF p = Project(st.Latitude, st.Longitude, projRect);
 
-                    // Draw small emerald diamond marker at exact station location
-                    PointF[] diamond = new PointF[]
+                    if (isCirclePin)
                     {
-                        new PointF(p.X, p.Y - 4.5f),
-                        new PointF(p.X + 4.5f, p.Y),
-                        new PointF(p.X, p.Y + 4.5f),
-                        new PointF(p.X - 4.5f, p.Y)
-                    };
-                    g.FillPolygon(pinBg, diamond);
-                    g.DrawPolygon(pinBorder, diamond);
-
-                    // Draw compact value tag if not colliding with regional pills or another tag
-                    bool clash = false;
-                    foreach (var occ in occupied)
-                    {
-                        float dx = p.X - occ.X;
-                        float dy = p.Y - occ.Y;
-                        if (dx * dx + dy * dy < 52f * 52f) { clash = true; break; }
+                        g.FillEllipse(pinBg, p.X - 4.2f, p.Y - 4.2f, 8.4f, 8.4f);
+                        g.DrawEllipse(pinBorder, p.X - 4.2f, p.Y - 4.2f, 8.4f, 8.4f);
                     }
-                    if (clash) continue;
-                    occupied.Add(p);
+                    else
+                    {
+                        PointF[] diamond = new PointF[]
+                        {
+                            new PointF(p.X, p.Y - 4.8f),
+                            new PointF(p.X + 4.8f, p.Y),
+                            new PointF(p.X, p.Y + 4.8f),
+                            new PointF(p.X - 4.8f, p.Y)
+                        };
+                        g.FillPolygon(pinBg, diamond);
+                        g.DrawPolygon(pinBorder, diamond);
+                    }
 
-                    string txt = result.Parameter == WeatherParameter.WinterRoadIndex
-                        ? WinterRoadCalculator.GetShortLabel(drawVal)
-                        : drawVal.ToString("0.0", czCulture);
+                    // Format crisp badge text; clarify UTCI vs raw air temperature when UTCI is active
+                    string txt;
+                    if (result.Parameter == WeatherParameter.WinterRoadIndex)
+                        txt = WinterRoadCalculator.GetShortLabel(drawVal);
+                    else if (isUtci && st.CurrentTempC.HasValue)
+                        txt = drawVal.ToString("0.0", czCulture) + " (T " + st.CurrentTempC.Value.ToString("0.0", czCulture) + ")";
+                    else
+                        txt = drawVal.ToString("0.0", czCulture);
+
                     SizeF sz = g.MeasureString(txt, stFont);
-                    RectangleF badge = new RectangleF(p.X + 6f, p.Y - sz.Height / 2f - 1f, sz.Width + 8f, sz.Height + 2f);
-                    g.FillRectangle(pinBg, badge);
-                    g.DrawRectangle(pinBorder, badge.X, badge.Y, badge.Width, badge.Height);
-                    g.DrawString(txt, stFont, whiteBrush, badge.X + 4f, badge.Y + 1f);
+                    float bw = sz.Width + 8f;
+                    float bh = sz.Height + 2f;
+
+                    // Try candidate positions around pin so major cities (Praha, Brno, Plzeň) are NOT dropped behind regional pills
+                    var candidates = new PointF[]
+                    {
+                        new PointF(p.X + 7f, p.Y - bh / 2f),
+                        new PointF(p.X - bw - 7f, p.Y - bh / 2f),
+                        new PointF(p.X - bw / 2f, p.Y + 8f),
+                        new PointF(p.X - bw / 2f, p.Y - bh - 8f)
+                    };
+
+                    RectangleF chosen = RectangleF.Empty;
+                    foreach (var cand in candidates)
+                    {
+                        var rCand = new RectangleF(cand.X, cand.Y, bw, bh);
+                        bool overlaps = false;
+                        foreach (var pb in placedBadges)
+                        {
+                            if (rCand.IntersectsWith(pb)) { overlaps = true; break; }
+                        }
+                        if (!overlaps)
+                        {
+                            // Avoid direct hit on regional pill rectangle around centroid
+                            foreach (var rc in regionCenters)
+                            {
+                                var regRect = new RectangleF(rc.X - 44f, rc.Y - 29f, 88f, 44f);
+                                if (rCand.IntersectsWith(regRect)) { overlaps = true; break; }
+                            }
+                        }
+                        if (!overlaps) { chosen = rCand; break; }
+                    }
+
+                    if (chosen == RectangleF.Empty) continue;
+                    placedBadges.Add(chosen);
+
+                    g.FillRectangle(pinBg, chosen);
+                    g.DrawRectangle(pinBorder, chosen.X, chosen.Y, chosen.Width, chosen.Height);
+                    g.DrawString(txt, stFont, whiteBrush, chosen.X + 4f, chosen.Y + 1f);
                 }
             }
         }

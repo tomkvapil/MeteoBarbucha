@@ -11,6 +11,10 @@ namespace MeteoSrazky
         public int DataSourceIndex { get; private set; }
         public string OpenMeteoKeyOrUrl { get; private set; }
         public string MeteologixApiKey { get; private set; }
+        public string NetatmoAccessToken { get; private set; }
+        public string NetatmoRefreshToken { get; private set; }
+        public string NetatmoClientId { get; private set; }
+        public string NetatmoClientSecret { get; private set; }
         public string OutputDir { get; private set; }
         public bool AutoRunEnabled { get; private set; }
         public int AutoHoursIndex { get; private set; }
@@ -21,6 +25,12 @@ namespace MeteoSrazky
         private readonly TextBox _txtMlxKey;
         private readonly Button _btnVerify;
         private readonly Label _lblVerifyStatus;
+        private readonly TextBox _txtNatAccess;
+        private readonly TextBox _txtNatRefresh;
+        private readonly TextBox _txtNatCid;
+        private readonly TextBox _txtNatCsec;
+        private readonly Button _btnVerifyNat;
+        private readonly Label _lblNatStatus;
         private readonly TextBox _txtOutDir;
         private readonly CheckBox _chkAuto;
         private readonly ComboBox _cmbAutoHours;
@@ -31,6 +41,10 @@ namespace MeteoSrazky
             int dataSourceIndex,
             string openMeteoKeyOrUrl,
             string meteologixApiKey,
+            string netatmoAccessToken,
+            string netatmoRefreshToken,
+            string netatmoClientId,
+            string netatmoClientSecret,
             string outputDir,
             bool autoRunEnabled,
             int autoHoursIndex,
@@ -39,7 +53,7 @@ namespace MeteoSrazky
             _lastResult = lastResult;
 
             Text = "Nastavení aplikace — MeteoBarbucha ČR";
-            Size = new Size(560, 565);
+            Size = new Size(575, 760);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -128,7 +142,66 @@ namespace MeteoSrazky
                 Location = new Point(20, y),
                 Size = new Size(505, 18)
             };
-            y += 28;
+            y += 26;
+
+            // Section 1B: Netatmo OAuth2 tokens
+            var sepNat = new Panel { Location = new Point(20, y), Size = new Size(515, 1), BackColor = Color.FromArgb(226, 232, 240) };
+            y += 10;
+
+            var lblNatTitle = new Label
+            {
+                Text = "Stanice Netatmo Weathermap (OAuth2 z dev.netatmo.com, šifrováno DPAPI)",
+                Font = new Font("Segoe UI", 9.3f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(109, 40, 217),
+                Location = new Point(20, y),
+                AutoSize = true
+            };
+            y += 22;
+
+            var lblNatAcc = new Label { Text = "Access Token:", Location = new Point(20, y + 3), AutoSize = true };
+            _txtNatAccess = new TextBox { Location = new Point(125, y), Width = 295, UseSystemPasswordChar = true, Text = netatmoAccessToken ?? "" };
+            _btnVerifyNat = new Button
+            {
+                Text = "Ověřit Netatmo",
+                Location = new Point(428, y - 1),
+                Size = new Size(107, 26),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(109, 40, 217),
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
+            };
+            _btnVerifyNat.FlatAppearance.BorderSize = 0;
+            _btnVerifyNat.Click += async (s, e) =>
+            {
+                _btnVerifyNat.Enabled = false;
+                _lblNatStatus.Text = "Ověřuji Netatmo API...";
+                _lblNatStatus.ForeColor = Color.FromArgb(37, 99, 235);
+                var res = await NetatmoService.VerifyCredentialsAsync(_txtNatAccess.Text, _txtNatRefresh.Text, _txtNatCid.Text, _txtNatCsec.Text);
+                _lblNatStatus.Text = res.Item2;
+                _lblNatStatus.ForeColor = res.Item1 ? Color.FromArgb(5, 150, 105) : Color.FromArgb(220, 38, 38);
+                _btnVerifyNat.Enabled = true;
+            };
+            y += 27;
+
+            var lblNatRef = new Label { Text = "Refresh Token (volit.):", Location = new Point(20, y + 3), AutoSize = true };
+            _txtNatRefresh = new TextBox { Location = new Point(160, y), Width = 375, UseSystemPasswordChar = true, Text = netatmoRefreshToken ?? "" };
+            y += 26;
+
+            var lblNatCid = new Label { Text = "Client ID:", Location = new Point(20, y + 3), AutoSize = true };
+            _txtNatCid = new TextBox { Location = new Point(92, y), Width = 170, Text = netatmoClientId ?? "" };
+            var lblNatCsec = new Label { Text = "Client Secret:", Location = new Point(272, y + 3), AutoSize = true };
+            _txtNatCsec = new TextBox { Location = new Point(362, y), Width = 173, UseSystemPasswordChar = true, Text = netatmoClientSecret ?? "" };
+            y += 25;
+
+            _lblNatStatus = new Label
+            {
+                Text = "Vyžaduje bezplatný Access Token (scope read_station) z dev.netatmo.com. S Refresh Tokenem se obnovuje automaticky.",
+                Font = new Font("Segoe UI", 8.0f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Location = new Point(20, y),
+                Size = new Size(515, 26)
+            };
+            y += 30;
 
             // Section 2: Output & Scheduled Download
             var sep1 = new Panel { Location = new Point(20, y), Size = new Size(505, 1), BackColor = Color.FromArgb(226, 232, 240) };
@@ -279,6 +352,10 @@ namespace MeteoSrazky
                 DataSourceIndex = _cmbDataSource.SelectedIndex;
                 OpenMeteoKeyOrUrl = _txtOmKey.Text.Trim();
                 MeteologixApiKey = _txtMlxKey.Text.Trim();
+                NetatmoAccessToken = _txtNatAccess.Text.Trim();
+                NetatmoRefreshToken = _txtNatRefresh.Text.Trim();
+                NetatmoClientId = _txtNatCid.Text.Trim();
+                NetatmoClientSecret = _txtNatCsec.Text.Trim();
                 OutputDir = _txtOutDir.Text.Trim();
                 AutoRunEnabled = _chkAuto.Checked;
                 AutoHoursIndex = _cmbAutoHours.SelectedIndex;
@@ -308,6 +385,7 @@ namespace MeteoSrazky
             Controls.AddRange(new Control[]
             {
                 lblSec1, lblDs, _cmbDataSource, lblOm, _txtOmKey, lblMlx, _txtMlxKey, _btnVerify, _lblVerifyStatus,
+                sepNat, lblNatTitle, lblNatAcc, _txtNatAccess, _btnVerifyNat, lblNatRef, _txtNatRefresh, lblNatCid, _txtNatCid, lblNatCsec, _txtNatCsec, _lblNatStatus,
                 sep1, lblSec2, lblOut, _txtOutDir, btnBrowse, _chkAuto, _cmbAutoHours, lblJitter,
                 sep2, lblSec3, _lblCacheStats, btnClearCache, btnDiag,
                 bottom

@@ -28,6 +28,10 @@ namespace MeteoSrazky
         private int _dataSourceIndex = 0;
         private string _openMeteoKeyOrUrl = "";
         private string _meteologixApiKey = "";
+        private string _netatmoAccessToken = "";
+        private string _netatmoRefreshToken = "";
+        private string _netatmoClientId = "";
+        private string _netatmoClientSecret = "";
         private string _outputDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MeteoBarbucha");
         private bool _autoRunEnabled = false;
         private int _autoHoursIndex = 1;
@@ -60,6 +64,8 @@ namespace MeteoSrazky
         private System.Windows.Forms.Timer _autoTimer;
         private System.Windows.Forms.Timer _ageTimer;
         private System.Windows.Forms.Timer _timelinePlayTimer;
+        private System.Windows.Forms.Timer _chmiAutoTimer;
+        private System.Windows.Forms.Timer _netatmoAutoTimer;
 
         // Timeline & Tabs
         private TrackBar _trkTimeStep;
@@ -70,7 +76,11 @@ namespace MeteoSrazky
         private Label _lblRefModel;
         private ComboBox _cmbRefModel;
         private CheckBox _chkShowChmiObs;
+        private CheckBox _chkAutoRefreshChmiObs;
         private Label _lblChmiObsStatus;
+        private CheckBox _chkShowNetatmo;
+        private CheckBox _chkAutoRefreshNetatmo;
+        private Label _lblNetatmoStatus;
         private TabControl _tabs;
         private DataGridView _grid;
 
@@ -143,6 +153,8 @@ namespace MeteoSrazky
             FormClosing += (s, e) =>
             {
                 StopTimelinePlayback();
+                if (_chmiAutoTimer != null) _chmiAutoTimer.Stop();
+                if (_netatmoAutoTimer != null) _netatmoAutoTimer.Stop();
                 ClearFrameCache();
                 SaveCurrentSettings();
             };
@@ -496,13 +508,43 @@ namespace MeteoSrazky
             PopulatePresetSubItems();
             y += 26;
 
-            _rbPresets.CheckedChanged += (s, e) => UpdatePeriodModeUi();
-            _cmbPresetGroup.SelectedIndexChanged += (s, e) =>
+            _rbPresets.CheckedChanged += async (s, e) =>
             {
-                PopulatePresetSubItems();
-                UpdateHourRangeLabel();
+                UpdatePeriodModeUi();
+                if (_rbPresets.Checked && !_suppressAutoFetch && _hasUserFetchedOnce &&
+                    (GetSelectedModels().Count > 0 || GetSelectedDataSource() == DataSourcePreference.AlternativeOpenOnly))
+                {
+                    await RunFetchAndProcessAsync(true);
+                }
             };
-            _cmbPresetItem.SelectedIndexChanged += (s, e) => UpdateHourRangeLabel();
+            _cmbPresetGroup.SelectedIndexChanged += async (s, e) =>
+            {
+                bool prevSup = _suppressAutoFetch;
+                _suppressAutoFetch = true;
+                try
+                {
+                    PopulatePresetSubItems();
+                    UpdateHourRangeLabel();
+                }
+                finally
+                {
+                    _suppressAutoFetch = prevSup;
+                }
+                if (!_suppressAutoFetch && _rbPresets.Checked && _hasUserFetchedOnce &&
+                    (GetSelectedModels().Count > 0 || GetSelectedDataSource() == DataSourcePreference.AlternativeOpenOnly))
+                {
+                    await RunFetchAndProcessAsync(true);
+                }
+            };
+            _cmbPresetItem.SelectedIndexChanged += async (s, e) =>
+            {
+                UpdateHourRangeLabel();
+                if (!_suppressAutoFetch && _rbPresets.Checked && _hasUserFetchedOnce &&
+                    (GetSelectedModels().Count > 0 || GetSelectedDataSource() == DataSourcePreference.AlternativeOpenOnly))
+                {
+                    await RunFetchAndProcessAsync(true);
+                }
+            };
 
             _dtpStart.ValueChanged += (s, e) => UpdateHourRangeLabel();
             _dtpEnd.ValueChanged += (s, e) => UpdateHourRangeLabel();
@@ -651,7 +693,7 @@ namespace MeteoSrazky
             var timelineBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 76,
+                Height = 104,
                 BackColor = Color.White,
                 Padding = new Padding(10, 4, 10, 4)
             };
@@ -722,13 +764,13 @@ namespace MeteoSrazky
             {
                 Text = "Porovnání:",
                 Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                Location = new Point(10, 45),
+                Location = new Point(8, 45),
                 AutoSize = true
             };
             _cmbCompareMode = new ComboBox
             {
-                Location = new Point(82, 42),
-                Width = 220,
+                Location = new Point(78, 42),
+                Width = 186,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             _cmbCompareMode.Items.AddRange(new object[]
@@ -742,16 +784,16 @@ namespace MeteoSrazky
 
             _lblRefModel = new Label
             {
-                Text = "Ref. model:",
+                Text = "Ref.:",
                 Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                Location = new Point(312, 45),
+                Location = new Point(270, 45),
                 AutoSize = true,
                 Enabled = false
             };
             _cmbRefModel = new ComboBox
             {
-                Location = new Point(386, 42),
-                Width = 205,
+                Location = new Point(304, 42),
+                Width = 176,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Enabled = false
             };
@@ -759,8 +801,8 @@ namespace MeteoSrazky
 
             _chkShowChmiObs = new CheckBox
             {
-                Text = "Měření stanic ČHMÚ (OpenData)",
-                Location = new Point(608, 44),
+                Text = "Stanice ČHMÚ (OpenData)",
+                Location = new Point(490, 44),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(6, 95, 70),
@@ -768,10 +810,71 @@ namespace MeteoSrazky
             };
             _chkShowChmiObs.CheckedChanged += async (s, e) => await OnChmiStationsToggledAsync();
 
+            _chkAutoRefreshChmiObs = new CheckBox
+            {
+                Text = "Auto 10 min",
+                Location = new Point(682, 44),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Enabled = false,
+                Cursor = Cursors.Hand
+            };
+            _chkAutoRefreshChmiObs.CheckedChanged += (s, e) => UpdateChmiAutoTimer();
+
+            _chmiAutoTimer = new System.Windows.Forms.Timer { Interval = 10 * 60 * 1000 };
+            _chmiAutoTimer.Tick += async (s, e) => await OnChmiAutoTimerTickAsync();
+
             _lblChmiObsStatus = new Label
             {
                 Text = "",
-                Location = new Point(834, 46),
+                Location = new Point(782, 46),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.3f),
+                ForeColor = Color.FromArgb(100, 116, 139)
+            };
+
+            // Row 3: Netatmo public weather stations layer + auto-refresh
+            _chkShowNetatmo = new CheckBox
+            {
+                Text = "Stanice Netatmo (Weathermap)",
+                Location = new Point(8, 74),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(109, 40, 217),
+                Cursor = Cursors.Hand
+            };
+            _chkShowNetatmo.CheckedChanged += async (s, e) => await OnNetatmoToggledAsync();
+
+            _chkAutoRefreshNetatmo = new CheckBox
+            {
+                Text = "Auto 10 min",
+                Location = new Point(226, 74),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Enabled = false,
+                Cursor = Cursors.Hand
+            };
+            _chkAutoRefreshNetatmo.CheckedChanged += (s, e) => UpdateNetatmoAutoTimer();
+
+            _netatmoAutoTimer = new System.Windows.Forms.Timer { Interval = 10 * 60 * 1000 };
+            _netatmoAutoTimer.Tick += async (s, e) => await OnNetatmoAutoTimerTickAsync();
+
+            var lnkNetatmoCfg = new LinkLabel
+            {
+                Text = "Token Netatmo...",
+                Location = new Point(328, 76),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.4f),
+                LinkColor = Color.FromArgb(109, 40, 217)
+            };
+            lnkNetatmoCfg.Click += (s, e) => OpenSettingsDialog();
+
+            _lblNetatmoStatus = new Label
+            {
+                Text = "",
+                Location = new Point(445, 76),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.3f),
                 ForeColor = Color.FromArgb(100, 116, 139)
@@ -780,7 +883,8 @@ namespace MeteoSrazky
             timelineBar.Controls.AddRange(new Control[]
             {
                 lblTimeTitle, _btnPlayTimeline, _cmbPlaySpeed, _trkTimeStep, _lblTimeStep,
-                lblComp, _cmbCompareMode, _lblRefModel, _cmbRefModel, _chkShowChmiObs, _lblChmiObsStatus
+                lblComp, _cmbCompareMode, _lblRefModel, _cmbRefModel, _chkShowChmiObs, _chkAutoRefreshChmiObs, _lblChmiObsStatus,
+                _chkShowNetatmo, _chkAutoRefreshNetatmo, lnkNetatmoCfg, _lblNetatmoStatus
             });
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
@@ -1115,9 +1219,10 @@ namespace MeteoSrazky
                 RowHeadersVisible = false,
                 AutoSizeColumnsMode = autoFill ? DataGridViewAutoSizeColumnsMode.Fill : DataGridViewAutoSizeColumnsMode.DisplayedCells,
                 SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-                ColumnHeadersHeight = 42
+                ColumnHeadersHeight = autoFill ? 68 : 52
             };
             g.EnableHeadersVisualStyles = false;
+            g.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
             g.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(241, 245, 249);
             g.ColumnHeadersDefaultCellStyle.ForeColor = Color.FromArgb(15, 23, 42);
             g.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
@@ -1130,6 +1235,10 @@ namespace MeteoSrazky
                 _dataSourceIndex,
                 _openMeteoKeyOrUrl,
                 _meteologixApiKey,
+                _netatmoAccessToken,
+                _netatmoRefreshToken,
+                _netatmoClientId,
+                _netatmoClientSecret,
                 _outputDir,
                 _autoRunEnabled,
                 _autoHoursIndex,
@@ -1140,6 +1249,10 @@ namespace MeteoSrazky
                     _dataSourceIndex = dlg.DataSourceIndex;
                     _openMeteoKeyOrUrl = dlg.OpenMeteoKeyOrUrl;
                     _meteologixApiKey = dlg.MeteologixApiKey;
+                    _netatmoAccessToken = dlg.NetatmoAccessToken;
+                    _netatmoRefreshToken = dlg.NetatmoRefreshToken;
+                    _netatmoClientId = dlg.NetatmoClientId;
+                    _netatmoClientSecret = dlg.NetatmoClientSecret;
                     _outputDir = dlg.OutputDir;
                     _autoRunEnabled = dlg.AutoRunEnabled;
                     _autoHoursIndex = dlg.AutoHoursIndex;
@@ -1549,6 +1662,19 @@ namespace MeteoSrazky
             _trkTimeStep.Value = next;
         }
 
+        private void StoreResultInMemoryCache(string cacheKey, ForecastResult result)
+        {
+            _resultCache[cacheKey] = result;
+            _cacheOrder.Remove(cacheKey);
+            _cacheOrder.Add(cacheKey);
+            while (_cacheOrder.Count > 48)
+            {
+                string oldest = _cacheOrder[0];
+                _cacheOrder.RemoveAt(0);
+                _resultCache.Remove(oldest);
+            }
+        }
+
         private string BuildCacheKey(List<WeatherModelInfo> models, int days, DateTime? startHour, DateTime? endHour, WeatherParameter param, DataSourcePreference ds)
         {
             var ids = new List<string>();
@@ -1574,14 +1700,17 @@ namespace MeteoSrazky
                 _numWarn.Enabled = warnAllowed;
                 _btnWarnPresets.Enabled = warnAllowed;
 
-                // Auto-enable warning overlay ONLY for UTCI; keep unchecked for CloudCover and other parameters by default
-                _chkWarn.Checked = (p == WeatherParameter.UtciMax);
+                // Auto-enable warning overlay ONLY for UTCI (Max & Min); keep unchecked for CloudCover and other parameters by default
+                _chkWarn.Checked = (p == WeatherParameter.UtciMax || p == WeatherParameter.UtciMin);
                 _chkWarn.Text = EnsembleStats.IsBelowThresholdWarning(p) ? "Výstraha ≤" : "Výstraha ≥";
 
                 switch (p)
                 {
                     case WeatherParameter.UtciMax:
                         _numWarn.Value = 32.0m;
+                        break;
+                    case WeatherParameter.UtciMin:
+                        _numWarn.Value = -13.0m;
                         break;
                     case WeatherParameter.WindGusts10m:
                     case WeatherParameter.WindSpeed10m:
@@ -1725,6 +1854,7 @@ namespace MeteoSrazky
             try
             {
                 int days = GetSelectedDays();
+                bool isPresetsMode = (_rbPresets != null && _rbPresets.Checked);
                 DateTime? startHour = null;
                 DateTime? endHour = null;
                 if (_rbHours.Checked)
@@ -1732,7 +1862,7 @@ namespace MeteoSrazky
                     startHour = _dtpStart.Value;
                     endHour = _dtpEnd.Value;
                 }
-                else if (_rbPresets != null && _rbPresets.Checked)
+                else if (isPresetsMode)
                 {
                     var pr = GetSelectedPresetRange();
                     startHour = pr.Item1;
@@ -1745,7 +1875,42 @@ namespace MeteoSrazky
                 if (useCache && _resultCache.TryGetValue(cacheKey, out cached))
                 {
                     _lastResult = cached;
-                    AppendLog("Načteno z mezipaměti (bez čekání): " + CzechData.GetParameterInfo(param).DisplayName);
+                    WeatherService.ConvertWindUnits(_lastResult, IsWindInMs());
+                    AppendLog("Načteno z mezipaměti (bez čekání): " + CzechData.GetParameterInfo(param).DisplayName + (isPresetsMode && _cmbPresetItem != null ? " [" + _cmbPresetItem.Text + "]" : ""));
+                }
+                else if (isPresetsMode)
+                {
+                    var env = ForecastPeriodPresets.GetFullEnvelope(DateTime.Today);
+                    int envDays = Math.Max(1, (int)Math.Ceiling((env.Item2 - env.Item1).TotalDays));
+                    var masterResult = await _weatherService.FetchPrecipitationAsync(
+                        models, envDays, env.Item1, env.Item2, param,
+                        _meteologixApiKey, AppendLog, ct, ds, _openMeteoKeyOrUrl, ReportDownloadProgress, IsWindInMs());
+                    if (ct.IsCancellationRequested) return;
+
+                    ClearFrameCache();
+
+                    int presetCachedCount = 0;
+                    foreach (var pRange in ForecastPeriodPresets.GetAllDistinctRanges(DateTime.Today))
+                    {
+                        var sliced = WeatherService.SliceResultForTimeWindow(masterResult, pRange.Item1, pRange.Item2);
+                        if (sliced == null) continue;
+                        string pk = BuildCacheKey(models, days, pRange.Item1, pRange.Item2, param, ds);
+                        StoreResultInMemoryCache(pk, sliced);
+                        presetCachedCount++;
+                    }
+
+                    ForecastResult selectedSliced;
+                    if (_resultCache.TryGetValue(cacheKey, out selectedSliced))
+                    {
+                        _lastResult = selectedSliced;
+                    }
+                    else
+                    {
+                        _lastResult = WeatherService.SliceResultForTimeWindow(masterResult, startHour.Value, endHour.Value) ?? masterResult;
+                        StoreResultInMemoryCache(cacheKey, _lastResult);
+                    }
+
+                    AppendLog("Předpovědi: do mezipaměti uloženo všech " + presetCachedCount + " časových úseků (přepínání je nyní okamžité).");
                 }
                 else
                 {
@@ -1755,16 +1920,7 @@ namespace MeteoSrazky
                     if (ct.IsCancellationRequested) return;
 
                     ClearFrameCache();
-
-                    _resultCache[cacheKey] = _lastResult;
-                    _cacheOrder.Remove(cacheKey);
-                    _cacheOrder.Add(cacheKey);
-                    while (_cacheOrder.Count > 6)
-                    {
-                        string oldest = _cacheOrder[0];
-                        _cacheOrder.RemoveAt(0);
-                        _resultCache.Remove(oldest);
-                    }
+                    StoreResultInMemoryCache(cacheKey, _lastResult);
                 }
 
                 EnsembleStats.ApplyRollingWindow(_lastResult, GetSelectedRollingHours());
@@ -1776,11 +1932,20 @@ namespace MeteoSrazky
                 ApplyComparisonFieldsToResult(_lastResult);
                 if (_chkShowChmiObs != null && _chkShowChmiObs.Checked)
                 {
-                    await LoadChmiStationsForResultAsync(_lastResult);
+                    await LoadChmiStationsForResultAsync(_lastResult, false);
                 }
                 else if (_lblChmiObsStatus != null)
                 {
                     _lblChmiObsStatus.Text = "";
+                }
+
+                if (_chkShowNetatmo != null && _chkShowNetatmo.Checked)
+                {
+                    await LoadNetatmoStationsForResultAsync(_lastResult, false);
+                }
+                else if (_lblNetatmoStatus != null)
+                {
+                    _lblNetatmoStatus.Text = "";
                 }
 
                 SetupTimelineForResult(_lastResult);
@@ -1859,6 +2024,7 @@ namespace MeteoSrazky
             var refM = _cmbRefModel != null ? (_cmbRefModel.SelectedItem as WeatherModelInfo) : null;
             result.ReferenceModelId = refM != null ? refM.Id : (result.Models.Count > 0 ? result.Models[0].Id : null);
             result.ShowChmiStations = (_chkShowChmiObs != null && _chkShowChmiObs.Checked);
+            result.ShowNetatmoStations = (_chkShowNetatmo != null && _chkShowNetatmo.Checked);
         }
 
         private void OnComparisonOrStationOptionChanged()
@@ -1873,13 +2039,55 @@ namespace MeteoSrazky
             RefreshAllViewsFromLastResult();
         }
 
+        private void UpdateChmiAutoTimer()
+        {
+            bool active = (_chkShowChmiObs != null && _chkShowChmiObs.Checked &&
+                           _chkAutoRefreshChmiObs != null && _chkAutoRefreshChmiObs.Checked);
+            if (_chmiAutoTimer != null)
+            {
+                _chmiAutoTimer.Stop();
+                if (active)
+                    _chmiAutoTimer.Start();
+            }
+        }
+
+        private async Task OnChmiAutoTimerTickAsync()
+        {
+            if (_lastResult == null || _chkShowChmiObs == null || !_chkShowChmiObs.Checked ||
+                _chkAutoRefreshChmiObs == null || !_chkAutoRefreshChmiObs.Checked)
+                return;
+
+            try
+            {
+                await LoadChmiStationsForResultAsync(_lastResult, true);
+                foreach (var kv in _resultCache)
+                {
+                    if (kv.Value != null && kv.Value.Parameter == _lastResult.Parameter)
+                    {
+                        kv.Value.ChmiStations = _lastResult.ChmiStations;
+                        kv.Value.ShowChmiStations = _lastResult.ShowChmiStations;
+                    }
+                }
+                ClearFrameCache();
+                BuildSummaryMaps(_lastResult);
+                if (_picMap.Visible) DisplaySelectedMap();
+            }
+            catch
+            {
+            }
+        }
+
         private async Task OnChmiStationsToggledAsync()
         {
+            if (_chkAutoRefreshChmiObs != null)
+                _chkAutoRefreshChmiObs.Enabled = (_chkShowChmiObs != null && _chkShowChmiObs.Checked);
+            UpdateChmiAutoTimer();
+
             if (_lastResult == null) return;
             _lastResult.ShowChmiStations = _chkShowChmiObs.Checked;
             if (_chkShowChmiObs.Checked)
             {
-                await LoadChmiStationsForResultAsync(_lastResult);
+                await LoadChmiStationsForResultAsync(_lastResult, false);
             }
             else if (_lblChmiObsStatus != null)
             {
@@ -1890,7 +2098,7 @@ namespace MeteoSrazky
             if (_picMap.Visible) DisplaySelectedMap();
         }
 
-        private async Task LoadChmiStationsForResultAsync(ForecastResult result)
+        private async Task LoadChmiStationsForResultAsync(ForecastResult result, bool forceRefresh = false)
         {
             if (result == null) return;
             if (!ChmiOpenDataService.IsParameterSupported(result.Parameter))
@@ -1902,10 +2110,18 @@ namespace MeteoSrazky
             }
 
             if (_lblChmiObsStatus != null)
-                _lblChmiObsStatus.Text = "Načítám ČHMÚ...";
+                _lblChmiObsStatus.Text = forceRefresh ? "Aktualizuji ČHMÚ..." : "Načítám ČHMÚ...";
 
-            var stations = await ChmiOpenDataService.FetchObservationsAsync(result.Parameter, AppendLog);
+            var stations = await ChmiOpenDataService.FetchObservationsAsync(result.Parameter, AppendLog, default(CancellationToken), forceRefresh);
             result.ChmiStations = stations ?? new List<ChmiStationObservation>();
+            foreach (var kv in _resultCache)
+            {
+                if (kv.Value != null && kv.Value.Parameter == result.Parameter)
+                {
+                    kv.Value.ChmiStations = result.ChmiStations;
+                    kv.Value.ShowChmiStations = result.ShowChmiStations;
+                }
+            }
             if (_lblChmiObsStatus != null)
             {
                 if (result.ChmiStations.Count > 0)
@@ -1913,12 +2129,165 @@ namespace MeteoSrazky
                     DateTime maxObs = DateTime.MinValue;
                     foreach (var s in result.ChmiStations)
                         if (s.ObservedAtLocal > maxObs) maxObs = s.ObservedAtLocal;
-                    _lblChmiObsStatus.Text = string.Format(CultureInfo.InvariantCulture, "✓ {0} stanic ({1:HH:mm})", result.ChmiStations.Count, maxObs);
+                    string autoSuffix = (_chkAutoRefreshChmiObs != null && _chkAutoRefreshChmiObs.Checked) ? " ↻" : "";
+                    _lblChmiObsStatus.Text = string.Format(CultureInfo.InvariantCulture, "✓ {0} stanic (k {1:HH:mm}){2}", result.ChmiStations.Count, maxObs, autoSuffix);
                 }
                 else
                 {
                     _lblChmiObsStatus.Text = "Stanice nedostupné";
                 }
+            }
+        }
+
+        private void UpdateNetatmoAutoTimer()
+        {
+            bool active = (_chkShowNetatmo != null && _chkShowNetatmo.Checked &&
+                           _chkAutoRefreshNetatmo != null && _chkAutoRefreshNetatmo.Checked);
+            if (_netatmoAutoTimer != null)
+            {
+                _netatmoAutoTimer.Stop();
+                if (active)
+                    _netatmoAutoTimer.Start();
+            }
+        }
+
+        private async Task OnNetatmoAutoTimerTickAsync()
+        {
+            if (_lastResult == null || _chkShowNetatmo == null || !_chkShowNetatmo.Checked ||
+                _chkAutoRefreshNetatmo == null || !_chkAutoRefreshNetatmo.Checked)
+                return;
+
+            try
+            {
+                await LoadNetatmoStationsForResultAsync(_lastResult, true);
+                ClearFrameCache();
+                BuildSummaryMaps(_lastResult);
+                if (_picMap.Visible) DisplaySelectedMap();
+            }
+            catch
+            {
+            }
+        }
+
+        private async Task OnNetatmoToggledAsync()
+        {
+            if (_suppressAutoFetch) return;
+
+            if (_chkShowNetatmo != null && _chkShowNetatmo.Checked &&
+                !NetatmoService.HasCredentials(_netatmoAccessToken, _netatmoRefreshToken, _netatmoClientId, _netatmoClientSecret))
+            {
+                var openDlg = MessageBox.Show(
+                    this,
+                    "Pro zobrazení veřejných stanic Netatmo je vyžadován bezplatný OAuth2 Access Token z dev.netatmo.com.\n\nChcete nyní otevřít Nastavení a vložit Netatmo token?",
+                    "Nastavení Netatmo tokenu",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Information);
+                if (openDlg == DialogResult.Yes)
+                {
+                    OpenSettingsDialog();
+                }
+                if (!NetatmoService.HasCredentials(_netatmoAccessToken, _netatmoRefreshToken, _netatmoClientId, _netatmoClientSecret))
+                {
+                    _suppressAutoFetch = true;
+                    _chkShowNetatmo.Checked = false;
+                    _suppressAutoFetch = false;
+                    if (_chkAutoRefreshNetatmo != null) _chkAutoRefreshNetatmo.Enabled = false;
+                    UpdateNetatmoAutoTimer();
+                    return;
+                }
+            }
+
+            if (_chkAutoRefreshNetatmo != null)
+                _chkAutoRefreshNetatmo.Enabled = (_chkShowNetatmo != null && _chkShowNetatmo.Checked);
+            UpdateNetatmoAutoTimer();
+
+            if (_lastResult == null) return;
+            _lastResult.ShowNetatmoStations = _chkShowNetatmo.Checked;
+            if (_chkShowNetatmo.Checked)
+            {
+                await LoadNetatmoStationsForResultAsync(_lastResult, false);
+            }
+            else if (_lblNetatmoStatus != null)
+            {
+                _lblNetatmoStatus.Text = "";
+            }
+            ClearFrameCache();
+            BuildSummaryMaps(_lastResult);
+            if (_picMap.Visible) DisplaySelectedMap();
+        }
+
+        private async Task LoadNetatmoStationsForResultAsync(ForecastResult result, bool forceRefresh = false)
+        {
+            if (result == null) return;
+            if (!NetatmoService.IsParameterSupported(result.Parameter))
+            {
+                result.NetatmoStations = new List<ChmiStationObservation>();
+                if (_lblNetatmoStatus != null)
+                    _lblNetatmoStatus.Text = "Parametr Netatmo neměří";
+                return;
+            }
+            if (!NetatmoService.HasCredentials(_netatmoAccessToken, _netatmoRefreshToken, _netatmoClientId, _netatmoClientSecret))
+            {
+                result.NetatmoStations = new List<ChmiStationObservation>();
+                if (_lblNetatmoStatus != null)
+                    _lblNetatmoStatus.Text = "Chybí Netatmo token v Nastavení";
+                return;
+            }
+
+            if (_lblNetatmoStatus != null)
+                _lblNetatmoStatus.Text = forceRefresh ? "Aktualizuji Netatmo..." : "Načítám Netatmo...";
+
+            try
+            {
+                var fetched = await NetatmoService.FetchStationsAsync(
+                    result.Parameter,
+                    _netatmoAccessToken,
+                    _netatmoRefreshToken,
+                    _netatmoClientId,
+                    _netatmoClientSecret,
+                    AppendLog,
+                    default(CancellationToken),
+                    forceRefresh);
+
+                if (fetched.Item2 != _netatmoAccessToken || fetched.Item3 != _netatmoRefreshToken)
+                {
+                    _netatmoAccessToken = fetched.Item2;
+                    _netatmoRefreshToken = fetched.Item3;
+                    SaveCurrentSettings();
+                }
+
+                result.NetatmoStations = fetched.Item1 ?? new List<ChmiStationObservation>();
+                foreach (var kv in _resultCache)
+                {
+                    if (kv.Value != null && kv.Value.Parameter == result.Parameter)
+                    {
+                        kv.Value.NetatmoStations = result.NetatmoStations;
+                        kv.Value.ShowNetatmoStations = result.ShowNetatmoStations;
+                    }
+                }
+
+                if (_lblNetatmoStatus != null)
+                {
+                    if (result.NetatmoStations.Count > 0)
+                    {
+                        DateTime maxObs = DateTime.MinValue;
+                        foreach (var s in result.NetatmoStations)
+                            if (s.ObservedAtLocal > maxObs) maxObs = s.ObservedAtLocal;
+                        string autoSuffix = (_chkAutoRefreshNetatmo != null && _chkAutoRefreshNetatmo.Checked) ? " ↻" : "";
+                        _lblNetatmoStatus.Text = string.Format(CultureInfo.InvariantCulture, "✓ {0} stanic (k {1:HH:mm}){2}", result.NetatmoStations.Count, maxObs, autoSuffix);
+                    }
+                    else
+                    {
+                        _lblNetatmoStatus.Text = "Stanice Netatmo nedostupné";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Netatmo chyba: " + ex.Message);
+                AppendLog("Netatmo: " + ex.Message);
+                if (_lblNetatmoStatus != null)
+                    _lblNetatmoStatus.Text = "Chyba Netatmo tokenu/API";
             }
         }
 
@@ -1949,16 +2318,6 @@ namespace MeteoSrazky
             if (_lastResult == null || _lastResult.GridPoints == null || _lastResult.GridPoints.Count == 0)
                 return;
 
-            string modelKey = (!string.IsNullOrEmpty(modelName) && _modelMapKeys.ContainsKey(modelName))
-                ? _modelMapKeys[modelName]
-                : null;
-
-            if (_lastResult.Parameter == WeatherParameter.SignificantWeather)
-            {
-                if (string.IsNullOrEmpty(modelKey) || EnsembleStats.IsSummaryMapKey(modelKey))
-                    return;
-            }
-
             double lat, lon;
             if (!MapRenderer.TryImagePixelToLatLon(imgPt, out lat, out lon))
                 return;
@@ -1966,6 +2325,34 @@ namespace MeteoSrazky
             string regionCode = CzechData.FindRegionCode(lat, lon);
             if (string.IsNullOrEmpty(regionCode))
                 return;
+
+            string modelKey = (!string.IsNullOrEmpty(modelName) && _modelMapKeys.ContainsKey(modelName))
+                ? _modelMapKeys[modelName]
+                : null;
+
+            // If user clicked directly on/near an active ČHMÚ or Netatmo station marker, open station detail (current, min/max, trend graph)
+            if ((_lastResult.ShowChmiStations || _lastResult.ShowNetatmoStations) &&
+                _lastResult.ActiveComparisonMode == ComparisonMode.StandardValues)
+            {
+                var st = MapRenderer.FindNearestChmiStation(_lastResult, imgPt, 26.0);
+                if (st != null)
+                {
+                    Action openModelFallback = null;
+                    if (_lastResult.Parameter != WeatherParameter.SignificantWeather || (!string.IsNullOrEmpty(modelKey) && !EnsembleStats.IsSummaryMapKey(modelKey)))
+                    {
+                        openModelFallback = () => OpenDialogAtLatLon(st.Latitude, st.Longitude, st.RegionCode, modelName, modelKey);
+                    }
+                    using (var stDlg = new ChmiStationDetailDialog(_lastResult, st, openModelFallback))
+                        stDlg.ShowDialog(this);
+                    return;
+                }
+            }
+
+            if (_lastResult.Parameter == WeatherParameter.SignificantWeather)
+            {
+                if (string.IsNullOrEmpty(modelKey) || EnsembleStats.IsSummaryMapKey(modelKey))
+                    return;
+            }
 
             OpenDialogAtLatLon(lat, lon, regionCode, modelName, modelKey);
         }
@@ -2021,6 +2408,14 @@ namespace MeteoSrazky
                     _meteologixApiKey = s.MeteologixApiKey;
                 if (!string.IsNullOrEmpty(s.OpenMeteoCustomKeyOrUrl))
                     _openMeteoKeyOrUrl = s.OpenMeteoCustomKeyOrUrl;
+                if (!string.IsNullOrEmpty(s.NetatmoAccessToken))
+                    _netatmoAccessToken = s.NetatmoAccessToken;
+                if (!string.IsNullOrEmpty(s.NetatmoRefreshToken))
+                    _netatmoRefreshToken = s.NetatmoRefreshToken;
+                if (!string.IsNullOrEmpty(s.NetatmoClientId))
+                    _netatmoClientId = s.NetatmoClientId;
+                if (!string.IsNullOrEmpty(s.NetatmoClientSecret))
+                    _netatmoClientSecret = s.NetatmoClientSecret;
                 if (s.DataSourceIndex >= 0 && s.DataSourceIndex <= 4)
                     _dataSourceIndex = s.DataSourceIndex;
                 if (!string.IsNullOrWhiteSpace(s.UpdateManifestUrl))
@@ -2045,6 +2440,10 @@ namespace MeteoSrazky
                 if (s.AutoHoursIndex >= 0 && s.AutoHoursIndex < _cmbAutoHoursCount())
                     _autoHoursIndex = s.AutoHoursIndex;
                 _autoRunEnabled = s.AutoRunEnabled;
+                if (_chkAutoRefreshChmiObs != null)
+                    _chkAutoRefreshChmiObs.Checked = s.AutoRefreshChmiObs;
+                if (_chkAutoRefreshNetatmo != null)
+                    _chkAutoRefreshNetatmo.Checked = s.AutoRefreshNetatmo;
                 if (_cmbWindUnit != null)
                     _cmbWindUnit.SelectedIndex = s.WindUseKmh ? 1 : 0;
                 UpdateDefaultWarningForParam();
@@ -2073,6 +2472,10 @@ namespace MeteoSrazky
                 OutputDir = (_outputDir ?? "").Trim(),
                 MeteologixApiKey = _meteologixApiKey,
                 OpenMeteoCustomKeyOrUrl = _openMeteoKeyOrUrl,
+                NetatmoAccessToken = _netatmoAccessToken,
+                NetatmoRefreshToken = _netatmoRefreshToken,
+                NetatmoClientId = _netatmoClientId,
+                NetatmoClientSecret = _netatmoClientSecret,
                 DataSourceIndex = _dataSourceIndex,
                 UpdateManifestUrl = _updateManifestUrl,
                 ParamIndex = _cmbParam.SelectedIndex,
@@ -2083,6 +2486,8 @@ namespace MeteoSrazky
                 PresetItemIndex = _cmbPresetItem != null ? _cmbPresetItem.SelectedIndex : 0,
                 AutoHoursIndex = _autoHoursIndex,
                 AutoRunEnabled = _autoRunEnabled,
+                AutoRefreshChmiObs = _chkAutoRefreshChmiObs != null && _chkAutoRefreshChmiObs.Checked,
+                AutoRefreshNetatmo = _chkAutoRefreshNetatmo != null && _chkAutoRefreshNetatmo.Checked,
                 WindUseKmh = !IsWindInMs(),
                 UtciWarningThreshold = (double)_numWarn.Value
             };
@@ -2210,7 +2615,7 @@ namespace MeteoSrazky
             if (res == null) return "";
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}",
+                "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}",
                 res.GetHashCode(),
                 stepIdx,
                 res.RollingWindowHours,
@@ -2220,7 +2625,8 @@ namespace MeteoSrazky
                 res.WindInMs,
                 res.ActiveComparisonMode,
                 res.ReferenceModelId ?? "",
-                res.ShowChmiStations);
+                res.ShowChmiStations,
+                res.ShowNetatmoStations);
         }
 
         private void ClearFrameCache()
@@ -2270,6 +2676,8 @@ namespace MeteoSrazky
                 ReferenceModelId = src.ReferenceModelId,
                 ShowChmiStations = src.ShowChmiStations,
                 ChmiStations = src.ChmiStations,
+                ShowNetatmoStations = src.ShowNetatmoStations,
+                NetatmoStations = src.NetatmoStations,
                 PreviousModelRunLabels = src.PreviousModelRunLabels,
                 PrevRunRegionSums = src.PrevRunRegionSums
             };
@@ -2747,31 +3155,50 @@ namespace MeteoSrazky
 
             // Append live ČHMÚ station readout & bias if cursor is near an active station pin
             string chmiHoverPart = "";
+            string chmiStatusExtra = "";
             var nearSt = MapRenderer.FindNearestChmiStation(_lastResult, imgPt.Value, 26.0);
             if (nearSt != null)
             {
+                bool matchedStepHour = false;
                 double? stVal = nearSt.CurrentValue;
+                string timeTag = "aktuální " + nearSt.ObservedAtLocal.ToString("HH:mm", CultureInfo.InvariantCulture);
                 if (_lastResult.SelectedTimeStepIndex >= 0 && _lastResult.SelectedTimeStepIndex < _lastResult.TimeSteps.Count)
                 {
                     double? hv;
-                    if (nearSt.HourlyValues.TryGetValue(_lastResult.TimeSteps[_lastResult.SelectedTimeStepIndex], out hv))
+                    string ts = _lastResult.TimeSteps[_lastResult.SelectedTimeStepIndex];
+                    if (nearSt.HourlyValues.TryGetValue(ts, out hv))
+                    {
                         stVal = hv;
+                        matchedStepHour = true;
+                        timeTag = ts.Length >= 16 ? ("naměřeno " + ts.Substring(11, 5)) : timeTag;
+                    }
                 }
                 if (stVal.HasValue)
                 {
                     var cz = CultureInfo.GetCultureInfo("cs-CZ");
-                    double dispSt = stVal.Value;
-                    if ((_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m) && !_lastResult.WindInMs)
-                        dispSt = Math.Round(dispSt * 3.6, 1);
+                    double scale = ((_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m) && !_lastResult.WindInMs) ? 3.6 : 1.0;
+                    double dispSt = Math.Round(stVal.Value * scale, 1);
 
                     string stText = _lastResult.Parameter == WeatherParameter.WinterRoadIndex
                         ? WinterRoadCalculator.GetShortLabel(dispSt)
                         : string.Format(cz, "{0:0.0} {1}", dispSt, _lastResult.Unit);
 
-                    string diffStr = (!isDelta && val.HasValue && modelKey != EnsembleStats.KeyAgreement && _lastResult.Parameter != WeatherParameter.WinterRoadIndex)
+                    string stSrcTag = nearSt.IsNetatmo ? "Netatmo" : "ČHMÚ";
+                    string diffStr = (!isDelta && val.HasValue && modelKey != EnsembleStats.KeyAgreement && _lastResult.Parameter != WeatherParameter.WinterRoadIndex && (_lastResult.SelectedTimeStepIndex < 0 || matchedStepHour))
                         ? string.Format(cz, ", Δ {0:+0.0;-0.0;0.0}", val.Value - dispSt)
                         : "";
-                    chmiHoverPart = string.Format(cz, " | ● ČHMÚ {0}: {1}{2}", nearSt.Name, stText, diffStr);
+                    string rawTPart = (nearSt.CurrentTempC.HasValue && (_lastResult.Parameter == WeatherParameter.UtciMax || _lastResult.Parameter == WeatherParameter.UtciMin))
+                        ? string.Format(cz, " (T2m {0:0.0}°)", nearSt.CurrentTempC.Value)
+                        : "";
+                    chmiHoverPart = string.Format(cz, " | ● {0} {1} ({2}): {3}{4}{5}", stSrcTag, nearSt.Name, timeTag, stText, rawTPart, diffStr);
+
+                    if (nearSt.ObservedMin.HasValue && nearSt.ObservedMax.HasValue && _lastResult.Parameter != WeatherParameter.WinterRoadIndex)
+                    {
+                        chmiStatusExtra = string.Format(
+                            cz,
+                            " [Min {0:0.0} / Max {1:0.0} {2} | klik = detail stanice]",
+                            nearSt.ObservedMin.Value * scale, nearSt.ObservedMax.Value * scale, _lastResult.Unit);
+                    }
                 }
             }
 
@@ -2782,7 +3209,7 @@ namespace MeteoSrazky
             string overlayText = (isWarn ? "⚠ " : "") + valText + " (" + regionCode + ")" + chmiHoverPart + (isWarn ? " — VÝSTRAHA!" : "");
             if (targetBox != null)
                 targetBox.SetHoverOverlay(overlayText, targetBox.PointToClient(Cursor.Position));
-            _lblStatus.Text = string.Format(CultureInfo.InvariantCulture, "Kurzor: {0:0.00}° N, {1:0.00}° E ({2})  |  {3}: {4}{5}{6}", lat, lon, regionCode, modelName, valText, chmiHoverPart, isWarn ? "  [⚠ VÝSTRAHA]" : "");
+            _lblStatus.Text = string.Format(CultureInfo.InvariantCulture, "Kurzor: {0:0.00}° N, {1:0.00}° E ({2})  |  {3}: {4}{5}{6}{7}", lat, lon, regionCode, modelName, valText, chmiHoverPart, chmiStatusExtra, isWarn ? "  [⚠ VÝSTRAHA]" : "");
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)

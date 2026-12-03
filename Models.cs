@@ -38,6 +38,7 @@ namespace MeteoSrazky
         Cape,
         FreezingLevelHeight,
         UtciMax,
+        UtciMin,
         WinterRoadIndex,
         SignificantWeather
     }
@@ -57,13 +58,21 @@ namespace MeteoSrazky
         public double Latitude { get; set; }
         public double Longitude { get; set; }
         public double Elevation { get; set; }
+        public bool IsNetatmo { get; set; }
         public DateTime ObservedAtLocal { get; set; }
         public double? CurrentValue { get; set; }
+        public double? CurrentTempC { get; set; }
+        public double? ObservedMin { get; set; }
+        public DateTime? ObservedMinAtLocal { get; set; }
+        public double? ObservedMax { get; set; }
+        public DateTime? ObservedMaxAtLocal { get; set; }
         public Dictionary<string, double?> HourlyValues { get; set; }
+        public List<KeyValuePair<DateTime, double>> RecentSeries { get; set; }
 
         public ChmiStationObservation()
         {
             HourlyValues = new Dictionary<string, double?>();
+            RecentSeries = new List<KeyValuePair<DateTime, double>>();
         }
     }
 
@@ -173,6 +182,7 @@ namespace MeteoSrazky
         public List<WeatherModelInfo> Models { get; set; }
         public Dictionary<string, Dictionary<string, double?>> RegionModelSums { get; set; }
         public Dictionary<string, Dictionary<string, double?>> BaseRegionModelSums { get; set; }
+        public Dictionary<string, Dictionary<string, double?[]>> RegionModelSeries { get; set; }
         public List<GeoGridPoint> GridPoints { get; set; }
         public Dictionary<string, string> ModelRunTimes { get; set; }
         public Dictionary<string, DateTime> ModelRunUtcTimes { get; set; }
@@ -181,6 +191,8 @@ namespace MeteoSrazky
         public string ReferenceModelId { get; set; }
         public bool ShowChmiStations { get; set; }
         public List<ChmiStationObservation> ChmiStations { get; set; }
+        public bool ShowNetatmoStations { get; set; }
+        public List<ChmiStationObservation> NetatmoStations { get; set; }
         public Dictionary<string, string> PreviousModelRunLabels { get; set; }
         public Dictionary<string, Dictionary<string, double?>> PrevRunRegionSums { get; set; }
 
@@ -194,11 +206,13 @@ namespace MeteoSrazky
             Models = new List<WeatherModelInfo>();
             RegionModelSums = new Dictionary<string, Dictionary<string, double?>>();
             BaseRegionModelSums = new Dictionary<string, Dictionary<string, double?>>();
+            RegionModelSeries = new Dictionary<string, Dictionary<string, double?[]>>();
             GridPoints = new List<GeoGridPoint>();
             ModelRunTimes = new Dictionary<string, string>();
             ModelRunUtcTimes = new Dictionary<string, DateTime>();
             ModelNotes = new Dictionary<string, string>();
             ChmiStations = new List<ChmiStationObservation>();
+            NetatmoStations = new List<ChmiStationObservation>();
             PreviousModelRunLabels = new Dictionary<string, string>();
             PrevRunRegionSums = new Dictionary<string, Dictionary<string, double?>>();
         }

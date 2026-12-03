@@ -73,6 +73,7 @@ namespace MeteoSrazky
                 case WeatherParameter.SignificantWeather:
                     return modelId == MetNoId ? "převod ze symbolů YR.no" : "převod ze stavů DWD";
                 case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
                     return modelId == MetNoId ? "záření odhadnuto z oblačnosti" : "vypočteno z T, RH, větru a záření";
                 case WeatherParameter.DewPoint2m:
                     return "odvozeno z T2m a RH";
@@ -334,6 +335,14 @@ namespace MeteoSrazky
                     double? val;
                     samples[i].AggValueByModel.TryGetValue(model.Id, out val);
                     result.RegionModelSums[rCode][model.Id] = val;
+
+                    double?[] regSer;
+                    if (samples[i].SeriesByModel.TryGetValue(model.Id, out regSer))
+                    {
+                        if (!result.RegionModelSeries.ContainsKey(rCode))
+                            result.RegionModelSeries[rCode] = new Dictionary<string, double?[]>();
+                        result.RegionModelSeries[rCode][model.Id] = regSer;
+                    }
                 }
 
                 if (standaloneGrid)
@@ -550,6 +559,7 @@ namespace MeteoSrazky
                 case WeatherParameter.WindSpeed10m: return r.WindKmh;
                 case WeatherParameter.SignificantWeather: return r.WmoCode;
                 case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
                     if (r.TempC.HasValue && r.RhPct.HasValue && r.WindKmh.HasValue)
                         return Math.Round(UtciCalculator.Compute(r.TempC.Value, r.RhPct.Value, r.WindKmh.Value, r.SolarWm2 ?? 0.0), 2);
                     return null;

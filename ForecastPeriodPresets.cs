@@ -122,5 +122,38 @@ namespace MeteoSrazky
                 "{0:dd.MM. HH:00} – {1:dd.MM. HH:00} ({2:0} h)",
                 start, end, (end - start).TotalHours);
         }
+
+        public static List<Tuple<DateTime, DateTime>> GetAllDistinctRanges(DateTime baseDay)
+        {
+            var seen = new HashSet<string>();
+            var list = new List<Tuple<DateTime, DateTime>>();
+            foreach (var grp in GetGroups())
+            {
+                foreach (var item in grp.Items)
+                {
+                    if (item.RangeFactory == null) continue;
+                    var range = item.RangeFactory(baseDay);
+                    string key = range.Item1.ToString("yyyyMMddHH", CultureInfo.InvariantCulture) + "-" +
+                                 range.Item2.ToString("yyyyMMddHH", CultureInfo.InvariantCulture);
+                    if (seen.Add(key))
+                        list.Add(range);
+                }
+            }
+            return list;
+        }
+
+        public static Tuple<DateTime, DateTime> GetFullEnvelope(DateTime baseDay)
+        {
+            DateTime minStart = DateTime.MaxValue;
+            DateTime maxEnd = DateTime.MinValue;
+            foreach (var r in GetAllDistinctRanges(baseDay))
+            {
+                if (r.Item1 < minStart) minStart = r.Item1;
+                if (r.Item2 > maxEnd) maxEnd = r.Item2;
+            }
+            if (minStart == DateTime.MaxValue || maxEnd <= minStart)
+                return Tuple.Create(baseDay.AddHours(5), baseDay.AddDays(5));
+            return Tuple.Create(minStart, maxEnd);
+        }
     }
 }

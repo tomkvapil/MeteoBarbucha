@@ -431,9 +431,20 @@ namespace MeteoSrazky
                 foreach (var model in openMeteoModels)
                 {
                     double? regVal = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
-                    if (isWindParam && result.WindInMs && regVal.HasValue)
-                        regVal = Math.Round(regVal.Value / 3.6, 2);
+                    double?[] regSer = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                    if (isWindParam && result.WindInMs)
+                    {
+                        if (regVal.HasValue) regVal = Math.Round(regVal.Value / 3.6, 2);
+                        if (regSer != null)
+                        {
+                            for (int si = 0; si < regSer.Length; si++)
+                                if (regSer[si].HasValue) regSer[si] = Math.Round(regSer[si].Value / 3.6, 2);
+                        }
+                    }
                     result.RegionModelSums[region.Code][model.Id] = regVal;
+                    if (!result.RegionModelSeries.ContainsKey(region.Code))
+                        result.RegionModelSeries[region.Code] = new Dictionary<string, double?[]>();
+                    result.RegionModelSeries[region.Code][model.Id] = regSer;
                 }
             }
 
@@ -730,7 +741,9 @@ namespace MeteoSrazky
             string varPrefix)
         {
             if (paramInfo.Parameter == WeatherParameter.UtciMax)
-                return ComputeMaxUtciForModel(section, modelId, isSingleModel);
+                return ComputeUtciForModel(section, modelId, isSingleModel, false);
+            if (paramInfo.Parameter == WeatherParameter.UtciMin)
+                return ComputeUtciForModel(section, modelId, isSingleModel, true);
 
             if (paramInfo.Parameter == WeatherParameter.WinterRoadIndex)
             {
@@ -754,7 +767,7 @@ namespace MeteoSrazky
                 : null;
         }
 
-        private static double? ComputeMaxUtciForModel(Dictionary<string, object> section, string modelId, bool isSingleModel)
+        private static double? ComputeUtciForModel(Dictionary<string, object> section, string modelId, bool isSingleModel, bool findMin)
         {
             object[] taArr = GetVarArray(section, "temperature_2m", modelId, isSingleModel);
             object[] rhArr = GetVarArray(section, "relative_humidity_2m", modelId, isSingleModel);
@@ -768,7 +781,7 @@ namespace MeteoSrazky
             if (swArr != null)
                 len = Math.Min(len, swArr.Length);
 
-            double maxUtci = double.MinValue;
+            double extUtci = findMin ? double.MaxValue : double.MinValue;
             bool found = false;
 
             for (int i = 0; i < len; i++)
@@ -782,11 +795,18 @@ namespace MeteoSrazky
                 double sw = (swArr != null && swArr[i] != null) ? Convert.ToDouble(swArr[i], CultureInfo.InvariantCulture) : 0.0;
 
                 double utci = UtciCalculator.Compute(ta, rh, ws, sw);
-                if (utci > maxUtci) maxUtci = utci;
+                if (findMin)
+                {
+                    if (utci < extUtci) extUtci = utci;
+                }
+                else
+                {
+                    if (utci > extUtci) extUtci = utci;
+                }
                 found = true;
             }
 
-            return found ? (double?)Math.Round(maxUtci, 2) : null;
+            return found ? (double?)Math.Round(extUtci, 2) : null;
         }
 
         private static object[] GetVarArray(Dictionary<string, object> section, string baseVar, string modelId, bool isSingleModel)
@@ -831,6 +851,206 @@ namespace MeteoSrazky
             return Math.Round(res, 2);
         }
 
+        public static ForecastResult SliceResultForTimeWindow(ForecastResult master, DateTime startHour, DateTime endHour)
+        {
+            if (master == null || master.TimeSteps == null || master.TimeSteps.Count == 0)
+                return null;
+
+            DateTime cleanStart = new DateTime(startHour.Year, startHour.Month, startHour.Day, startHour.Hour, 0, 0);
+            DateTime cleanEnd = new DateTime(endHour.Year, endHour.Month, endHour.Day, endHour.Hour, 0, 0);
+            if (cleanEnd <= cleanStart)
+                return null;
+
+            var indices = new List<int>();
+            for (int i = 0; i < master.TimeSteps.Count; i++)
+            {
+                DateTime dt;
+                if (DateTime.TryParse(master.TimeSteps[i], CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+                {
+                    if (dt >= cleanStart && dt <= cleanEnd)
+                        indices.Add(i);
+                }
+            }
+            if (indices.Count == 0)
+                return null;
+
+            var paramInfo = CzechData.GetParameterInfo(master.Parameter);
+            TimeAggregation agg = paramInfo.Parameter == WeatherParameter.WinterRoadIndex ? TimeAggregation.Max : paramInfo.Aggregation;
+            bool isWindParam = (master.Parameter == WeatherParameter.WindSpeed10m || master.Parameter == WeatherParameter.WindGusts10m);
+
+            var sliced = new ForecastResult
+            {
+                FetchedAt = master.FetchedAt,
+                ForecastDays = Math.Max(1, (int)Math.Ceiling((cleanEnd - cleanStart).TotalDays)),
+                RollingWindowHours = 0,
+                Parameter = master.Parameter,
+                Unit = master.Unit,
+                WindInMs = master.WindInMs,
+                DataSourceLabel = master.DataSourceLabel,
+                IsOfflineFallback = master.IsOfflineFallback,
+                OfflineCachedAt = master.OfflineCachedAt,
+                WarningThreshold = master.WarningThreshold,
+                EffectiveAgreementThreshold = master.EffectiveAgreementThreshold,
+                SelectedTimeStepIndex = -1,
+                Models = new List<WeatherModelInfo>(master.Models),
+                ModelRunTimes = new Dictionary<string, string>(master.ModelRunTimes),
+                ModelRunUtcTimes = new Dictionary<string, DateTime>(master.ModelRunUtcTimes),
+                ModelNotes = new Dictionary<string, string>(master.ModelNotes),
+                PreviousModelRunLabels = master.PreviousModelRunLabels != null
+                    ? new Dictionary<string, string>(master.PreviousModelRunLabels)
+                    : new Dictionary<string, string>(),
+                ActiveComparisonMode = master.ActiveComparisonMode,
+                ReferenceModelId = master.ReferenceModelId,
+                ShowChmiStations = master.ShowChmiStations,
+                ChmiStations = master.ChmiStations,
+                PeriodDescription = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0:dd.MM.yyyy HH:00} – {1:dd.MM.yyyy HH:00} ({2:0} h)",
+                    cleanStart, cleanEnd.AddHours(1), (cleanEnd - cleanStart).TotalHours + 1)
+            };
+
+            foreach (int idx in indices)
+            {
+                string ts = master.TimeSteps[idx];
+                sliced.Dates.Add(ts);
+                sliced.TimeSteps.Add(ts);
+            }
+
+            if (master.GridPoints != null)
+            {
+                foreach (var srcGp in master.GridPoints)
+                {
+                    var gp = new GeoGridPoint
+                    {
+                        Latitude = srcGp.Latitude,
+                        Longitude = srcGp.Longitude,
+                        RegionCode = srcGp.RegionCode
+                    };
+
+                    foreach (var m in master.Models)
+                    {
+                        double?[] srcSer;
+                        if (srcGp.ModelSeries != null && srcGp.ModelSeries.TryGetValue(m.Id, out srcSer) && srcSer != null)
+                        {
+                            double?[] sub = SliceSeriesArray(srcSer, indices);
+                            gp.ModelSeries[m.Id] = sub;
+                            gp.ModelValues[m.Id] = AggregateSeriesArray(sub, agg);
+                        }
+                        else if (srcGp.ModelValues != null && srcGp.ModelValues.ContainsKey(m.Id))
+                        {
+                            gp.ModelValues[m.Id] = srcGp.ModelValues[m.Id];
+                        }
+
+                        if (isWindParam)
+                        {
+                            double?[] srcDir;
+                            if (srcGp.WindDirectionSeries != null && srcGp.WindDirectionSeries.TryGetValue(m.Id, out srcDir) && srcDir != null)
+                            {
+                                double?[] subDir = SliceSeriesArray(srcDir, indices);
+                                gp.WindDirectionSeries[m.Id] = subDir;
+                                double?[] subSpd;
+                                gp.ModelSeries.TryGetValue(m.Id, out subSpd);
+                                gp.WindDirectionValues[m.Id] = ExtractDominantWindDirection(subSpd, subDir);
+                            }
+                        }
+
+                        double?[] srcPrevSer;
+                        if (srcGp.PrevRunSeries != null && srcGp.PrevRunSeries.TryGetValue(m.Id, out srcPrevSer) && srcPrevSer != null)
+                        {
+                            double?[] subPrev = SliceSeriesArray(srcPrevSer, indices);
+                            gp.PrevRunSeries[m.Id] = subPrev;
+                            gp.PrevRunValues[m.Id] = AggregateSeriesArray(subPrev, agg);
+                        }
+                    }
+
+                    sliced.GridPoints.Add(gp);
+                }
+            }
+
+            foreach (var r in CzechData.Regions)
+            {
+                sliced.RegionModelSums[r.Code] = new Dictionary<string, double?>();
+                sliced.RegionModelSeries[r.Code] = new Dictionary<string, double?[]>();
+                sliced.PrevRunRegionSums[r.Code] = new Dictionary<string, double?>();
+
+                foreach (var m in master.Models)
+                {
+                    double?[] regSer = null;
+                    if (master.RegionModelSeries != null && master.RegionModelSeries.ContainsKey(r.Code))
+                        master.RegionModelSeries[r.Code].TryGetValue(m.Id, out regSer);
+
+                    if (regSer != null)
+                    {
+                        double?[] subReg = SliceSeriesArray(regSer, indices);
+                        sliced.RegionModelSeries[r.Code][m.Id] = subReg;
+                        sliced.RegionModelSums[r.Code][m.Id] = AggregateSeriesArray(subReg, agg);
+                    }
+                    else if (master.RegionModelSums != null && master.RegionModelSums.ContainsKey(r.Code) && master.RegionModelSums[r.Code].ContainsKey(m.Id))
+                    {
+                        sliced.RegionModelSums[r.Code][m.Id] = master.RegionModelSums[r.Code][m.Id];
+                    }
+
+                    // Recompute previous-run regional aggregate from sliced grid points if available
+                    double pSum = 0;
+                    int pCnt = 0;
+                    foreach (var gp in sliced.GridPoints)
+                    {
+                        double? pv;
+                        if (gp.RegionCode == r.Code && gp.PrevRunValues.TryGetValue(m.Id, out pv) && pv.HasValue)
+                        {
+                            pSum += pv.Value;
+                            pCnt++;
+                        }
+                    }
+                    if (pCnt > 0)
+                        sliced.PrevRunRegionSums[r.Code][m.Id] = Math.Round(pSum / pCnt, 2);
+                    else if (master.PrevRunRegionSums != null && master.PrevRunRegionSums.ContainsKey(r.Code) && master.PrevRunRegionSums[r.Code].ContainsKey(m.Id))
+                        sliced.PrevRunRegionSums[r.Code][m.Id] = master.PrevRunRegionSums[r.Code][m.Id];
+                }
+            }
+
+            EnsembleStats.SnapshotBaseValues(sliced);
+            return sliced;
+        }
+
+        private static double?[] SliceSeriesArray(double?[] src, List<int> indices)
+        {
+            var dst = new double?[indices.Count];
+            for (int k = 0; k < indices.Count; k++)
+            {
+                int idx = indices[k];
+                if (idx >= 0 && idx < src.Length)
+                    dst[k] = src[idx];
+            }
+            return dst;
+        }
+
+        private static double? AggregateSeriesArray(double?[] arr, TimeAggregation agg)
+        {
+            if (arr == null || arr.Length == 0) return null;
+            double sum = 0, max = double.MinValue, min = double.MaxValue;
+            int cnt = 0;
+            for (int i = 0; i < arr.Length; i++)
+            {
+                if (arr[i].HasValue)
+                {
+                    double d = arr[i].Value;
+                    sum += d;
+                    if (d > max) max = d;
+                    if (d < min) min = d;
+                    cnt++;
+                }
+            }
+            if (cnt == 0) return null;
+            switch (agg)
+            {
+                case TimeAggregation.Max: return Math.Round(max, 2);
+                case TimeAggregation.Min: return Math.Round(min, 2);
+                case TimeAggregation.Mean: return Math.Round(sum / cnt, 2);
+                default: return Math.Round(sum, 2);
+            }
+        }
+
         private static double?[] ExtractModelSeries(
             Dictionary<string, object> section,
             string modelId,
@@ -838,7 +1058,7 @@ namespace MeteoSrazky
             WeatherParameterInfo paramInfo,
             string varPrefix)
         {
-            if (paramInfo.Parameter == WeatherParameter.UtciMax)
+            if (paramInfo.Parameter == WeatherParameter.UtciMax || paramInfo.Parameter == WeatherParameter.UtciMin)
             {
                 object[] taArr = GetVarArray(section, "temperature_2m", modelId, isSingleModel);
                 object[] rhArr = GetVarArray(section, "relative_humidity_2m", modelId, isSingleModel);

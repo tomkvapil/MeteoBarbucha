@@ -138,7 +138,8 @@ namespace MeteoSrazky
             new WeatherParameterInfo { Parameter = WeatherParameter.WindSpeed10m, DisplayName = "Rychlost větru 10m (m/s | km/h)", MapTitle = "Max. rychlost větru ČR", LegendTitle = "Vítr (m/s):", Unit = "m/s", DailyVar = "wind_speed_10m_max", HourlyVar = "wind_speed_10m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "vitr" },
             new WeatherParameterInfo { Parameter = WeatherParameter.Cape, DisplayName = "CAPE — Konvekční energie (J/kg)", MapTitle = "Max. CAPE ČR", LegendTitle = "CAPE (J/kg):", Unit = "J/kg", DailyVar = "cape", HourlyVar = "cape", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "cape" },
             new WeatherParameterInfo { Parameter = WeatherParameter.FreezingLevelHeight, DisplayName = "Výška nulové izotermy (m n. m.)", MapTitle = "Výška nulové izotermy (0 °C) ČR", LegendTitle = "Hladina 0 °C (m):", Unit = "m", DailyVar = "freezing_level_height", HourlyVar = "freezing_level_height", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "nulova_izoterma" },
-            new WeatherParameterInfo { Parameter = WeatherParameter.UtciMax, DisplayName = "UTCI — Max. tepelná zátěž (°C)", MapTitle = "Max. UTCI (tepelná zátěž) ČR", LegendTitle = "UTCI (°C):", Unit = "°C", DailyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", HourlyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "utci" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.UtciMax, DisplayName = "UTCI — Max. tepelná zátěž (°C)", MapTitle = "Max. UTCI (tepelná zátěž) ČR", LegendTitle = "UTCI max (°C):", Unit = "°C", DailyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", HourlyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "utci" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.UtciMin, DisplayName = "UTCI — Min. tepelná zátěž (°C)", MapTitle = "Min. UTCI (chladová zátěž) ČR", LegendTitle = "UTCI min (°C):", Unit = "°C", DailyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", HourlyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", ForceHourly = true, Aggregation = TimeAggregation.Min, FilePrefix = "utci_min" },
             new WeatherParameterInfo { Parameter = WeatherParameter.WinterRoadIndex, DisplayName = "Zimní a silniční jevy (typ srážek / náledí)", MapTitle = "Zimní a silniční index ČR", LegendTitle = "Silniční jev:", Unit = "st.", DailyVar = "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,freezing_level_height,temperature_850hPa", HourlyVar = "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,freezing_level_height,temperature_850hPa", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "silnice_zima" },
             new WeatherParameterInfo { Parameter = WeatherParameter.SignificantWeather, DisplayName = "Significant Weather — Významné počasí (WMO)", MapTitle = "Significant Weather ČR", LegendTitle = "Počasí:", Unit = "WMO", DailyVar = "weather_code", HourlyVar = "weather_code", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "sigwx" }
         };
@@ -209,6 +210,15 @@ namespace MeteoSrazky
                         new WarningPreset("Velmi silná tepelná zátěž (38 °C)", 38.0),
                         new WarningPreset("Extrémní tepelná zátěž (46 °C)", 46.0)
                     };
+                case WeatherParameter.UtciMin:
+                    return new List<WarningPreset>
+                    {
+                        new WarningPreset("Slabý chladový stres (+9 °C)", 9.0),
+                        new WarningPreset("Mírný chladový stres (0 °C)", 0.0),
+                        new WarningPreset("Silný chladový stres (−13 °C)", -13.0),
+                        new WarningPreset("Velmi silný chladový stres (−27 °C)", -27.0),
+                        new WarningPreset("Extrémní chladový stres (−40 °C)", -40.0)
+                    };
                 case WeatherParameter.DewPoint2m:
                     return new List<WarningPreset>
                     {
@@ -218,7 +228,7 @@ namespace MeteoSrazky
                 case WeatherParameter.WinterRoadIndex:
                     return new List<WarningPreset>
                     {
-                        new WarningPreset("Sněžení a horší na vozovce (≥ 3)", 3.0),
+                        new WarningPreset("Zimní jevy — sněžení, náledí nebo ledovka (≥ 3)", 3.0),
                         new WarningPreset("ČHMÚ — Náledí a ledovka (≥ 4)", 4.0),
                         new WarningPreset("ČHMÚ — Kritická ledovka / mrznoucí déšť (= 5)", 5.0)
                     };

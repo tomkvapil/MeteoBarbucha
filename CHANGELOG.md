@@ -2,6 +2,17 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [1.4.4] - 2026-12-03
+### Added
+- **Preset Envelope Prefetch & Instant Auto-Switch (`ForecastPeriodPresets.cs`, `WeatherService.cs`, `MainForm.cs`)**: When fetching in `Předpovědi` mode, a single continuous master download now slices and populates all operational forecast preset windows (`Ranní`, `Odpolední`, `Střednědobá`, `Večerní`, `Ikonky`, `Silnice`) into the in-memory cache (`48`-entry capacity). Switching groups or sub-items inside `Předpovědi` automatically refreshes all tables, maps, and timelines immediately with zero extra API requests.
+- **UTCI Minimum (`WeatherParameter.UtciMin`)**: Added **`UTCI — Min. tepelná zátěž (°C)`** (minimum cold stress evaluation) across Open-Meteo, MET Norway, Bright Sky, and ČHMÚ stations with `≤` warning evaluation, default `-13 °C` cold-stress threshold, and UTCI cold-stress warning presets (`+9 / 0 / −13 / −27 / −40 °C`).
+- **ČHMÚ Station Detail Dialog, Fixes & Auto-Refresh (`ChmiStationDetailDialog.cs`, `ChmiOpenDataService.cs`, `MapRenderer.cs`, `MainForm.cs`)**: Clicking any station pin opens a detail window showing **current value & timestamp**, **measured Min/Max**, a continuous **10-minute observation chart** (including full 10-min series for `UtciMax`, `UtciMin`, and `WinterRoadIndex` with zero tail gap + raw `T2m` clarity), and a shortcut to the model meteogram; added **`Auto 10 min`** refresh, smart station badge placement so major cities (`Praha`, `Brno`, `Plzeň`, etc.) are never hidden behind regional pills, and `ChmiStations` propagation across all cached preset views.
+- **Netatmo Weathermap Stations Integration (`NetatmoService.cs`, `SettingsDialog.cs`, `SettingsManager.cs`)**: Added **Stanice Netatmo (Weathermap)** map overlay (tiled Czechia `/api/getpublicdata`, violet station markers, click-for-detail chart, **`Auto 10 min`** refresh timer, and DPAPI-encrypted OAuth2 token + automatic refresh token rotation in `⚙ Nastavení`).
+### Changed
+- **Taller Kraje Table Column Headers (`MainForm.cs`)**: Increased the Kraje DataGridView header height (`42 px` → `68 px` with `WrapMode = True`) so full model names and units fit cleanly without vertical clipping.
+- **Winter & Road Weather Warning Preset Wording (`Regions.cs`)**: Replaced unclear level-3 threshold wording with `Zimní jevy — sněžení, náledí nebo ledovka (≥ 3)`.
+- Updated the built-in **User Guide (`HelpDialog.cs`)** and Windows executable version metadata (`1.4.4.0`) for v1.4.4.
+
 ## [1.4.3] - 2026-12-02
 ### Added
 - **Winter & Road Weather Index (`WinterRoadCalculator.cs`, `WeatherParameter.WinterRoadIndex`)**:

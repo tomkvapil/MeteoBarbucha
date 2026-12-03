@@ -69,6 +69,7 @@ namespace MeteoSrazky
                 case WeatherParameter.WindSpeed10m:
                 case WeatherParameter.WindGusts10m:
                 case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
                 case WeatherParameter.WinterRoadIndex:
                     return true;
                 default:
@@ -99,7 +100,8 @@ namespace MeteoSrazky
         public static async Task<List<ChmiStationObservation>> FetchObservationsAsync(
             WeatherParameter parameter,
             Action<string> log,
-            CancellationToken ct = default(CancellationToken))
+            CancellationToken ct = default(CancellationToken),
+            bool forceRefresh = false)
         {
             var results = new List<ChmiStationObservation>();
             if (!IsParameterSupported(parameter))
@@ -133,9 +135,9 @@ namespace MeteoSrazky
                     await sem.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        string json = await FetchStationJsonAsync(meta.Wsi, utcToday, obsTtl, ct).ConfigureAwait(false);
+                        string json = await FetchStationJsonAsync(meta.Wsi, utcToday, obsTtl, forceRefresh, ct).ConfigureAwait(false);
                         if (string.IsNullOrEmpty(json))
-                            json = await FetchStationJsonAsync(meta.Wsi, utcYesterday, obsTtl, ct).ConfigureAwait(false);
+                            json = await FetchStationJsonAsync(meta.Wsi, utcYesterday, obsTtl, forceRefresh, ct).ConfigureAwait(false);
                         if (string.IsNullOrEmpty(json))
                             return;
 
@@ -166,12 +168,15 @@ namespace MeteoSrazky
             return results;
         }
 
-        private static async Task<string> FetchStationJsonAsync(string wsi, string yyyymmdd, TimeSpan ttl, CancellationToken ct)
+        private static async Task<string> FetchStationJsonAsync(string wsi, string yyyymmdd, TimeSpan ttl, bool forceRefresh, CancellationToken ct)
         {
             string url = BaseNowUrl + "data/10m-" + wsi + "-" + yyyymmdd + ".json";
-            string cached = DiskCache.TryGet(url, ttl);
-            if (!string.IsNullOrEmpty(cached))
-                return cached;
+            if (!forceRefresh)
+            {
+                string cached = DiskCache.TryGet(url, ttl);
+                if (!string.IsNullOrEmpty(cached))
+                    return cached;
+            }
 
             try
             {
@@ -384,8 +389,17 @@ namespace MeteoSrazky
 
             var buckets = new SortedDictionary<string, HourBucket>(StringComparer.Ordinal);
             DateTime latestLocal = DateTime.MinValue;
+            DateTime latestTempDt = DateTime.MinValue, latestRhDt = DateTime.MinValue, latestWindDt = DateTime.MinValue, latestGustDt = DateTime.MinValue, latestSceDt = DateTime.MinValue, latestRadDt = DateTime.MinValue;
             double? lastT = null, lastH = null, lastF = null, lastFmax = null, lastSce = null, lastRad = null;
             var recentPrecipByDt = new SortedDictionary<DateTime, double>();
+            var t10m = new SortedDictionary<DateTime, double>();
+            var h10m = new SortedDictionary<DateTime, double>();
+            var f10m = new SortedDictionary<DateTime, double>();
+            var fmax10m = new SortedDictionary<DateTime, double>();
+            var sce10m = new SortedDictionary<DateTime, double>();
+            var rglb10m = new SortedDictionary<DateTime, double>();
+            double? tmaMax = null; DateTime? tmaAt = null;
+            double? tmiMin = null; DateTime? tmiAt = null;
 
             foreach (var rowObj in rows)
             {
@@ -404,7 +418,6 @@ namespace MeteoSrazky
                 if (!DateTime.TryParse(dtStr, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out dtParsed))
                     continue;
                 DateTime localDt = dtParsed.ToLocalTime();
-                if (localDt > latestLocal) latestLocal = localDt;
 
                 string hourKey = new DateTime(localDt.Year, localDt.Month, localDt.Day, localDt.Hour, 0, 0)
                     .ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
@@ -421,45 +434,59 @@ namespace MeteoSrazky
                         hb.TempSum += val; hb.TempCnt++;
                         if (val > hb.TempMax) hb.TempMax = val;
                         if (val < hb.TempMin) hb.TempMin = val;
-                        lastT = val;
+                        t10m[localDt] = val;
+                        if (localDt >= latestTempDt) { latestTempDt = localDt; lastT = val; }
+                        if (localDt > latestLocal) latestLocal = localDt;
                         break;
                     case "TMA":
                         if (val > hb.TempMax) hb.TempMax = val;
+                        if (!tmaMax.HasValue || val > tmaMax.Value) { tmaMax = val; tmaAt = localDt; }
                         break;
                     case "TMI":
                         if (val < hb.TempMin) hb.TempMin = val;
+                        if (!tmiMin.HasValue || val < tmiMin.Value) { tmiMin = val; tmiAt = localDt; }
                         break;
                     case "H":
                         hb.RhSum += val; hb.RhCnt++;
-                        lastH = val;
+                        h10m[localDt] = val;
+                        if (localDt >= latestRhDt) { latestRhDt = localDt; lastH = val; }
                         break;
                     case "F":
                     case "FPRUM":
                         hb.WindSum += val; hb.WindCnt++;
-                        lastF = val;
+                        f10m[localDt] = val;
+                        if (localDt >= latestWindDt) { latestWindDt = localDt; lastF = val; }
+                        if (localDt > latestLocal) latestLocal = localDt;
                         break;
                     case "FMAX":
                         if (val > hb.GustMax) hb.GustMax = val;
-                        lastFmax = val;
+                        fmax10m[localDt] = val;
+                        if (localDt >= latestGustDt) { latestGustDt = localDt; lastFmax = val; }
                         break;
                     case "SRA10M":
                         hb.PrecipSum += val; hb.PrecipCnt++;
                         recentPrecipByDt[localDt] = val;
+                        if (localDt > latestLocal) latestLocal = localDt;
                         break;
                     case "SCE":
                     case "SVH":
                         hb.SnowVal = val;
-                        lastSce = val;
+                        sce10m[localDt] = val;
+                        if (localDt >= latestSceDt) { latestSceDt = localDt; lastSce = val; }
                         break;
                     case "RGLB10":
                         hb.RadSum += val; hb.RadCnt++;
-                        lastRad = val;
+                        rglb10m[localDt] = val;
+                        if (localDt >= latestRadDt) { latestRadDt = localDt; lastRad = val; }
                         break;
                 }
             }
 
             if (latestLocal == DateTime.MinValue)
                 return null;
+
+            // Anchor ObservedAtLocal to exact latest temperature/wind measurement timestamp
+            DateTime displayObsDt = latestTempDt != DateTime.MinValue ? latestTempDt : latestLocal;
 
             var obs = new ChmiStationObservation
             {
@@ -469,7 +496,8 @@ namespace MeteoSrazky
                 Latitude = meta.Latitude,
                 Longitude = meta.Longitude,
                 Elevation = meta.Elevation,
-                ObservedAtLocal = latestLocal
+                ObservedAtLocal = displayObsDt,
+                CurrentTempC = lastT.HasValue ? (double?)Math.Round(lastT.Value, 1) : null
             };
 
             bool prevWet = false;
@@ -481,12 +509,105 @@ namespace MeteoSrazky
                     obs.HourlyValues[kv.Key] = Math.Round(hVal.Value, 2);
             }
 
+            // Build exact chronological 10-minute series for chart + compute day Min/Max
+            switch (param)
+            {
+                case WeatherParameter.Temperature2mMax:
+                case WeatherParameter.Temperature2mMin:
+                    foreach (var kv in t10m)
+                        obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(kv.Key, Math.Round(kv.Value, 1)));
+                    break;
+                case WeatherParameter.DewPoint2m:
+                    foreach (var kv in t10m)
+                    {
+                        double rhVal;
+                        if (h10m.TryGetValue(kv.Key, out rhVal))
+                            obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(kv.Key, Math.Round(ThermodiagramDialog.ComputeDewPoint(kv.Value, rhVal), 1)));
+                    }
+                    break;
+                case WeatherParameter.WindSpeed10m:
+                    foreach (var kv in f10m)
+                        obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(kv.Key, Math.Round(kv.Value, 1)));
+                    break;
+                case WeatherParameter.WindGusts10m:
+                    foreach (var kv in (fmax10m.Count > 0 ? fmax10m : f10m))
+                        obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(kv.Key, Math.Round(kv.Value, 1)));
+                    break;
+                case WeatherParameter.TotalPrecipitation:
+                    foreach (var kv in recentPrecipByDt)
+                        obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(kv.Key, Math.Round(kv.Value, 1)));
+                    break;
+                case WeatherParameter.Snowfall:
+                    foreach (var kv in sce10m)
+                        obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(kv.Key, Math.Round(kv.Value, 1)));
+                    break;
+                case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
+                    foreach (var kv in t10m)
+                    {
+                        double rhVal, wVal;
+                        if (h10m.TryGetValue(kv.Key, out rhVal) && f10m.TryGetValue(kv.Key, out wVal))
+                        {
+                            double radVal = 0.0;
+                            rglb10m.TryGetValue(kv.Key, out radVal);
+                            obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(
+                                kv.Key, Math.Round(UtciCalculator.Compute(kv.Value, rhVal, wVal * 3.6, radVal), 1)));
+                        }
+                    }
+                    break;
+                case WeatherParameter.WinterRoadIndex:
+                    int wet10m = 0;
+                    foreach (var kv in t10m)
+                    {
+                        double rhVal;
+                        double? tdVal = h10m.TryGetValue(kv.Key, out rhVal)
+                            ? (double?)ThermodiagramDialog.ComputeDewPoint(kv.Value, rhVal)
+                            : null;
+                        double p10;
+                        recentPrecipByDt.TryGetValue(kv.Key, out p10);
+                        int cat = WinterRoadCalculator.ClassifyHour(kv.Value, tdVal, p10, null, null, null, null, wet10m > 0);
+                        obs.RecentSeries.Add(new KeyValuePair<DateTime, double>(kv.Key, cat));
+                        if (p10 >= 0.05) wet10m = 18;
+                        else if (wet10m > 0) wet10m--;
+                    }
+                    break;
+            }
+
+            if (obs.RecentSeries.Count > 0)
+            {
+                double minV = double.MaxValue, maxV = double.MinValue;
+                DateTime minAt = DateTime.MinValue, maxAt = DateTime.MinValue;
+                foreach (var pt in obs.RecentSeries)
+                {
+                    if (pt.Value < minV) { minV = pt.Value; minAt = pt.Key; }
+                    if (pt.Value > maxV) { maxV = pt.Value; maxAt = pt.Key; }
+                }
+                obs.ObservedMin = minV;
+                obs.ObservedMinAtLocal = minAt;
+                obs.ObservedMax = maxV;
+                obs.ObservedMaxAtLocal = maxAt;
+            }
+
+            if (param == WeatherParameter.Temperature2mMax || param == WeatherParameter.Temperature2mMin)
+            {
+                if (tmaMax.HasValue && (!obs.ObservedMax.HasValue || tmaMax.Value >= obs.ObservedMax.Value))
+                {
+                    obs.ObservedMax = Math.Round(tmaMax.Value, 1);
+                    obs.ObservedMaxAtLocal = tmaAt;
+                }
+                if (tmiMin.HasValue && (!obs.ObservedMin.HasValue || tmiMin.Value <= obs.ObservedMin.Value))
+                {
+                    obs.ObservedMin = Math.Round(tmiMin.Value, 1);
+                    obs.ObservedMinAtLocal = tmiAt;
+                }
+            }
+
             // Compute latest instantaneous / 1h observation value (canonical m/s for wind)
             double precipLast1h = 0.0;
             bool anyPrecip1h = false;
             foreach (var pk in recentPrecipByDt)
             {
-                if ((latestLocal - pk.Key).TotalMinutes <= 60.0 && (latestLocal - pk.Key).TotalMinutes >= -5.0)
+                if ((displayObsDt - pk.Key).TotalMinutes <= 60.0 && (displayObsDt - pk.Key).TotalMinutes >= -5.0)
                 {
                     precipLast1h += pk.Value;
                     anyPrecip1h = true;
@@ -516,6 +637,7 @@ namespace MeteoSrazky
                     obs.CurrentValue = lastSce;
                     break;
                 case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
                     if (lastT.HasValue && lastH.HasValue && lastF.HasValue)
                         obs.CurrentValue = Math.Round(UtciCalculator.Compute(lastT.Value, lastH.Value, lastF.Value * 3.6, lastRad ?? 0.0), 1);
                     break;
@@ -560,6 +682,7 @@ namespace MeteoSrazky
                 case WeatherParameter.Snowfall:
                     return b.SnowVal;
                 case WeatherParameter.UtciMax:
+                case WeatherParameter.UtciMin:
                     if (tMean.HasValue && rhMean.HasValue && fMean.HasValue)
                     {
                         double rad = b.RadCnt > 0 ? (b.RadSum / b.RadCnt) : 0.0;

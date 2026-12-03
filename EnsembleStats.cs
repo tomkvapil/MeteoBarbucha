@@ -26,7 +26,7 @@ namespace MeteoSrazky
 
         public static bool IsBelowThresholdWarning(WeatherParameter param)
         {
-            return param == WeatherParameter.Temperature2mMin;
+            return param == WeatherParameter.Temperature2mMin || param == WeatherParameter.UtciMin;
         }
 
         public static bool ExceedsThreshold(double val, double threshold, WeatherParameter param)

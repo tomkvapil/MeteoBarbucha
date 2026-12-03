@@ -69,22 +69,22 @@ namespace MeteoSrazky
                 "3) Zaškrtněte požadované modely (nebo klikněte na rychlou předvolbu Hi-Res, Globální, Alt. zdroje či Vše) a stiskněte „Stáhnout data a spočítat“.\n" +
                 "   • Jakmile proběhne první stažení, každá další změna parametru již automaticky načte data pro vybrané modely.\n" +
                 "4) Všechna období v režimu „Horizont dopředu“ začínají od aktuální celé hodiny (+24 až +168 h), takže se data porovnávají nad identickým časovým úsekem.\n" +
-                "   • Režim „Předpovědi“ nabízí předvolené směnové úseky (Ranní, Odpolední, Střednědobá, Večerní, Ikonky s automatickým prodloužením do 17 h od dubna do září a kompletní sekce Silnice).\n" +
+                "   • Režim „Předpovědi“ nabízí předvolené směnové úseky (Ranní, Odpolední, Střednědobá, Večerní, Ikonky s automatickým prodloužením do 17 h od dubna do září a kompletní sekce Silnice). Při stažení v tomto režimu se jedním dotazem přednačtou do mezipaměti všechny časové úseky z Předpovědí a přepínání mezi nimi je okamžité s automatickou aktualizací náhledu.\n" +
                 "5) Výpočet za kraj / ORP podporuje Průměr, Maximum, Minimum i hodnotu ve správním městě. Kraje mají přehledné 2písmenné zkratky (PH, SC, JC, PL, KV, UL, LB, HK, PA, VY, JM, OL, ZL, MS).\n\n");
 
             AppendHeading(rtb, "2. Vítr (m/s, km/h, praporky), Výstrahy, Shoda a ORP", 11.5f);
             AppendText(rtb,
                 "• Vítr a nárazy větru: Výchozí jednotkou je m/s s možností okamžitého přepnutí na km/h vedle výběru parametru. Mapy větru vykreslují také standardní meteorologické praporky směru a rychlosti větru a v popisku pod kurzorem ukazují i směr (např. SZ 310°).\n" +
-                "• Výstraha ≥ / ≤: Automaticky se zapíná pouze u parametru UTCI; u oblačnosti je výstraha vypnutá. Pro ostatní parametry (srážky, vítr, sníh, teploty, CAPE) ji lze kdykoli zapnout ručně nebo přes tlačítko „Prahy ČHMÚ ▾“.\n" +
+                "• Výstraha ≥ / ≤: Automaticky se zapíná pouze u parametrů UTCI (Max. tepelná i Min. chladová zátěž); u oblačnosti je výstraha vypnutá. Pro ostatní parametry (srážky, vítr, sníh, teploty, CAPE, zimní a silniční jevy) ji lze kdykoli zapnout ručně nebo přes tlačítko „Prahy ČHMÚ ▾“.\n" +
                 "• Pořadí a odlišení map: V Multi-view i výběru map jsou vždy nejprve zobrazeny jednotlivé modely (tmavě modrá hlavička) a na konci vypočtené souhrnné veličiny (Medián P50, P10, P90, Průměr, Extrém, Rozptyl, Shoda modelů) v šedém rámečku.\n" +
                 "• Klouzavý úhrn / okno (1h–24h) a Tabulka ORP (206 obcí): Okamžitý přepočet krátkodobých intenzit i detailní tabulka pro všech 206 ORP s vyhledáváním, řazením a CSV exportem.\n\n");
 
             AppendHeading(rtb, "3. Zimní silniční index, Termodiagram, Porovnání běhů a Stanice ČHMÚ", 11.5f);
             AppendText(rtb,
-                "• 14 parametrů včetně Zimních a silničních jevů (škála 0–5: 0 Bez jevů, 1 Déšť, 2 Déšť se sněhem, 3 Sněžení, 4 Náledí/namrzání, 5 Mrznoucí déšť/ledovka), CAPE (J/kg), Výšky nulové izotermy (m n. m.) a Rosného bodu 2m (°C).\n" +
+                "• 15 parametrů včetně Zimních a silničních jevů (škála 0–5: 0 Bez jevů, 1 Déšť, 2 Déšť se sněhem, 3 Sněžení, 4 Náledí/namrzání, 5 Mrznoucí déšť/ledovka), UTCI Min/Max (°C), CAPE (J/kg), Výšky nulové izotermy (m n. m.) a Rosného bodu 2m (°C).\n" +
                 "• Rozšířený předpovědní termodiagram (Skew-T / Emagram): Dostupný kliknutím na mapu Significant Weather i tlačítkem „🌡 Termodiagram“ přímo z libovolného meteogramu. Zobrazuje 13 hladin (1000–200 hPa), křivku částice, CAPE/CIN, hladiny LCL/LFC/EL, vektorový střih větru (0–1 km a 0–6 km) s praporky a zvýraznění teplotních inverzí.\n" +
                 "• Ansámblový meteogram a porovnání modelů: Horní lišta „Porovnání“ umožňuje jedním kliknutím přepnout tabulky i mapy na „Δ Odchylku od ref. modelu“ (např. oproti ALADIN / ICON-D2) nebo „Δ Změnu oproti min. běhu“ (Run-to-Run trend mezi běhy modelu). Meteogram vykresluje pásmo P10–P90, medián, spaghetti křivky a interaktivní odečet pod kurzorem.\n" +
-                "• Aktuální měření stanic ČHMÚ (OpenData): Přepínač „Měření stanic ČHMÚ (OpenData)“ zobrazí přímo v mapách i v meteogramu reálná 10minutová měření ze sítě stanic ČHMÚ a v popisku ukáže i odchylku modelu od skutečnosti.\n" +
+                "• Aktuální měření stanic ČHMÚ (OpenData) a Netatmo: Přepínače „Stanice ČHMÚ (OpenData)“ a „Stanice Netatmo (Weathermap)“ zobrazí přímo v mapách i v meteogramu reálná měření stanic s časem měření (k HH:mm) a možností zapnout automatickou aktualizaci každých 10 minut („Auto 10 min“). Pro Netatmo lze zadat bezplatný OAuth2 token z dev.netatmo.com v okně ⚙ Nastavení (ukládá se šifrovaně přes DPAPI a při zadání Refresh Tokenu se obnovuje automaticky). Kliknutím na libovolnou stanici v mapě se otevře detailní okno s aktuální hodnotou (u UTCI včetně skutečné teploty T2m), naměřeným minimem i maximem a průběžným grafem vývoje.\n" +
                 "• Časová osa: Šipky ← / → posouvají časové kroky, Mezerník spouští animaci (0.5×, 1×, 2×) s plynulým předvýpočtem snímků.\n\n");
 
             AppendHeading(rtb, "4. Okno ⚙ Nastavení, šifrování klíčů, offline záloha a diagnostika", 11.5f);

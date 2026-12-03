@@ -18,6 +18,8 @@ namespace MeteoSrazky
         public int ParamIndex { get; set; }
         public int AutoHoursIndex { get; set; }
         public bool AutoRunEnabled { get; set; }
+        public bool AutoRefreshChmiObs { get; set; }
+        public bool AutoRefreshNetatmo { get; set; }
         public bool WindUseKmh { get; set; }
         public int DataSourceIndex { get; set; }
         public string UpdateManifestUrl { get; set; }
@@ -26,10 +28,18 @@ namespace MeteoSrazky
         // Encrypted DPAPI fields stored on disk
         public string MeteologixApiKeyProtected { get; set; }
         public string OpenMeteoKeyOrUrlProtected { get; set; }
+        public string NetatmoAccessTokenProtected { get; set; }
+        public string NetatmoRefreshTokenProtected { get; set; }
+        public string NetatmoClientIdProtected { get; set; }
+        public string NetatmoClientSecretProtected { get; set; }
 
-        // Legacy plaintext fields kept only for automatic one-way migration on Load()
+        // Legacy / in-memory plaintext fields (never persisted as plaintext)
         public string MeteologixApiKey { get; set; }
         public string OpenMeteoCustomKeyOrUrl { get; set; }
+        public string NetatmoAccessToken { get; set; }
+        public string NetatmoRefreshToken { get; set; }
+        public string NetatmoClientId { get; set; }
+        public string NetatmoClientSecret { get; set; }
 
         public AppSettings()
         {
@@ -115,6 +125,15 @@ namespace MeteoSrazky
                     migratedPlaintext = true;
                 }
 
+                if (!string.IsNullOrEmpty(s.NetatmoAccessTokenProtected))
+                    s.NetatmoAccessToken = UnprotectSecret(s.NetatmoAccessTokenProtected);
+                if (!string.IsNullOrEmpty(s.NetatmoRefreshTokenProtected))
+                    s.NetatmoRefreshToken = UnprotectSecret(s.NetatmoRefreshTokenProtected);
+                if (!string.IsNullOrEmpty(s.NetatmoClientIdProtected))
+                    s.NetatmoClientId = UnprotectSecret(s.NetatmoClientIdProtected);
+                if (!string.IsNullOrEmpty(s.NetatmoClientSecretProtected))
+                    s.NetatmoClientSecret = UnprotectSecret(s.NetatmoClientSecretProtected);
+
                 if (migratedPlaintext)
                 {
                     Save(s);
@@ -135,6 +154,10 @@ namespace MeteoSrazky
             {
                 string mlxPlain = settings.MeteologixApiKey;
                 string omPlain = settings.OpenMeteoCustomKeyOrUrl;
+                string natAccess = settings.NetatmoAccessToken;
+                string natRefresh = settings.NetatmoRefreshToken;
+                string natCid = settings.NetatmoClientId;
+                string natCsec = settings.NetatmoClientSecret;
 
                 var toSave = new AppSettings
                 {
@@ -147,14 +170,24 @@ namespace MeteoSrazky
                     ParamIndex = settings.ParamIndex,
                     AutoHoursIndex = settings.AutoHoursIndex,
                     AutoRunEnabled = settings.AutoRunEnabled,
+                    AutoRefreshChmiObs = settings.AutoRefreshChmiObs,
+                    AutoRefreshNetatmo = settings.AutoRefreshNetatmo,
                     WindUseKmh = settings.WindUseKmh,
                     DataSourceIndex = settings.DataSourceIndex,
                     UpdateManifestUrl = settings.UpdateManifestUrl,
                     UtciWarningThreshold = settings.UtciWarningThreshold,
                     MeteologixApiKeyProtected = ProtectSecret(mlxPlain),
                     OpenMeteoKeyOrUrlProtected = ProtectSecret(omPlain),
+                    NetatmoAccessTokenProtected = ProtectSecret(natAccess),
+                    NetatmoRefreshTokenProtected = ProtectSecret(natRefresh),
+                    NetatmoClientIdProtected = ProtectSecret(natCid),
+                    NetatmoClientSecretProtected = ProtectSecret(natCsec),
                     MeteologixApiKey = null,
-                    OpenMeteoCustomKeyOrUrl = null
+                    OpenMeteoCustomKeyOrUrl = null,
+                    NetatmoAccessToken = null,
+                    NetatmoRefreshToken = null,
+                    NetatmoClientId = null,
+                    NetatmoClientSecret = null
                 };
 
                 string path = GetSettingsPath();
