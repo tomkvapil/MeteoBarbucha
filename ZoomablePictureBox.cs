@@ -19,7 +19,9 @@ namespace MeteoSrazky
         public event Action<PointF?> ImageMouseMoved;
         public event Action<PointF> ImageClicked;
         public event Action<float, PointF> ViewChanged;
+        public event Action<int> WheelScrollRequested;
 
+        public bool RequireCtrlForWheelZoom { get; set; }
         public float Zoom { get { return _zoom; } }
         public PointF PanNorm { get { return _panNorm; } }
 
@@ -77,7 +79,8 @@ namespace MeteoSrazky
                 _dragging = true;
                 _lastMouse = e.Location;
                 _mouseDownPos = e.Location;
-                Focus();
+                if (!RequireCtrlForWheelZoom)
+                    Focus();
             }
         }
 
@@ -163,9 +166,17 @@ namespace MeteoSrazky
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
-            base.OnMouseWheel(e);
             var hme = e as HandledMouseEventArgs;
             if (hme != null) hme.Handled = true;
+
+            if (RequireCtrlForWheelZoom && (ModifierKeys & Keys.Control) == 0)
+            {
+                if (WheelScrollRequested != null)
+                    WheelScrollRequested(e.Delta);
+                return;
+            }
+
+            base.OnMouseWheel(e);
             if (_image == null) return;
 
             float factor = e.Delta > 0 ? 1.18f : (1.0f / 1.18f);

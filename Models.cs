@@ -33,6 +33,7 @@ namespace MeteoSrazky
         Temperature850hPa,
         DewPoint2m,
         CloudCover,
+        SunshineDuration,
         WindGusts10m,
         WindSpeed10m,
         Cape,
@@ -58,7 +59,6 @@ namespace MeteoSrazky
         public double Latitude { get; set; }
         public double Longitude { get; set; }
         public double Elevation { get; set; }
-        public bool IsNetatmo { get; set; }
         public DateTime ObservedAtLocal { get; set; }
         public double? CurrentValue { get; set; }
         public double? CurrentTempC { get; set; }
@@ -191,8 +191,6 @@ namespace MeteoSrazky
         public string ReferenceModelId { get; set; }
         public bool ShowChmiStations { get; set; }
         public List<ChmiStationObservation> ChmiStations { get; set; }
-        public bool ShowNetatmoStations { get; set; }
-        public List<ChmiStationObservation> NetatmoStations { get; set; }
         public Dictionary<string, string> PreviousModelRunLabels { get; set; }
         public Dictionary<string, Dictionary<string, double?>> PrevRunRegionSums { get; set; }
 
@@ -212,7 +210,6 @@ namespace MeteoSrazky
             ModelRunUtcTimes = new Dictionary<string, DateTime>();
             ModelNotes = new Dictionary<string, string>();
             ChmiStations = new List<ChmiStationObservation>();
-            NetatmoStations = new List<ChmiStationObservation>();
             PreviousModelRunLabels = new Dictionary<string, string>();
             PrevRunRegionSums = new Dictionary<string, Dictionary<string, double?>>();
         }

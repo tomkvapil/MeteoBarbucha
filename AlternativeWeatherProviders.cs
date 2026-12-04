@@ -35,6 +35,7 @@ namespace MeteoSrazky
             public double? GustKmh;
             public double? WindDirDeg;
             public double? CloudPct;
+            public double? SunshinePctOfHour;
             public double? PrecipMm;
             public double? SnowCm;
             public double? SolarWm2;
@@ -77,6 +78,8 @@ namespace MeteoSrazky
                     return modelId == MetNoId ? "záření odhadnuto z oblačnosti" : "vypočteno z T, RH, větru a záření";
                 case WeatherParameter.DewPoint2m:
                     return "odvozeno z T2m a RH";
+                case WeatherParameter.SunshineDuration:
+                    return modelId == MetNoId ? "odvozeno z oblačnosti a délky dne" : "DWD MOSMIX / délka dne";
                 case WeatherParameter.WinterRoadIndex:
                     return "odvozeno z T2m, Td, srážek a sněhu";
                 default:
@@ -245,8 +248,8 @@ namespace MeteoSrazky
                                 string extractedRun;
                                 DateTime? extractedUtc;
                                 List<HourlyRecord> recs = model.Id == MetNoId
-                                    ? ParseMetNoJson(json, out extractedRun, out extractedUtc)
-                                    : ParseBrightSkyJson(json, out extractedRun, out extractedUtc);
+                                    ? ParseMetNoJson(json, sample.Latitude, sample.Longitude, out extractedRun, out extractedUtc)
+                                    : ParseBrightSkyJson(json, sample.Latitude, sample.Longitude, out extractedRun, out extractedUtc);
 
                                 lock (runLock)
                                 {
@@ -279,8 +282,8 @@ namespace MeteoSrazky
                     if (!sp.RecordsByModel.TryGetValue(model.Id, out recs) || recs == null || recs.Count == 0)
                         continue;
 
-                    double? aggVal = EvaluateWindowAggregate(recs, windowStart, windowEnd, paramInfo);
-                    double?[] series = EvaluateTimelineSeries(recs, result.TimeSteps, paramInfo);
+                    double? aggVal = EvaluateWindowAggregate(recs, windowStart, windowEnd, paramInfo, sp.Latitude, sp.Longitude);
+                    double?[] series = EvaluateTimelineSeries(recs, result.TimeSteps, paramInfo, sp.Latitude, sp.Longitude);
 
                     if (isWindParam && result.WindInMs)
                     {
@@ -555,6 +558,7 @@ namespace MeteoSrazky
                 case WeatherParameter.Temperature2mMin: return r.TempC;
                 case WeatherParameter.DewPoint2m: return r.DewPointC;
                 case WeatherParameter.CloudCover: return r.CloudPct;
+                case WeatherParameter.SunshineDuration: return r.SunshinePctOfHour;
                 case WeatherParameter.WindGusts10m: return r.GustKmh ?? r.WindKmh;
                 case WeatherParameter.WindSpeed10m: return r.WindKmh;
                 case WeatherParameter.SignificantWeather: return r.WmoCode;
@@ -568,8 +572,26 @@ namespace MeteoSrazky
             }
         }
 
-        private static double? EvaluateWindowAggregate(List<HourlyRecord> recs, DateTime startLocal, DateTime endLocal, WeatherParameterInfo paramInfo)
+        private static double? EvaluateWindowAggregate(List<HourlyRecord> recs, DateTime startLocal, DateTime endLocal, WeatherParameterInfo paramInfo, double latDeg, double lonDeg)
         {
+            if (paramInfo.Parameter == WeatherParameter.SunshineDuration)
+            {
+                double sunHours = 0.0;
+                double dayHours = 0.0;
+                int sCnt = 0;
+                foreach (var r in recs)
+                {
+                    if (r.LocalHour < startLocal || r.LocalHour > endLocal || !r.SunshinePctOfHour.HasValue)
+                        continue;
+                    sCnt++;
+                    sunHours += Math.Max(0.0, Math.Min(1.0, r.SunshinePctOfHour.Value / 100.0));
+                    dayHours += SunshineCalculator.GetFollowingHourDaylightFraction(r.LocalHour, latDeg, lonDeg);
+                }
+                if (sCnt == 0) return null;
+                if (dayHours < 0.15) return 0.0;
+                return Math.Round(Math.Max(0.0, Math.Min(100.0, (sunHours / dayHours) * 100.0)), 1);
+            }
+
             if (paramInfo.Parameter == WeatherParameter.WinterRoadIndex)
             {
                 int maxHazard = -1;
@@ -618,7 +640,7 @@ namespace MeteoSrazky
             }
         }
 
-        private static double?[] EvaluateTimelineSeries(List<HourlyRecord> recs, List<string> timeSteps, WeatherParameterInfo paramInfo)
+        private static double?[] EvaluateTimelineSeries(List<HourlyRecord> recs, List<string> timeSteps, WeatherParameterInfo paramInfo, double latDeg, double lonDeg)
         {
             if (timeSteps == null || timeSteps.Count == 0)
                 return null;
@@ -633,7 +655,7 @@ namespace MeteoSrazky
                     DateTime dayStart;
                     if (DateTime.TryParseExact(timeSteps[i].Substring(0, Math.Min(10, timeSteps[i].Length)), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dayStart))
                     {
-                        series[i] = EvaluateWindowAggregate(recs, dayStart, dayStart.AddHours(23), paramInfo);
+                        series[i] = EvaluateWindowAggregate(recs, dayStart, dayStart.AddHours(23), paramInfo, latDeg, lonDeg);
                     }
                 }
             }
@@ -727,7 +749,7 @@ namespace MeteoSrazky
             return Math.Round((b * alpha) / (a - alpha), 2);
         }
 
-        private static List<HourlyRecord> ParseMetNoJson(string json, out string runTimeFormatted, out DateTime? runUtc)
+        private static List<HourlyRecord> ParseMetNoJson(string json, double latDeg, double lonDeg, out string runTimeFormatted, out DateTime? runUtc)
         {
             runTimeFormatted = null;
             runUtc = null;
@@ -821,6 +843,14 @@ namespace MeteoSrazky
                     double? slotPrecip = totalPrecip.HasValue ? (double?)Math.Round(totalPrecip.Value / spanHours, 3) : null;
                     double? slotSnow = ComputeSnowCm(slotPrecip, tempC, symbolCode);
                     double? estSolar = EstimateSolarRadiation(slotHour, cloudPct);
+                    double dayFrac = SunshineCalculator.GetFollowingHourDaylightFraction(slotHour, latDeg, lonDeg);
+                    double? estSunPct = null;
+                    if (cloudPct.HasValue)
+                    {
+                        estSunPct = dayFrac <= 0.01
+                            ? 0.0
+                            : Math.Round(dayFrac * Math.Max(0.0, Math.Min(100.0, 100.0 - cloudPct.Value)), 2);
+                    }
 
                     list.Add(new HourlyRecord
                     {
@@ -832,6 +862,7 @@ namespace MeteoSrazky
                         GustKmh = gustKmh,
                         WindDirDeg = windDir,
                         CloudPct = cloudPct,
+                        SunshinePctOfHour = estSunPct,
                         PrecipMm = slotPrecip,
                         SnowCm = slotSnow,
                         SolarWm2 = estSolar,
@@ -843,7 +874,7 @@ namespace MeteoSrazky
             return list;
         }
 
-        private static List<HourlyRecord> ParseBrightSkyJson(string json, out string runTimeFormatted, out DateTime? runUtc)
+        private static List<HourlyRecord> ParseBrightSkyJson(string json, double latDeg, double lonDeg, out string runTimeFormatted, out DateTime? runUtc)
         {
             runTimeFormatted = null;
             runUtc = null;
@@ -896,9 +927,22 @@ namespace MeteoSrazky
                 double? gustKmh = ReadDouble(w, "wind_gust_speed");
                 double? windDir = ReadDouble(w, "wind_direction");
                 double? cloudPct = ReadDouble(w, "cloud_cover");
+                double? sunMin = ReadDouble(w, "sunshine");
                 double? precipMm = ReadDouble(w, "precipitation");
                 double? solarKwh = ReadDouble(w, "solar");
                 double? solarWm2 = solarKwh.HasValue ? (double?)Math.Max(0.0, solarKwh.Value * 1000.0) : EstimateSolarRadiation(localHour, cloudPct);
+                double dayFrac = SunshineCalculator.GetFollowingHourDaylightFraction(localHour, latDeg, lonDeg);
+                double? sunPct = null;
+                if (sunMin.HasValue)
+                {
+                    sunPct = Math.Round(Math.Max(0.0, Math.Min(100.0, (sunMin.Value / 60.0) * 100.0)), 2);
+                }
+                else if (cloudPct.HasValue)
+                {
+                    sunPct = dayFrac <= 0.01
+                        ? 0.0
+                        : Math.Round(dayFrac * Math.Max(0.0, Math.Min(100.0, 100.0 - cloudPct.Value)), 2);
+                }
                 string cond = w.ContainsKey("condition") && w["condition"] != null ? Convert.ToString(w["condition"], CultureInfo.InvariantCulture) : null;
 
                 double? snowCm = ComputeSnowCm(precipMm, tempC, cond);
@@ -914,6 +958,7 @@ namespace MeteoSrazky
                     GustKmh = gustKmh,
                     WindDirDeg = windDir,
                     CloudPct = cloudPct,
+                    SunshinePctOfHour = sunPct,
                     PrecipMm = precipMm,
                     SnowCm = snowCm,
                     SolarWm2 = solarWm2,

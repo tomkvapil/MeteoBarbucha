@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -19,33 +18,28 @@ namespace MeteoSrazky
         public int AutoHoursIndex { get; set; }
         public bool AutoRunEnabled { get; set; }
         public bool AutoRefreshChmiObs { get; set; }
-        public bool AutoRefreshNetatmo { get; set; }
         public bool WindUseKmh { get; set; }
         public int DataSourceIndex { get; set; }
         public string UpdateManifestUrl { get; set; }
         public double UtciWarningThreshold { get; set; }
+        public bool SeasonalThemeAuto { get; set; }
+        public int FixedThemeIndex { get; set; }
 
         // Encrypted DPAPI fields stored on disk
         public string MeteologixApiKeyProtected { get; set; }
         public string OpenMeteoKeyOrUrlProtected { get; set; }
-        public string NetatmoAccessTokenProtected { get; set; }
-        public string NetatmoRefreshTokenProtected { get; set; }
-        public string NetatmoClientIdProtected { get; set; }
-        public string NetatmoClientSecretProtected { get; set; }
 
         // Legacy / in-memory plaintext fields (never persisted as plaintext)
         public string MeteologixApiKey { get; set; }
         public string OpenMeteoCustomKeyOrUrl { get; set; }
-        public string NetatmoAccessToken { get; set; }
-        public string NetatmoRefreshToken { get; set; }
-        public string NetatmoClientId { get; set; }
-        public string NetatmoClientSecret { get; set; }
 
         public AppSettings()
         {
             ForecastDaysIndex = 2; // 3 dny
             AutoHoursIndex = 1;    // 3 h
             UtciWarningThreshold = 30.0;
+            SeasonalThemeAuto = true;
+            FixedThemeIndex = 0;   // Výchozí tmavý vzhled
             UpdateManifestUrl = UpdateService.DefaultManifestUrl;
         }
     }
@@ -105,6 +99,12 @@ namespace MeteoSrazky
                 var s = ser.Deserialize<AppSettings>(json);
                 if (s == null) return null;
 
+                // Migrate older settings.json files that predate SeasonalThemeAuto
+                if (json.IndexOf("\"SeasonalThemeAuto\"", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    s.SeasonalThemeAuto = true;
+                }
+
                 bool migratedPlaintext = false;
 
                 if (!string.IsNullOrEmpty(s.MeteologixApiKeyProtected))
@@ -124,15 +124,6 @@ namespace MeteoSrazky
                 {
                     migratedPlaintext = true;
                 }
-
-                if (!string.IsNullOrEmpty(s.NetatmoAccessTokenProtected))
-                    s.NetatmoAccessToken = UnprotectSecret(s.NetatmoAccessTokenProtected);
-                if (!string.IsNullOrEmpty(s.NetatmoRefreshTokenProtected))
-                    s.NetatmoRefreshToken = UnprotectSecret(s.NetatmoRefreshTokenProtected);
-                if (!string.IsNullOrEmpty(s.NetatmoClientIdProtected))
-                    s.NetatmoClientId = UnprotectSecret(s.NetatmoClientIdProtected);
-                if (!string.IsNullOrEmpty(s.NetatmoClientSecretProtected))
-                    s.NetatmoClientSecret = UnprotectSecret(s.NetatmoClientSecretProtected);
 
                 if (migratedPlaintext)
                 {
@@ -154,10 +145,6 @@ namespace MeteoSrazky
             {
                 string mlxPlain = settings.MeteologixApiKey;
                 string omPlain = settings.OpenMeteoCustomKeyOrUrl;
-                string natAccess = settings.NetatmoAccessToken;
-                string natRefresh = settings.NetatmoRefreshToken;
-                string natCid = settings.NetatmoClientId;
-                string natCsec = settings.NetatmoClientSecret;
 
                 var toSave = new AppSettings
                 {
@@ -171,23 +158,16 @@ namespace MeteoSrazky
                     AutoHoursIndex = settings.AutoHoursIndex,
                     AutoRunEnabled = settings.AutoRunEnabled,
                     AutoRefreshChmiObs = settings.AutoRefreshChmiObs,
-                    AutoRefreshNetatmo = settings.AutoRefreshNetatmo,
                     WindUseKmh = settings.WindUseKmh,
                     DataSourceIndex = settings.DataSourceIndex,
                     UpdateManifestUrl = settings.UpdateManifestUrl,
                     UtciWarningThreshold = settings.UtciWarningThreshold,
+                    SeasonalThemeAuto = settings.SeasonalThemeAuto,
+                    FixedThemeIndex = settings.FixedThemeIndex,
                     MeteologixApiKeyProtected = ProtectSecret(mlxPlain),
                     OpenMeteoKeyOrUrlProtected = ProtectSecret(omPlain),
-                    NetatmoAccessTokenProtected = ProtectSecret(natAccess),
-                    NetatmoRefreshTokenProtected = ProtectSecret(natRefresh),
-                    NetatmoClientIdProtected = ProtectSecret(natCid),
-                    NetatmoClientSecretProtected = ProtectSecret(natCsec),
                     MeteologixApiKey = null,
-                    OpenMeteoCustomKeyOrUrl = null,
-                    NetatmoAccessToken = null,
-                    NetatmoRefreshToken = null,
-                    NetatmoClientId = null,
-                    NetatmoClientSecret = null
+                    OpenMeteoCustomKeyOrUrl = null
                 };
 
                 string path = GetSettingsPath();

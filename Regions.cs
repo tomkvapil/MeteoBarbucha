@@ -79,10 +79,23 @@ namespace MeteoSrazky
         public static bool IsHighResModel(string modelId)
         {
             return modelId == "chmi_aladin_cz_1km" ||
+                   modelId == "chmi_aladin_central_europe_2km" ||
+                   modelId == "geosphere_claef_austria" ||
                    modelId == "icon_d2" ||
                    modelId == "dwd_icon_d2_ruc_native" ||
                    modelId == "icon_eu" ||
+                   modelId == "knmi_harmonie_arome_europe" ||
                    modelId == "meteofrance_arpege_europe";
+        }
+
+        public static bool IsNeighborCountryModel(string modelId)
+        {
+            return modelId == "geosphere_claef_austria" ||
+                   modelId == "chmi_aladin_central_europe_2km" ||
+                   modelId == "icon_d2" ||
+                   modelId == "dwd_icon_d2_ruc_native" ||
+                   modelId == "icon_eu" ||
+                   modelId == "knmi_harmonie_arome_europe";
         }
 
         public static bool IsGlobalModel(string modelId)
@@ -134,6 +147,7 @@ namespace MeteoSrazky
             new WeatherParameterInfo { Parameter = WeatherParameter.Temperature850hPa, DisplayName = "Teplota v 850 hPa (°C)", MapTitle = "Teplota v 850 hPa ČR", LegendTitle = "T850 (°C):", Unit = "°C", DailyVar = "temperature_850hPa", HourlyVar = "temperature_850hPa", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "t850" },
             new WeatherParameterInfo { Parameter = WeatherParameter.DewPoint2m, DisplayName = "Rosný bod 2m — Maximum (°C)", MapTitle = "Max. rosný bod 2m ČR", LegendTitle = "Rosný bod (°C):", Unit = "°C", DailyVar = "dew_point_2m", HourlyVar = "dew_point_2m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "td2m" },
             new WeatherParameterInfo { Parameter = WeatherParameter.CloudCover, DisplayName = "Oblačnost (%)", MapTitle = "Průměrná oblačnost ČR", LegendTitle = "Oblačnost (%):", Unit = "%", DailyVar = "cloud_cover_mean", HourlyVar = "cloud_cover", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "oblacnost" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.SunshineDuration, DisplayName = "Sluneční svit (%)", MapTitle = "Relativní sluneční svit ČR", LegendTitle = "Sluneční svit (%):", Unit = "%", DailyVar = "sunshine_duration", HourlyVar = "sunshine_duration", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "slunecni_svit" },
             new WeatherParameterInfo { Parameter = WeatherParameter.WindGusts10m, DisplayName = "Nárazy větru 10m (m/s | km/h)", MapTitle = "Max. nárazy větru ČR", LegendTitle = "Nárazy (m/s):", Unit = "m/s", DailyVar = "wind_gusts_10m_max", HourlyVar = "wind_gusts_10m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "narazy_vetru" },
             new WeatherParameterInfo { Parameter = WeatherParameter.WindSpeed10m, DisplayName = "Rychlost větru 10m (m/s | km/h)", MapTitle = "Max. rychlost větru ČR", LegendTitle = "Vítr (m/s):", Unit = "m/s", DailyVar = "wind_speed_10m_max", HourlyVar = "wind_speed_10m", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "vitr" },
             new WeatherParameterInfo { Parameter = WeatherParameter.Cape, DisplayName = "CAPE — Konvekční energie (J/kg)", MapTitle = "Max. CAPE ČR", LegendTitle = "CAPE (J/kg):", Unit = "J/kg", DailyVar = "cape", HourlyVar = "cape", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "cape" },
@@ -225,6 +239,13 @@ namespace MeteoSrazky
                         new WarningPreset("Dusno — práh ČHMÚ (16 °C)", 16.0),
                         new WarningPreset("Silné dusno / vlhkost pro konvekci (19 °C)", 19.0)
                     };
+                case WeatherParameter.SunshineDuration:
+                    return new List<WarningPreset>
+                    {
+                        new WarningPreset("Polojasno až slunečno (≥ 50 %)", 50.0),
+                        new WarningPreset("Skoro jasno až jasno (≥ 75 %)", 75.0),
+                        new WarningPreset("Celodenní jasná obloha (≥ 90 %)", 90.0)
+                    };
                 case WeatherParameter.WinterRoadIndex:
                     return new List<WarningPreset>
                     {
@@ -273,11 +294,14 @@ namespace MeteoSrazky
 
         public static readonly List<WeatherModelInfo> AvailableModels = new List<WeatherModelInfo>
         {
-            // Lokální a regionální modely s vysokým rozlišením
+            // Lokální modely ČR a okolní státy s vysokým rozlišením
             new WeatherModelInfo { Id = "chmi_aladin_cz_1km", DisplayName = "ALADIN CZ", Provider = "ČHMÚ" },
-            new WeatherModelInfo { Id = "icon_d2", DisplayName = "ICON-D2 (2.2 km)", Provider = "DWD" },
+            new WeatherModelInfo { Id = "chmi_aladin_central_europe_2km", DisplayName = "ALADIN Stř. Evropa (2 km)", Provider = "ČHMÚ / LACE" },
+            new WeatherModelInfo { Id = "geosphere_claef_austria", DisplayName = "C-LAEF Rakousko (1 km)", Provider = "GeoSphere AT" },
+            new WeatherModelInfo { Id = "icon_d2", DisplayName = "ICON-D2 Německo (2.2 km)", Provider = "DWD" },
             new WeatherModelInfo { Id = "dwd_icon_d2_ruc_native", DisplayName = "ICON-D2 RUC (DWD)", Provider = "DWD" },
-            new WeatherModelInfo { Id = "icon_eu", DisplayName = "ICON-EU (Evropa)", Provider = "DWD" },
+            new WeatherModelInfo { Id = "icon_eu", DisplayName = "ICON-EU (DWD)", Provider = "DWD" },
+            new WeatherModelInfo { Id = "knmi_harmonie_arome_europe", DisplayName = "HARMONIE-AROME Evropa", Provider = "KNMI / Stř. Evropa" },
             new WeatherModelInfo { Id = "meteofrance_arpege_europe", DisplayName = "ARPEGE Europe", Provider = "Météo-France" },
             // Globální modely a alternativní zdroje
             new WeatherModelInfo { Id = "ecmwf_ifs025", DisplayName = "ECMWF IFS 0.25°", Provider = "ECMWF" },

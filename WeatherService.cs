@@ -430,8 +430,19 @@ namespace MeteoSrazky
 
                 foreach (var model in openMeteoModels)
                 {
-                    double? regVal = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
                     double?[] regSer = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double? regVal;
+                    if (paramInfo.Parameter == WeatherParameter.SunshineDuration)
+                    {
+                        double sH, dH;
+                        regVal = SunshineCalculator.AggregateWindowSunshinePct(
+                            regSer, result.TimeSteps, 0, regSer != null ? regSer.Length : 0,
+                            region.Latitude, region.Longitude, out sH, out dH);
+                    }
+                    else
+                    {
+                        regVal = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
+                    }
                     if (isWindParam && result.WindInMs)
                     {
                         if (regVal.HasValue) regVal = Math.Round(regVal.Value / 3.6, 2);
@@ -460,8 +471,19 @@ namespace MeteoSrazky
 
                 foreach (var model in openMeteoModels)
                 {
-                    double? val = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
                     double?[] ser = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double? val;
+                    if (paramInfo.Parameter == WeatherParameter.SunshineDuration)
+                    {
+                        double sH, dH;
+                        val = SunshineCalculator.AggregateWindowSunshinePct(
+                            ser, result.TimeSteps, 0, ser != null ? ser.Length : 0,
+                            gridPts[gi].Latitude, gridPts[gi].Longitude, out sH, out dH);
+                    }
+                    else
+                    {
+                        val = ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
+                    }
                     if (isWindParam && result.WindInMs)
                     {
                         if (val.HasValue) val = Math.Round(val.Value / 3.6, 2);
@@ -934,7 +956,15 @@ namespace MeteoSrazky
                         {
                             double?[] sub = SliceSeriesArray(srcSer, indices);
                             gp.ModelSeries[m.Id] = sub;
-                            gp.ModelValues[m.Id] = AggregateSeriesArray(sub, agg);
+                            if (master.Parameter == WeatherParameter.SunshineDuration)
+                            {
+                                double sH, dH;
+                                gp.ModelValues[m.Id] = SunshineCalculator.AggregateWindowSunshinePct(sub, sliced.TimeSteps, 0, sub.Length, gp.Latitude, gp.Longitude, out sH, out dH);
+                            }
+                            else
+                            {
+                                gp.ModelValues[m.Id] = AggregateSeriesArray(sub, agg);
+                            }
                         }
                         else if (srcGp.ModelValues != null && srcGp.ModelValues.ContainsKey(m.Id))
                         {
@@ -959,7 +989,15 @@ namespace MeteoSrazky
                         {
                             double?[] subPrev = SliceSeriesArray(srcPrevSer, indices);
                             gp.PrevRunSeries[m.Id] = subPrev;
-                            gp.PrevRunValues[m.Id] = AggregateSeriesArray(subPrev, agg);
+                            if (master.Parameter == WeatherParameter.SunshineDuration)
+                            {
+                                double sH, dH;
+                                gp.PrevRunValues[m.Id] = SunshineCalculator.AggregateWindowSunshinePct(subPrev, sliced.TimeSteps, 0, subPrev.Length, gp.Latitude, gp.Longitude, out sH, out dH);
+                            }
+                            else
+                            {
+                                gp.PrevRunValues[m.Id] = AggregateSeriesArray(subPrev, agg);
+                            }
                         }
                     }
 
@@ -983,7 +1021,15 @@ namespace MeteoSrazky
                     {
                         double?[] subReg = SliceSeriesArray(regSer, indices);
                         sliced.RegionModelSeries[r.Code][m.Id] = subReg;
-                        sliced.RegionModelSums[r.Code][m.Id] = AggregateSeriesArray(subReg, agg);
+                        if (master.Parameter == WeatherParameter.SunshineDuration)
+                        {
+                            double sH, dH;
+                            sliced.RegionModelSums[r.Code][m.Id] = SunshineCalculator.AggregateWindowSunshinePct(subReg, sliced.TimeSteps, 0, subReg.Length, r.Latitude, r.Longitude, out sH, out dH);
+                        }
+                        else
+                        {
+                            sliced.RegionModelSums[r.Code][m.Id] = AggregateSeriesArray(subReg, agg);
+                        }
                     }
                     else if (master.RegionModelSums != null && master.RegionModelSums.ContainsKey(r.Code) && master.RegionModelSums[r.Code].ContainsKey(m.Id))
                     {
@@ -1090,7 +1136,12 @@ namespace MeteoSrazky
             for (int i = 0; i < raw.Length; i++)
             {
                 if (raw[i] != null)
-                    outArr[i] = Math.Round(Convert.ToDouble(raw[i], CultureInfo.InvariantCulture), 2);
+                {
+                    double rawVal = Convert.ToDouble(raw[i], CultureInfo.InvariantCulture);
+                    outArr[i] = paramInfo.Parameter == WeatherParameter.SunshineDuration
+                        ? SunshineCalculator.SecondsToHourPct(rawVal)
+                        : Math.Round(rawVal, 2);
+                }
             }
             return outArr;
         }
@@ -1386,6 +1437,11 @@ namespace MeteoSrazky
                     return TryReadAny(entry, "dewPoint", "dewpoint");
                 case WeatherParameter.CloudCover:
                     return TryReadAny(entry, "cloudCover", "clouds", "cloudiness");
+                case WeatherParameter.SunshineDuration:
+                    double? sunMin = TryReadAny(entry, "sunshine", "sunshineMinutes", "sun");
+                    if (sunMin.HasValue)
+                        return Math.Max(0.0, Math.Min(100.0, (sunMin.Value / 60.0) * 100.0));
+                    return null;
                 case WeatherParameter.WindSpeed10m:
                     return TryReadAny(entry, "windSpeed", "wind");
                 case WeatherParameter.WindGusts10m:

@@ -184,7 +184,14 @@ namespace MeteoSrazky
                         double?[] series;
                         if (gp.ModelSeries != null && gp.ModelSeries.TryGetValue(m.Id, out series) && series != null && series.Length > 0)
                         {
-                            gp.ModelValues[m.Id] = ComputeMaxSlidingWindow(series, windowHours, paramInfo.Aggregation);
+                            if (result.Parameter == WeatherParameter.SunshineDuration)
+                            {
+                                gp.ModelValues[m.Id] = ComputeMaxSlidingSunshineWindow(series, result.TimeSteps, windowHours, gp.Latitude, gp.Longitude);
+                            }
+                            else
+                            {
+                                gp.ModelValues[m.Id] = ComputeMaxSlidingWindow(series, windowHours, paramInfo.Aggregation);
+                            }
                         }
                     }
                 }
@@ -293,6 +300,31 @@ namespace MeteoSrazky
             }
 
             return anyValid ? (double?)Math.Round(best, 2) : null;
+        }
+
+        private static double? ComputeMaxSlidingSunshineWindow(double?[] series, List<string> timeSteps, int windowHours, double latDeg, double lonDeg)
+        {
+            if (series == null || series.Length == 0)
+                return null;
+
+            int w = Math.Max(1, Math.Min(windowHours, series.Length));
+            double best = double.MinValue;
+            bool anyValid = false;
+
+            for (int start = 0; start <= series.Length - w; start++)
+            {
+                double sH, dH;
+                double? pct = SunshineCalculator.AggregateWindowSunshinePct(series, timeSteps, start, w, latDeg, lonDeg, out sH, out dH);
+                if (pct.HasValue)
+                {
+                    if (!anyValid || pct.Value > best)
+                    {
+                        best = pct.Value;
+                        anyValid = true;
+                    }
+                }
+            }
+            return anyValid ? (double?)Math.Round(best, 1) : null;
         }
     }
 }

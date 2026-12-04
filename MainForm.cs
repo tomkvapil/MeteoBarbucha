@@ -28,14 +28,28 @@ namespace MeteoSrazky
         private int _dataSourceIndex = 0;
         private string _openMeteoKeyOrUrl = "";
         private string _meteologixApiKey = "";
-        private string _netatmoAccessToken = "";
-        private string _netatmoRefreshToken = "";
-        private string _netatmoClientId = "";
-        private string _netatmoClientSecret = "";
         private string _outputDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "MeteoBarbucha");
         private bool _autoRunEnabled = false;
         private int _autoHoursIndex = 1;
+        private bool _seasonalThemeAuto = true;
+        private int _fixedThemeIndex = 0;
+        private ThemePalette _activeTheme = SeasonalTheme.GetPalette(SeasonalTheme.DetectSeasonForDate(DateTime.Now));
         private string _updateManifestUrl = UpdateService.DefaultManifestUrl;
+
+        // Top header controls (for responsive layout & seasonal theme)
+        private ThemedHeaderPanel _headerPanel;
+        private Panel _sidebarPanel;
+        private Label _lblTitle;
+        private Label _lblCopyright;
+        private Label _lblSeasonBadge;
+        private Label _lblSub;
+        private Button _btnHeaderSettings;
+        private Button _btnHeaderOpenFolder;
+        private Button _btnHeaderOpenWeb;
+        private Button _btnHeaderFeedback;
+        private Button _btnHeaderHelp;
+        private Button _btnHeaderUpdate;
+        private Button _btnHeaderDiag;
 
         // Sidebar operational controls
         private ComboBox _cmbParam;
@@ -65,7 +79,6 @@ namespace MeteoSrazky
         private System.Windows.Forms.Timer _ageTimer;
         private System.Windows.Forms.Timer _timelinePlayTimer;
         private System.Windows.Forms.Timer _chmiAutoTimer;
-        private System.Windows.Forms.Timer _netatmoAutoTimer;
 
         // Timeline & Tabs
         private TrackBar _trkTimeStep;
@@ -78,9 +91,6 @@ namespace MeteoSrazky
         private CheckBox _chkShowChmiObs;
         private CheckBox _chkAutoRefreshChmiObs;
         private Label _lblChmiObsStatus;
-        private CheckBox _chkShowNetatmo;
-        private CheckBox _chkAutoRefreshNetatmo;
-        private Label _lblNetatmoStatus;
         private TabControl _tabs;
         private DataGridView _grid;
 
@@ -98,25 +108,78 @@ namespace MeteoSrazky
         private Label _lblDo;
         private int _periodAnchorY;
         private Label _lblModelsHeader;
-        private LinkLabel _lnkHiRes, _lnkGlobal, _lnkAlt, _lnkAll, _lnkNone;
+        private LinkLabel _lnkHiRes, _lnkNeighbors, _lnkGlobal, _lnkAlt, _lnkAll, _lnkNone;
         private LinkLabel _lnkSettingsSidebar;
-        private FlowLayoutPanel _multiViewPanel;
+        private BufferedFlowLayoutPanel _multiViewPanel;
         private Button _btnBackToMultiView;
         private Button _btnResetZoom;
         private Label _lblZoomHint;
         private TabPage _tabArea;
-        private FlowLayoutPanel _areaMultiViewPanel;
+        private BufferedFlowLayoutPanel _areaMultiViewPanel;
         private ComboBox _cmbAreaPreset;
         private readonly List<ZoomablePictureBox> _areaCards = new List<ZoomablePictureBox>();
         private float _areaZoom = 1.0f;
         private PointF _areaPan = PointF.Empty;
         private bool _syncingAreaView;
+        private int _multiViewRenderVersion;
+
+        private class ThemedHeaderPanel : Panel
+        {
+            public ThemePalette Palette;
+
+            public ThemedHeaderPanel()
+            {
+                DoubleBuffered = true;
+                SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (Palette != null)
+                    SeasonalTheme.PaintHeaderBanner(e.Graphics, ClientRectangle, Palette);
+                else
+                    base.OnPaint(e);
+            }
+        }
 
         private class BufferedFlowLayoutPanel : FlowLayoutPanel
         {
             public BufferedFlowLayoutPanel()
             {
                 DoubleBuffered = true;
+            }
+
+            protected override Point ScrollToControl(Control activeControl)
+            {
+                // Prevent WinForms focus changes from jumping scroll position
+                return DisplayRectangle.Location;
+            }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                var hme = e as HandledMouseEventArgs;
+                if (hme != null) hme.Handled = true;
+                ScrollByWheelDelta(e.Delta);
+            }
+
+            public void ScrollByWheelDelta(int delta)
+            {
+                if (!VerticalScroll.Visible || delta == 0)
+                    return;
+
+                int stepPx = (int)Math.Round((delta / 120.0) * 96.0);
+                if (stepPx == 0)
+                    stepPx = delta > 0 ? 16 : -16;
+
+                int curY = -AutoScrollPosition.Y;
+                int maxY = Math.Max(0, VerticalScroll.Maximum - VerticalScroll.LargeChange + 1);
+                int targetY = Math.Max(0, Math.Min(maxY, curY - stepPx));
+                if (targetY != curY)
+                {
+                    AutoScrollPosition = new Point(-AutoScrollPosition.X, targetY);
+                    PerformLayout();
+                    Invalidate();
+                }
             }
         }
 
@@ -149,12 +212,12 @@ namespace MeteoSrazky
         {
             InitializeUi();
             ApplySavedSettings();
+            ApplySeasonalTheme();
             UpdateAutoTimer();
             FormClosing += (s, e) =>
             {
                 StopTimelinePlayback();
                 if (_chmiAutoTimer != null) _chmiAutoTimer.Stop();
-                if (_netatmoAutoTimer != null) _netatmoAutoTimer.Stop();
                 ClearFrameCache();
                 SaveCurrentSettings();
             };
@@ -179,84 +242,103 @@ namespace MeteoSrazky
                 // Ignore if executable icon cannot be extracted
             }
 
-            // Top Header
-            var header = new Panel
+            // Top Header (Seasonal gradient banner + responsive non-overlapping layout)
+            _headerPanel = new ThemedHeaderPanel
             {
                 Dock = DockStyle.Top,
                 Height = 68,
                 BackColor = Color.FromArgb(15, 23, 42),
-                Padding = new Padding(18, 10, 18, 10)
+                Padding = new Padding(16, 10, 14, 10),
+                Palette = _activeTheme
             };
 
-            var lblTitle = new Label
+            _lblTitle = new Label
             {
                 Text = "MeteoBarbucha ČR",
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 16f, FontStyle.Bold),
+                BackColor = Color.Transparent,
+                Font = new Font("Segoe UI", 15.5f, FontStyle.Bold),
                 AutoSize = true,
-                Location = new Point(18, 10)
+                Location = new Point(16, 9)
             };
 
-            var lblCopyright = new Label
+            _lblCopyright = new Label
             {
                 Text = "Made with Antigravity 2026",
                 ForeColor = Color.FromArgb(96, 165, 250),
-                Font = new Font("Segoe UI", 9f, FontStyle.Italic),
+                BackColor = Color.Transparent,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Italic),
                 AutoSize = true,
-                Location = new Point(228, 17)
+                Location = new Point(222, 16)
             };
 
-            var lblSub = new Label
+            _lblSeasonBadge = new Label
             {
-                Text = "Multi-modelová analýza předpovědí, pravděpodobnostní shody a výstrah pro 14 krajů a 206 ORP ČR",
-                ForeColor = Color.FromArgb(148, 163, 184),
-                Font = new Font("Segoe UI", 9f),
+                Text = "❄ Zima",
+                ForeColor = Color.FromArgb(224, 242, 254),
+                BackColor = Color.FromArgb(30, 58, 138),
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
                 AutoSize = true,
-                Location = new Point(20, 40)
+                Padding = new Padding(6, 2, 6, 2),
+                Location = new Point(392, 14)
             };
 
-            var btnSettings = CreateHeaderButton("⚙ Nastavení", header.Width - 875, 112, Color.FromArgb(37, 99, 235), Color.FromArgb(59, 130, 246), true);
-            btnSettings.Click += (s, e) => OpenSettingsDialog();
+            _lblSub = new Label
+            {
+                Text = "Multi-modelová analýza předpovědí, shody a výstrah pro 14 krajů a 206 ORP ČR",
+                ForeColor = Color.FromArgb(148, 163, 184),
+                BackColor = Color.Transparent,
+                Font = new Font("Segoe UI", 8.8f),
+                AutoSize = false,
+                AutoEllipsis = true,
+                Location = new Point(18, 40),
+                Size = new Size(520, 20)
+            };
 
-            var btnOpenFolder = CreateHeaderButton("Složka výstupů", header.Width - 755, 122, Color.FromArgb(30, 41, 59), Color.FromArgb(71, 85, 105), false);
-            btnOpenFolder.Click += (s, e) => OpenOutputFolder();
+            _btnHeaderSettings = CreateHeaderButton("⚙ Nastavení", 560, 108, Color.FromArgb(37, 99, 235), Color.FromArgb(59, 130, 246), true);
+            _btnHeaderSettings.Click += (s, e) => OpenSettingsDialog();
 
-            var btnOpenWeb = CreateHeaderButton("Web Meteologix", header.Width - 625, 126, Color.FromArgb(30, 41, 59), Color.FromArgb(71, 85, 105), false);
-            btnOpenWeb.Click += (s, e) =>
+            _btnHeaderOpenFolder = CreateHeaderButton("Složka výstupů", 674, 116, Color.FromArgb(30, 41, 59), Color.FromArgb(71, 85, 105), false);
+            _btnHeaderOpenFolder.Click += (s, e) => OpenOutputFolder();
+
+            _btnHeaderOpenWeb = CreateHeaderButton("Web Meteologix", 796, 120, Color.FromArgb(30, 41, 59), Color.FromArgb(71, 85, 105), false);
+            _btnHeaderOpenWeb.Click += (s, e) =>
             {
                 try { Process.Start("https://meteologix.com/cz/model-charts/euro/czech-republic/accumulated-precipitation"); }
                 catch { }
             };
 
-            var btnFeedback = CreateHeaderButton("Máte návrh na změnu?", header.Width - 491, 185, Color.FromArgb(30, 41, 59), Color.FromArgb(71, 85, 105), false);
-            btnFeedback.Click += (s, e) =>
+            _btnHeaderFeedback = CreateHeaderButton("Návrh na změnu", 922, 136, Color.FromArgb(30, 41, 59), Color.FromArgb(71, 85, 105), false);
+            _btnHeaderFeedback.Click += (s, e) =>
             {
                 try { Process.Start("mailto:tom.kvapil89@gmail.com?subject=" + Uri.EscapeDataString("Návrh na změnu aplikace MeteoBarbucha ČR")); }
                 catch { }
             };
 
-            var btnHelp = CreateHeaderButton("Návod k použití", header.Width - 298, 125, Color.FromArgb(16, 185, 129), Color.FromArgb(5, 150, 105), true);
-            btnHelp.Click += (s, e) =>
+            _btnHeaderHelp = CreateHeaderButton("Návod k použití", 1064, 120, Color.FromArgb(16, 185, 129), Color.FromArgb(5, 150, 105), true);
+            _btnHeaderHelp.Click += (s, e) =>
             {
                 using (var dlg = new HelpDialog())
                     dlg.ShowDialog(this);
             };
 
-            var btnUpdate = CreateHeaderButton("Aktualizace", header.Width - 165, 108, Color.FromArgb(51, 65, 85), Color.FromArgb(100, 116, 139), false);
-            btnUpdate.Click += (s, e) => OpenUpdateDialog();
+            _btnHeaderUpdate = CreateHeaderButton("Aktualizace", 1190, 102, Color.FromArgb(51, 65, 85), Color.FromArgb(100, 116, 139), false);
+            _btnHeaderUpdate.Click += (s, e) => OpenUpdateDialog();
 
-            var btnDiagTop = CreateHeaderButton("Diagnostika", header.Width - 49, 40, Color.FromArgb(51, 65, 85), Color.FromArgb(100, 116, 139), false);
-            btnDiagTop.Text = "ℹ";
-            btnDiagTop.Click += (s, e) => AppLogger.ShowDiagnosticsDialog(this, _lastResult, GetSelectedDataSource());
+            _btnHeaderDiag = CreateHeaderButton("Diagnostika", 1298, 38, Color.FromArgb(51, 65, 85), Color.FromArgb(100, 116, 139), false);
+            _btnHeaderDiag.Text = "ℹ";
+            _btnHeaderDiag.Click += (s, e) => AppLogger.ShowDiagnosticsDialog(this, _lastResult, GetSelectedDataSource());
 
-            header.Controls.AddRange(new Control[]
+            _headerPanel.Controls.AddRange(new Control[]
             {
-                lblTitle, lblCopyright, lblSub,
-                btnSettings, btnOpenFolder, btnOpenWeb, btnFeedback, btnHelp, btnUpdate, btnDiagTop
+                _lblTitle, _lblCopyright, _lblSeasonBadge, _lblSub,
+                _btnHeaderSettings, _btnHeaderOpenFolder, _btnHeaderOpenWeb, _btnHeaderFeedback, _btnHeaderHelp, _btnHeaderUpdate, _btnHeaderDiag
             });
+            _headerPanel.Resize += (s, e) => LayoutHeaderControls();
+            LayoutHeaderControls();
 
             // Clean Left Sidebar (fits without scrolling!)
-            var sidebar = new Panel
+            _sidebarPanel = new Panel
             {
                 Dock = DockStyle.Left,
                 Width = 328,
@@ -264,6 +346,7 @@ namespace MeteoSrazky
                 Padding = new Padding(14),
                 AutoScroll = true
             };
+            var sidebar = _sidebarPanel;
 
             int y = 10;
 
@@ -552,14 +635,16 @@ namespace MeteoSrazky
             _lblModelsHeader = new Label { Text = "Meteorologické modely:", Font = new Font("Segoe UI", 9.2f, FontStyle.Bold), Location = new Point(14, y), AutoSize = true };
             y += 20;
 
-            // Preset links row for quick model group selection
-            _lnkHiRes = new LinkLabel { Text = "Hi-Res", Location = new Point(14, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
-            _lnkGlobal = new LinkLabel { Text = "Globální", Location = new Point(64, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
-            _lnkAlt = new LinkLabel { Text = "Alt. zdroje", Location = new Point(122, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
-            _lnkAll = new LinkLabel { Text = "Vše", Location = new Point(202, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
-            _lnkNone = new LinkLabel { Text = "Nic", Location = new Point(236, y), AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
+            // Preset links row for quick model group selection (including Okolní státy)
+            _lnkHiRes = new LinkLabel { Text = "Hi-Res", Location = new Point(14, y), AutoSize = true, Font = new Font("Segoe UI", 8.3f, FontStyle.Bold) };
+            _lnkNeighbors = new LinkLabel { Text = "Okolní státy", Location = new Point(58, y), AutoSize = true, Font = new Font("Segoe UI", 8.3f, FontStyle.Bold) };
+            _lnkGlobal = new LinkLabel { Text = "Globální", Location = new Point(136, y), AutoSize = true, Font = new Font("Segoe UI", 8.3f) };
+            _lnkAlt = new LinkLabel { Text = "Alt. zdroje", Location = new Point(190, y), AutoSize = true, Font = new Font("Segoe UI", 8.3f) };
+            _lnkAll = new LinkLabel { Text = "Vše", Location = new Point(256, y), AutoSize = true, Font = new Font("Segoe UI", 8.3f) };
+            _lnkNone = new LinkLabel { Text = "Nic", Location = new Point(284, y), AutoSize = true, Font = new Font("Segoe UI", 8.3f) };
 
             _lnkHiRes.Click += (s, e) => SelectModelPreset("hires");
+            _lnkNeighbors.Click += (s, e) => SelectModelPreset("neighbors");
             _lnkGlobal.Click += (s, e) => SelectModelPreset("global");
             _lnkAlt.Click += (s, e) => SelectModelPreset("alt");
             _lnkAll.Click += (s, e) => SetAllModelsChecked(true);
@@ -658,7 +743,7 @@ namespace MeteoSrazky
                 _chkWarn, _numWarn, _btnWarnPresets,
                 lblAgg, _cmbAggMode,
                 lblHorizont, _rbDays, _cmbDays, _rbHours, _lblOd, _dtpStart, _lblDo, _dtpEnd, _lblHourRange, _rbPresets, _cmbPresetGroup, _cmbPresetItem,
-                _lblModelsHeader, _lnkHiRes, _lnkGlobal, _lnkAlt, _lnkAll, _lnkNone, _chkModels,
+                _lblModelsHeader, _lnkHiRes, _lnkNeighbors, _lnkGlobal, _lnkAlt, _lnkAll, _lnkNone, _chkModels,
                 _btnCancelFetch, _btnRun, _btnSaveAll, _lnkSettingsSidebar, _lblSettingsSummary
             });
 
@@ -693,7 +778,7 @@ namespace MeteoSrazky
             var timelineBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 104,
+                Height = 76,
                 BackColor = Color.White,
                 Padding = new Padding(10, 4, 10, 4)
             };
@@ -834,57 +919,10 @@ namespace MeteoSrazky
                 ForeColor = Color.FromArgb(100, 116, 139)
             };
 
-            // Row 3: Netatmo public weather stations layer + auto-refresh
-            _chkShowNetatmo = new CheckBox
-            {
-                Text = "Stanice Netatmo (Weathermap)",
-                Location = new Point(8, 74),
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(109, 40, 217),
-                Cursor = Cursors.Hand
-            };
-            _chkShowNetatmo.CheckedChanged += async (s, e) => await OnNetatmoToggledAsync();
-
-            _chkAutoRefreshNetatmo = new CheckBox
-            {
-                Text = "Auto 10 min",
-                Location = new Point(226, 74),
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5f),
-                ForeColor = Color.FromArgb(51, 65, 85),
-                Enabled = false,
-                Cursor = Cursors.Hand
-            };
-            _chkAutoRefreshNetatmo.CheckedChanged += (s, e) => UpdateNetatmoAutoTimer();
-
-            _netatmoAutoTimer = new System.Windows.Forms.Timer { Interval = 10 * 60 * 1000 };
-            _netatmoAutoTimer.Tick += async (s, e) => await OnNetatmoAutoTimerTickAsync();
-
-            var lnkNetatmoCfg = new LinkLabel
-            {
-                Text = "Token Netatmo...",
-                Location = new Point(328, 76),
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.4f),
-                LinkColor = Color.FromArgb(109, 40, 217)
-            };
-            lnkNetatmoCfg.Click += (s, e) => OpenSettingsDialog();
-
-            _lblNetatmoStatus = new Label
-            {
-                Text = "",
-                Location = new Point(445, 76),
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.3f),
-                ForeColor = Color.FromArgb(100, 116, 139)
-            };
-
             timelineBar.Controls.AddRange(new Control[]
             {
                 lblTimeTitle, _btnPlayTimeline, _cmbPlaySpeed, _trkTimeStep, _lblTimeStep,
-                lblComp, _cmbCompareMode, _lblRefModel, _cmbRefModel, _chkShowChmiObs, _chkAutoRefreshChmiObs, _lblChmiObsStatus,
-                _chkShowNetatmo, _chkAutoRefreshNetatmo, lnkNetatmoCfg, _lblNetatmoStatus
+                lblComp, _cmbCompareMode, _lblRefModel, _cmbRefModel, _chkShowChmiObs, _chkAutoRefreshChmiObs, _lblChmiObsStatus
             });
 
             _tabs = new TabControl { Dock = DockStyle.Fill };
@@ -1073,9 +1111,9 @@ namespace MeteoSrazky
 
             var lblAreaHint = new Label
             {
-                Text = "Zkratky: + / − (lupa), šipky (posun), 0 (reset), Alt+←/→ (časová osa)",
+                Text = "Kolečko: plynulé rolování | Ctrl+kolečko nebo +/−: lupa | Šipky: posun | 0: reset",
                 ForeColor = Color.FromArgb(100, 116, 139),
-                Font = new Font("Segoe UI", 8.5f),
+                Font = new Font("Segoe UI", 8.4f),
                 Location = new Point(598, 14),
                 AutoSize = true
             };
@@ -1181,10 +1219,113 @@ namespace MeteoSrazky
 
             Controls.Add(mainPanel);
             Controls.Add(sidebar);
-            Controls.Add(header);
+            Controls.Add(_headerPanel);
             Controls.Add(statusStrip);
 
             UpdateSettingsSummaryLabel();
+        }
+
+        private void LayoutHeaderControls()
+        {
+            if (_headerPanel == null || _btnHeaderSettings == null)
+                return;
+
+            int right = _headerPanel.ClientSize.Width - 12;
+            const int gap = 6;
+
+            Button[] btnsRightToLeft = new Button[]
+            {
+                _btnHeaderDiag,
+                _btnHeaderUpdate,
+                _btnHeaderHelp,
+                _btnHeaderFeedback,
+                _btnHeaderOpenWeb,
+                _btnHeaderOpenFolder,
+                _btnHeaderSettings
+            };
+
+            for (int i = 0; i < btnsRightToLeft.Length; i++)
+            {
+                Button b = btnsRightToLeft[i];
+                if (b == null) continue;
+                right -= b.Width;
+                b.Location = new Point(right, 17);
+                right -= gap;
+            }
+
+            int maxTextRight = _btnHeaderSettings.Left - 12;
+
+            if (_lblTitle != null && _lblCopyright != null)
+            {
+                int copyX = _lblTitle.Right + 10;
+                _lblCopyright.Location = new Point(copyX, 16);
+                _lblCopyright.Visible = (copyX + _lblCopyright.Width <= maxTextRight);
+            }
+
+            if (_lblSeasonBadge != null && _lblCopyright != null)
+            {
+                bool hasSeasonBadge = !string.IsNullOrEmpty(_lblSeasonBadge.Text);
+                int badgeX = (_lblCopyright.Visible ? _lblCopyright.Right : _lblTitle.Right) + 10;
+                _lblSeasonBadge.Location = new Point(badgeX, 14);
+                _lblSeasonBadge.Visible = hasSeasonBadge && (badgeX + _lblSeasonBadge.Width <= maxTextRight);
+            }
+
+            if (_lblSub != null)
+            {
+                int availW = Math.Max(140, maxTextRight - _lblSub.Left);
+                _lblSub.Size = new Size(availW, 20);
+            }
+        }
+
+        private void ApplySeasonalTheme()
+        {
+            var kind = SeasonalTheme.ResolveActiveKind(_seasonalThemeAuto, _fixedThemeIndex, DateTime.Now);
+            _activeTheme = SeasonalTheme.GetPalette(kind);
+
+            BackColor = _activeTheme.WorkspaceBack;
+            if (_sidebarPanel != null)
+                _sidebarPanel.BackColor = _activeTheme.SidebarBack;
+            if (_multiViewPanel != null)
+                _multiViewPanel.BackColor = _activeTheme.CardsPanelBack;
+            if (_areaMultiViewPanel != null)
+                _areaMultiViewPanel.BackColor = _activeTheme.CardsPanelBack;
+
+            if (_headerPanel != null)
+            {
+                _headerPanel.BackColor = _activeTheme.HeaderStart;
+                _headerPanel.Palette = _activeTheme;
+                if (_lblTitle != null) _lblTitle.ForeColor = _activeTheme.TitleColor;
+                if (_lblCopyright != null) _lblCopyright.ForeColor = _activeTheme.CopyrightColor;
+                if (_lblSub != null) _lblSub.ForeColor = _activeTheme.SubtitleColor;
+                if (_lblSeasonBadge != null)
+                {
+                    _lblSeasonBadge.Text = _activeTheme.BadgeText;
+                    _lblSeasonBadge.BackColor = _activeTheme.BadgeBack;
+                    _lblSeasonBadge.ForeColor = _activeTheme.BadgeFore;
+                }
+
+                if (_btnHeaderSettings != null)
+                {
+                    _btnHeaderSettings.BackColor = _activeTheme.PrimaryAccent;
+                    _btnHeaderSettings.FlatAppearance.BorderColor = _activeTheme.PrimaryAccentBorder;
+                }
+
+                Button[] secBtns = new Button[] { _btnHeaderOpenFolder, _btnHeaderOpenWeb, _btnHeaderFeedback };
+                foreach (var b in secBtns)
+                {
+                    if (b == null) continue;
+                    b.BackColor = _activeTheme.SecondaryButtonBg;
+                    b.FlatAppearance.BorderColor = _activeTheme.SecondaryButtonBorder;
+                }
+
+                LayoutHeaderControls();
+                _headerPanel.Invalidate();
+            }
+
+            if (_btnRun != null)
+                _btnRun.BackColor = _activeTheme.PrimaryAccent;
+            if (_btnPlayTimeline != null && (_timelinePlayTimer == null || !_timelinePlayTimer.Enabled))
+                _btnPlayTimeline.BackColor = _activeTheme.PrimaryAccent;
         }
 
         private static Button CreateHeaderButton(string text, int x, int width, Color bg, Color border, bool bold)
@@ -1193,7 +1334,6 @@ namespace MeteoSrazky
             {
                 Text = text,
                 Size = new Size(width, 34),
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 Location = new Point(x, 17),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = bg,
@@ -1235,13 +1375,11 @@ namespace MeteoSrazky
                 _dataSourceIndex,
                 _openMeteoKeyOrUrl,
                 _meteologixApiKey,
-                _netatmoAccessToken,
-                _netatmoRefreshToken,
-                _netatmoClientId,
-                _netatmoClientSecret,
                 _outputDir,
                 _autoRunEnabled,
                 _autoHoursIndex,
+                _seasonalThemeAuto,
+                _fixedThemeIndex,
                 _lastResult))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK)
@@ -1249,13 +1387,11 @@ namespace MeteoSrazky
                     _dataSourceIndex = dlg.DataSourceIndex;
                     _openMeteoKeyOrUrl = dlg.OpenMeteoKeyOrUrl;
                     _meteologixApiKey = dlg.MeteologixApiKey;
-                    _netatmoAccessToken = dlg.NetatmoAccessToken;
-                    _netatmoRefreshToken = dlg.NetatmoRefreshToken;
-                    _netatmoClientId = dlg.NetatmoClientId;
-                    _netatmoClientSecret = dlg.NetatmoClientSecret;
                     _outputDir = dlg.OutputDir;
                     _autoRunEnabled = dlg.AutoRunEnabled;
                     _autoHoursIndex = dlg.AutoHoursIndex;
+                    _seasonalThemeAuto = dlg.SeasonalThemeAuto;
+                    _fixedThemeIndex = dlg.FixedThemeIndex;
 
                     if (dlg.CacheCleared)
                     {
@@ -1263,6 +1399,7 @@ namespace MeteoSrazky
                         _cacheOrder.Clear();
                     }
 
+                    ApplySeasonalTheme();
                     UpdateSettingsSummaryLabel();
                     UpdateAutoTimer();
                     SaveCurrentSettings();
@@ -1329,6 +1466,7 @@ namespace MeteoSrazky
                 if (m == null) continue;
                 bool check = false;
                 if (group == "hires") check = CzechData.IsHighResModel(m.Id);
+                else if (group == "neighbors") check = CzechData.IsNeighborCountryModel(m.Id);
                 else if (group == "global") check = CzechData.IsGlobalModel(m.Id);
                 else if (group == "alt") check = !CzechData.IsOpenMeteoModel(m.Id);
                 _chkModels.SetItemChecked(i, check);
@@ -1416,10 +1554,11 @@ namespace MeteoSrazky
             _lblModelsHeader.Location = new Point(14, y);
             y += 20;
             _lnkHiRes.Location = new Point(14, y);
-            _lnkGlobal.Location = new Point(64, y);
-            _lnkAlt.Location = new Point(122, y);
-            _lnkAll.Location = new Point(202, y);
-            _lnkNone.Location = new Point(236, y);
+            _lnkNeighbors.Location = new Point(58, y);
+            _lnkGlobal.Location = new Point(136, y);
+            _lnkAlt.Location = new Point(190, y);
+            _lnkAll.Location = new Point(256, y);
+            _lnkNone.Location = new Point(284, y);
             y += 19;
 
             _chkModels.Location = new Point(14, y);
@@ -1644,7 +1783,7 @@ namespace MeteoSrazky
             if (_btnPlayTimeline != null)
             {
                 _btnPlayTimeline.Text = "▶ Přehrát";
-                _btnPlayTimeline.BackColor = Color.FromArgb(37, 99, 235);
+                _btnPlayTimeline.BackColor = _activeTheme != null ? _activeTheme.PrimaryAccent : Color.FromArgb(37, 99, 235);
             }
         }
 
@@ -1736,6 +1875,9 @@ namespace MeteoSrazky
                         break;
                     case WeatherParameter.DewPoint2m:
                         _numWarn.Value = 16.0m;
+                        break;
+                    case WeatherParameter.SunshineDuration:
+                        _numWarn.Value = 75.0m;
                         break;
                     case WeatherParameter.WinterRoadIndex:
                         _numWarn.Value = 4.0m;
@@ -1835,13 +1977,15 @@ namespace MeteoSrazky
                 return;
             }
 
-            if (_fetchCts != null)
+            var prevCts = _fetchCts;
+            if (prevCts != null)
             {
-                _fetchCts.Cancel();
-                _fetchCts.Dispose();
+                try { prevCts.Cancel(); }
+                catch { }
             }
-            _fetchCts = new CancellationTokenSource();
-            var ct = _fetchCts.Token;
+            var myCts = new CancellationTokenSource();
+            _fetchCts = myCts;
+            var ct = myCts.Token;
 
             _btnRun.Width = 204;
             _btnCancelFetch.Visible = true;
@@ -1885,7 +2029,7 @@ namespace MeteoSrazky
                     var masterResult = await _weatherService.FetchPrecipitationAsync(
                         models, envDays, env.Item1, env.Item2, param,
                         _meteologixApiKey, AppendLog, ct, ds, _openMeteoKeyOrUrl, ReportDownloadProgress, IsWindInMs());
-                    if (ct.IsCancellationRequested) return;
+                    if (ct.IsCancellationRequested || _fetchCts != myCts) return;
 
                     ClearFrameCache();
 
@@ -1917,11 +2061,13 @@ namespace MeteoSrazky
                     _lastResult = await _weatherService.FetchPrecipitationAsync(
                         models, days, startHour, endHour, param,
                         _meteologixApiKey, AppendLog, ct, ds, _openMeteoKeyOrUrl, ReportDownloadProgress, IsWindInMs());
-                    if (ct.IsCancellationRequested) return;
+                    if (ct.IsCancellationRequested || _fetchCts != myCts) return;
 
                     ClearFrameCache();
                     StoreResultInMemoryCache(cacheKey, _lastResult);
                 }
+
+                if (ct.IsCancellationRequested || _fetchCts != myCts) return;
 
                 EnsembleStats.ApplyRollingWindow(_lastResult, GetSelectedRollingHours());
                 _lastResult.EffectiveAgreementThreshold = (double)_numWarn.Value;
@@ -1939,14 +2085,7 @@ namespace MeteoSrazky
                     _lblChmiObsStatus.Text = "";
                 }
 
-                if (_chkShowNetatmo != null && _chkShowNetatmo.Checked)
-                {
-                    await LoadNetatmoStationsForResultAsync(_lastResult, false);
-                }
-                else if (_lblNetatmoStatus != null)
-                {
-                    _lblNetatmoStatus.Text = "";
-                }
+                if (ct.IsCancellationRequested || _fetchCts != myCts) return;
 
                 SetupTimelineForResult(_lastResult);
                 RefreshAllViewsFromLastResult();
@@ -1958,22 +2097,41 @@ namespace MeteoSrazky
             }
             catch (OperationCanceledException)
             {
-                AppendLog("Stahování bylo zrušeno uživatelem.");
-                _lblStatus.Text = "Stahování zrušeno.";
+                if (_fetchCts == myCts)
+                {
+                    AppendLog("Stahování bylo zrušeno uživatelem.");
+                    _lblStatus.Text = "Stahování zrušeno.";
+                }
+            }
+            catch (ObjectDisposedException odEx)
+            {
+                if (!myCts.IsCancellationRequested && _fetchCts == myCts)
+                {
+                    AppLogger.Error("Chyba při stahování: " + odEx.Message);
+                    AppendLog("CHYBA: " + odEx.Message);
+                    _lblStatus.Text = "Chyba při stahování dat.";
+                    MessageBox.Show(this, "Nastala chyba při stahování nebo zpracování dat:\n\n" + odEx.Message, "Chyba", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             catch (Exception ex)
             {
-                AppLogger.Error("Chyba při stahování: " + ex.Message);
-                AppendLog("CHYBA: " + ex.Message);
-                _lblStatus.Text = "Chyba při stahování dat.";
-                MessageBox.Show(this, "Nastala chyba při stahování nebo zpracování dat:\n\n" + ex.Message, "Chyba", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!myCts.IsCancellationRequested && _fetchCts == myCts)
+                {
+                    AppLogger.Error("Chyba při stahování: " + ex.Message);
+                    AppendLog("CHYBA: " + ex.Message);
+                    _lblStatus.Text = "Chyba při stahování dat.";
+                    MessageBox.Show(this, "Nastala chyba při stahování nebo zpracování dat:\n\n" + ex.Message, "Chyba", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             }
             finally
             {
-                _btnCancelFetch.Visible = false;
-                _btnRun.Width = 294;
-                _btnRun.Enabled = true;
-                _progress.Visible = false;
+                if (_fetchCts == myCts)
+                {
+                    _btnCancelFetch.Visible = false;
+                    _btnRun.Width = 294;
+                    _btnRun.Enabled = true;
+                    _progress.Visible = false;
+                }
             }
         }
 
@@ -2024,7 +2182,6 @@ namespace MeteoSrazky
             var refM = _cmbRefModel != null ? (_cmbRefModel.SelectedItem as WeatherModelInfo) : null;
             result.ReferenceModelId = refM != null ? refM.Id : (result.Models.Count > 0 ? result.Models[0].Id : null);
             result.ShowChmiStations = (_chkShowChmiObs != null && _chkShowChmiObs.Checked);
-            result.ShowNetatmoStations = (_chkShowNetatmo != null && _chkShowNetatmo.Checked);
         }
 
         private void OnComparisonOrStationOptionChanged()
@@ -2139,158 +2296,6 @@ namespace MeteoSrazky
             }
         }
 
-        private void UpdateNetatmoAutoTimer()
-        {
-            bool active = (_chkShowNetatmo != null && _chkShowNetatmo.Checked &&
-                           _chkAutoRefreshNetatmo != null && _chkAutoRefreshNetatmo.Checked);
-            if (_netatmoAutoTimer != null)
-            {
-                _netatmoAutoTimer.Stop();
-                if (active)
-                    _netatmoAutoTimer.Start();
-            }
-        }
-
-        private async Task OnNetatmoAutoTimerTickAsync()
-        {
-            if (_lastResult == null || _chkShowNetatmo == null || !_chkShowNetatmo.Checked ||
-                _chkAutoRefreshNetatmo == null || !_chkAutoRefreshNetatmo.Checked)
-                return;
-
-            try
-            {
-                await LoadNetatmoStationsForResultAsync(_lastResult, true);
-                ClearFrameCache();
-                BuildSummaryMaps(_lastResult);
-                if (_picMap.Visible) DisplaySelectedMap();
-            }
-            catch
-            {
-            }
-        }
-
-        private async Task OnNetatmoToggledAsync()
-        {
-            if (_suppressAutoFetch) return;
-
-            if (_chkShowNetatmo != null && _chkShowNetatmo.Checked &&
-                !NetatmoService.HasCredentials(_netatmoAccessToken, _netatmoRefreshToken, _netatmoClientId, _netatmoClientSecret))
-            {
-                var openDlg = MessageBox.Show(
-                    this,
-                    "Pro zobrazení veřejných stanic Netatmo je vyžadován bezplatný OAuth2 Access Token z dev.netatmo.com.\n\nChcete nyní otevřít Nastavení a vložit Netatmo token?",
-                    "Nastavení Netatmo tokenu",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Information);
-                if (openDlg == DialogResult.Yes)
-                {
-                    OpenSettingsDialog();
-                }
-                if (!NetatmoService.HasCredentials(_netatmoAccessToken, _netatmoRefreshToken, _netatmoClientId, _netatmoClientSecret))
-                {
-                    _suppressAutoFetch = true;
-                    _chkShowNetatmo.Checked = false;
-                    _suppressAutoFetch = false;
-                    if (_chkAutoRefreshNetatmo != null) _chkAutoRefreshNetatmo.Enabled = false;
-                    UpdateNetatmoAutoTimer();
-                    return;
-                }
-            }
-
-            if (_chkAutoRefreshNetatmo != null)
-                _chkAutoRefreshNetatmo.Enabled = (_chkShowNetatmo != null && _chkShowNetatmo.Checked);
-            UpdateNetatmoAutoTimer();
-
-            if (_lastResult == null) return;
-            _lastResult.ShowNetatmoStations = _chkShowNetatmo.Checked;
-            if (_chkShowNetatmo.Checked)
-            {
-                await LoadNetatmoStationsForResultAsync(_lastResult, false);
-            }
-            else if (_lblNetatmoStatus != null)
-            {
-                _lblNetatmoStatus.Text = "";
-            }
-            ClearFrameCache();
-            BuildSummaryMaps(_lastResult);
-            if (_picMap.Visible) DisplaySelectedMap();
-        }
-
-        private async Task LoadNetatmoStationsForResultAsync(ForecastResult result, bool forceRefresh = false)
-        {
-            if (result == null) return;
-            if (!NetatmoService.IsParameterSupported(result.Parameter))
-            {
-                result.NetatmoStations = new List<ChmiStationObservation>();
-                if (_lblNetatmoStatus != null)
-                    _lblNetatmoStatus.Text = "Parametr Netatmo neměří";
-                return;
-            }
-            if (!NetatmoService.HasCredentials(_netatmoAccessToken, _netatmoRefreshToken, _netatmoClientId, _netatmoClientSecret))
-            {
-                result.NetatmoStations = new List<ChmiStationObservation>();
-                if (_lblNetatmoStatus != null)
-                    _lblNetatmoStatus.Text = "Chybí Netatmo token v Nastavení";
-                return;
-            }
-
-            if (_lblNetatmoStatus != null)
-                _lblNetatmoStatus.Text = forceRefresh ? "Aktualizuji Netatmo..." : "Načítám Netatmo...";
-
-            try
-            {
-                var fetched = await NetatmoService.FetchStationsAsync(
-                    result.Parameter,
-                    _netatmoAccessToken,
-                    _netatmoRefreshToken,
-                    _netatmoClientId,
-                    _netatmoClientSecret,
-                    AppendLog,
-                    default(CancellationToken),
-                    forceRefresh);
-
-                if (fetched.Item2 != _netatmoAccessToken || fetched.Item3 != _netatmoRefreshToken)
-                {
-                    _netatmoAccessToken = fetched.Item2;
-                    _netatmoRefreshToken = fetched.Item3;
-                    SaveCurrentSettings();
-                }
-
-                result.NetatmoStations = fetched.Item1 ?? new List<ChmiStationObservation>();
-                foreach (var kv in _resultCache)
-                {
-                    if (kv.Value != null && kv.Value.Parameter == result.Parameter)
-                    {
-                        kv.Value.NetatmoStations = result.NetatmoStations;
-                        kv.Value.ShowNetatmoStations = result.ShowNetatmoStations;
-                    }
-                }
-
-                if (_lblNetatmoStatus != null)
-                {
-                    if (result.NetatmoStations.Count > 0)
-                    {
-                        DateTime maxObs = DateTime.MinValue;
-                        foreach (var s in result.NetatmoStations)
-                            if (s.ObservedAtLocal > maxObs) maxObs = s.ObservedAtLocal;
-                        string autoSuffix = (_chkAutoRefreshNetatmo != null && _chkAutoRefreshNetatmo.Checked) ? " ↻" : "";
-                        _lblNetatmoStatus.Text = string.Format(CultureInfo.InvariantCulture, "✓ {0} stanic (k {1:HH:mm}){2}", result.NetatmoStations.Count, maxObs, autoSuffix);
-                    }
-                    else
-                    {
-                        _lblNetatmoStatus.Text = "Stanice Netatmo nedostupné";
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("Netatmo chyba: " + ex.Message);
-                AppendLog("Netatmo: " + ex.Message);
-                if (_lblNetatmoStatus != null)
-                    _lblNetatmoStatus.Text = "Chyba Netatmo tokenu/API";
-            }
-        }
-
         private double? LookupPointValue(GeoGridPoint nearest, string modelKey, out int agreeHits, out int agreeTotal)
         {
             agreeHits = 0;
@@ -2330,8 +2335,8 @@ namespace MeteoSrazky
                 ? _modelMapKeys[modelName]
                 : null;
 
-            // If user clicked directly on/near an active ČHMÚ or Netatmo station marker, open station detail (current, min/max, trend graph)
-            if ((_lastResult.ShowChmiStations || _lastResult.ShowNetatmoStations) &&
+            // If user clicked directly on/near an active ČHMÚ station marker, open station detail (current, min/max, trend graph)
+            if (_lastResult.ShowChmiStations &&
                 _lastResult.ActiveComparisonMode == ComparisonMode.StandardValues)
             {
                 var st = MapRenderer.FindNearestChmiStation(_lastResult, imgPt, 26.0);
@@ -2408,16 +2413,11 @@ namespace MeteoSrazky
                     _meteologixApiKey = s.MeteologixApiKey;
                 if (!string.IsNullOrEmpty(s.OpenMeteoCustomKeyOrUrl))
                     _openMeteoKeyOrUrl = s.OpenMeteoCustomKeyOrUrl;
-                if (!string.IsNullOrEmpty(s.NetatmoAccessToken))
-                    _netatmoAccessToken = s.NetatmoAccessToken;
-                if (!string.IsNullOrEmpty(s.NetatmoRefreshToken))
-                    _netatmoRefreshToken = s.NetatmoRefreshToken;
-                if (!string.IsNullOrEmpty(s.NetatmoClientId))
-                    _netatmoClientId = s.NetatmoClientId;
-                if (!string.IsNullOrEmpty(s.NetatmoClientSecret))
-                    _netatmoClientSecret = s.NetatmoClientSecret;
                 if (s.DataSourceIndex >= 0 && s.DataSourceIndex <= 4)
                     _dataSourceIndex = s.DataSourceIndex;
+                _seasonalThemeAuto = s.SeasonalThemeAuto;
+                if (s.FixedThemeIndex >= 0 && s.FixedThemeIndex <= 4)
+                    _fixedThemeIndex = s.FixedThemeIndex;
                 if (!string.IsNullOrWhiteSpace(s.UpdateManifestUrl))
                     _updateManifestUrl = s.UpdateManifestUrl;
                 if (s.ParamIndex >= 0 && s.ParamIndex < _cmbParam.Items.Count)
@@ -2442,8 +2442,6 @@ namespace MeteoSrazky
                 _autoRunEnabled = s.AutoRunEnabled;
                 if (_chkAutoRefreshChmiObs != null)
                     _chkAutoRefreshChmiObs.Checked = s.AutoRefreshChmiObs;
-                if (_chkAutoRefreshNetatmo != null)
-                    _chkAutoRefreshNetatmo.Checked = s.AutoRefreshNetatmo;
                 if (_cmbWindUnit != null)
                     _cmbWindUnit.SelectedIndex = s.WindUseKmh ? 1 : 0;
                 UpdateDefaultWarningForParam();
@@ -2472,10 +2470,6 @@ namespace MeteoSrazky
                 OutputDir = (_outputDir ?? "").Trim(),
                 MeteologixApiKey = _meteologixApiKey,
                 OpenMeteoCustomKeyOrUrl = _openMeteoKeyOrUrl,
-                NetatmoAccessToken = _netatmoAccessToken,
-                NetatmoRefreshToken = _netatmoRefreshToken,
-                NetatmoClientId = _netatmoClientId,
-                NetatmoClientSecret = _netatmoClientSecret,
                 DataSourceIndex = _dataSourceIndex,
                 UpdateManifestUrl = _updateManifestUrl,
                 ParamIndex = _cmbParam.SelectedIndex,
@@ -2487,7 +2481,8 @@ namespace MeteoSrazky
                 AutoHoursIndex = _autoHoursIndex,
                 AutoRunEnabled = _autoRunEnabled,
                 AutoRefreshChmiObs = _chkAutoRefreshChmiObs != null && _chkAutoRefreshChmiObs.Checked,
-                AutoRefreshNetatmo = _chkAutoRefreshNetatmo != null && _chkAutoRefreshNetatmo.Checked,
+                SeasonalThemeAuto = _seasonalThemeAuto,
+                FixedThemeIndex = _fixedThemeIndex,
                 WindUseKmh = !IsWindInMs(),
                 UtciWarningThreshold = (double)_numWarn.Value
             };
@@ -2615,7 +2610,7 @@ namespace MeteoSrazky
             if (res == null) return "";
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}",
+                "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}",
                 res.GetHashCode(),
                 stepIdx,
                 res.RollingWindowHours,
@@ -2625,14 +2620,61 @@ namespace MeteoSrazky
                 res.WindInMs,
                 res.ActiveComparisonMode,
                 res.ReferenceModelId ?? "",
-                res.ShowChmiStations,
-                res.ShowNetatmoStations);
+                res.ShowChmiStations);
+        }
+
+        private HashSet<Bitmap> CollectLiveDisplayedBitmaps()
+        {
+            var live = new HashSet<Bitmap>();
+            if (_currentPreviewBitmap != null)
+                live.Add(_currentPreviewBitmap);
+            if (_picMap != null)
+            {
+                var pb = _picMap.Image as Bitmap;
+                if (pb != null) live.Add(pb);
+            }
+            for (int i = 0; i < _cardSlots.Count; i++)
+            {
+                var slot = _cardSlots[i];
+                if (slot == null) continue;
+                if (slot.MultiPic != null)
+                {
+                    var mb = slot.MultiPic.Image as Bitmap;
+                    if (mb != null) live.Add(mb);
+                }
+                if (slot.AreaPic != null)
+                {
+                    var ab = slot.AreaPic.Image as Bitmap;
+                    if (ab != null) live.Add(ab);
+                }
+            }
+            return live;
+        }
+
+        private void DetachAndDisposeCardSlots()
+        {
+            for (int i = 0; i < _cardSlots.Count; i++)
+            {
+                var slot = _cardSlots[i];
+                if (slot == null) continue;
+                if (slot.MultiPic != null) slot.MultiPic.Image = null;
+                if (slot.AreaPic != null) slot.AreaPic.Image = null;
+                if (slot.MultiCard != null) slot.MultiCard.Dispose();
+                if (slot.AreaCard != null) slot.AreaCard.Dispose();
+            }
+            _cardSlots.Clear();
+            _areaCards.Clear();
         }
 
         private void ClearFrameCache()
         {
+            HashSet<Bitmap> liveOnUi = CollectLiveDisplayedBitmaps();
             lock (_frameRenderLock)
             {
+                _activeDisplayedBitmaps.Clear();
+                foreach (var lb in liveOnUi)
+                    _activeDisplayedBitmaps.Add(lb);
+
                 foreach (var kv in _frameCache)
                 {
                     foreach (var item in kv.Value)
@@ -2676,8 +2718,6 @@ namespace MeteoSrazky
                 ReferenceModelId = src.ReferenceModelId,
                 ShowChmiStations = src.ShowChmiStations,
                 ChmiStations = src.ChmiStations,
-                ShowNetatmoStations = src.ShowNetatmoStations,
-                NetatmoStations = src.NetatmoStations,
                 PreviousModelRunLabels = src.PreviousModelRunLabels,
                 PrevRunRegionSums = src.PrevRunRegionSums
             };
@@ -2808,14 +2848,15 @@ namespace MeteoSrazky
 
         private async void PopulateMultiView()
         {
+            int myRenderVer = ++_multiViewRenderVersion;
+
             if (_lastResult == null)
             {
                 _multiViewPanel.SuspendLayout();
                 _areaMultiViewPanel.SuspendLayout();
                 _multiViewPanel.Controls.Clear();
                 _areaMultiViewPanel.Controls.Clear();
-                _cardSlots.Clear();
-                _areaCards.Clear();
+                DetachAndDisposeCardSlots();
                 _lastCardSignature = "";
                 _multiViewPanel.ResumeLayout();
                 _areaMultiViewPanel.ResumeLayout();
@@ -2854,7 +2895,7 @@ namespace MeteoSrazky
                 var stepCopy = CloneResultForStep(resultRef, stepSnapshot);
                 rendered = await Task.Run(() => RenderJobsParallel(stepCopy, renderJobs));
 
-                if (_lastResult != resultRef || _lastResult.SelectedTimeStepIndex != stepSnapshot)
+                if (myRenderVer != _multiViewRenderVersion || _lastResult != resultRef || _lastResult.SelectedTimeStepIndex != stepSnapshot)
                 {
                     StoreFrameInCache(frameKey, rendered);
                     return;
@@ -2862,9 +2903,10 @@ namespace MeteoSrazky
                 StoreFrameInCache(frameKey, rendered);
             }
 
-            var prevDisplayed = new List<Bitmap>(_activeDisplayedBitmaps);
-            _activeDisplayedBitmaps.Clear();
+            if (myRenderVer != _multiViewRenderVersion)
+                return;
 
+            var prevDisplayed = CollectLiveDisplayedBitmaps();
             bool canReuseInPlace = (_lastCardSignature == signature && _cardSlots.Count == rendered.Count);
 
             if (canReuseInPlace)
@@ -2874,7 +2916,6 @@ namespace MeteoSrazky
                     var entry = rendered[i];
                     var slot = _cardSlots[i];
                     Bitmap fullBmp = entry.Item3;
-                    _activeDisplayedBitmaps.Add(fullBmp);
 
                     slot.ModelName = entry.Item1;
                     slot.ModelKey = entry.Item2;
@@ -2886,6 +2927,7 @@ namespace MeteoSrazky
 
                     slot.MultiPic.Image = fullBmp;
                     slot.AreaPic.Image = fullBmp;
+                    slot.AreaPic.SetView(_areaZoom, _areaPan, false);
                 }
             }
             else
@@ -2894,8 +2936,7 @@ namespace MeteoSrazky
                 _areaMultiViewPanel.SuspendLayout();
                 _multiViewPanel.Controls.Clear();
                 _areaMultiViewPanel.Controls.Clear();
-                _cardSlots.Clear();
-                _areaCards.Clear();
+                DetachAndDisposeCardSlots();
                 _lastCardSignature = signature;
 
                 foreach (var entry in rendered)
@@ -2903,7 +2944,6 @@ namespace MeteoSrazky
                     string modelName = entry.Item1;
                     string modelKey = entry.Item2;
                     Bitmap fullBmp = entry.Item3;
-                    _activeDisplayedBitmaps.Add(fullBmp);
 
                     bool stale = EnsembleStats.IsModelRunStale(resultRef, modelKey);
                     bool isSummary = EnsembleStats.IsSummaryMapKey(modelKey);
@@ -2987,9 +3027,11 @@ namespace MeteoSrazky
                     {
                         Dock = DockStyle.Fill,
                         Image = fullBmp,
-                        BackColor = Color.FromArgb(245, 248, 252)
+                        BackColor = Color.FromArgb(245, 248, 252),
+                        RequireCtrlForWheelZoom = true
                     };
                     areaPic.SetView(_areaZoom, _areaPan, false);
+                    areaPic.WheelScrollRequested += delta => _areaMultiViewPanel.ScrollByWheelDelta(delta);
                     areaPic.ViewChanged += (z, p) => SyncAreaView(areaPic, z, p);
                     areaPic.ImageMouseMoved += pt => OnAreaMapMouseMoved(areaPic, slot.ModelName, pt);
                     areaPic.ImageClicked += pt => OpenMeteogramAtPixel(pt, slot.ModelName);
@@ -3011,9 +3053,14 @@ namespace MeteoSrazky
                     SwitchToMultiView();
             }
 
-            // Safely dispose previously displayed bitmaps that are no longer in _frameCache or displayed
+            // Update _activeDisplayedBitmaps from live controls FIRST, then safely dispose unused bitmaps
+            var nowLive = CollectLiveDisplayedBitmaps();
             lock (_frameRenderLock)
             {
+                _activeDisplayedBitmaps.Clear();
+                foreach (var lb in nowLive)
+                    _activeDisplayedBitmaps.Add(lb);
+
                 var cachedSet = new HashSet<Bitmap>();
                 foreach (var kv in _frameCache)
                     foreach (var it in kv.Value)
@@ -3021,7 +3068,7 @@ namespace MeteoSrazky
 
                 foreach (var oldBmp in prevDisplayed)
                 {
-                    if (oldBmp != null && !_activeDisplayedBitmaps.Contains(oldBmp) && !cachedSet.Contains(oldBmp))
+                    if (oldBmp != null && !nowLive.Contains(oldBmp) && !cachedSet.Contains(oldBmp))
                         oldBmp.Dispose();
                 }
             }
@@ -3139,6 +3186,18 @@ namespace MeteoSrazky
             {
                 valText = WinterRoadCalculator.GetFullLabel(val.Value);
             }
+            else if (_lastResult.Parameter == WeatherParameter.SunshineDuration)
+            {
+                string sunPrefix = val.Value >= 50.0 ? "☀ " : "";
+                valText = sunPrefix + val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " %";
+                if (!EnsembleStats.IsSummaryMapKey(modelKey))
+                {
+                    double sunH, dayH;
+                    double? pctCheck = SunshineCalculator.ComputePointSunshineHoursAndDaylight(nearest, modelKey, _lastResult, out sunH, out dayH);
+                    if (pctCheck.HasValue && dayH > 0.05)
+                        valText += string.Format(CultureInfo.InvariantCulture, " ({0:0.1} h ze {1:0.1} h dne)", sunH, dayH);
+                }
+            }
             else if (_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m)
             {
                 valText = val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + _lastResult.Unit;
@@ -3183,7 +3242,7 @@ namespace MeteoSrazky
                         ? WinterRoadCalculator.GetShortLabel(dispSt)
                         : string.Format(cz, "{0:0.0} {1}", dispSt, _lastResult.Unit);
 
-                    string stSrcTag = nearSt.IsNetatmo ? "Netatmo" : "ČHMÚ";
+                    string stSrcTag = "ČHMÚ";
                     string diffStr = (!isDelta && val.HasValue && modelKey != EnsembleStats.KeyAgreement && _lastResult.Parameter != WeatherParameter.WinterRoadIndex && (_lastResult.SelectedTimeStepIndex < 0 || matchedStepHour))
                         ? string.Format(cz, ", Δ {0:+0.0;-0.0;0.0}", val.Value - dispSt)
                         : "";

@@ -1,7 +1,6 @@
 using System;
 using System.Drawing;
 using System.Globalization;
-using System.IO;
 using System.Windows.Forms;
 
 namespace MeteoSrazky
@@ -11,13 +10,11 @@ namespace MeteoSrazky
         public int DataSourceIndex { get; private set; }
         public string OpenMeteoKeyOrUrl { get; private set; }
         public string MeteologixApiKey { get; private set; }
-        public string NetatmoAccessToken { get; private set; }
-        public string NetatmoRefreshToken { get; private set; }
-        public string NetatmoClientId { get; private set; }
-        public string NetatmoClientSecret { get; private set; }
         public string OutputDir { get; private set; }
         public bool AutoRunEnabled { get; private set; }
         public int AutoHoursIndex { get; private set; }
+        public bool SeasonalThemeAuto { get; private set; }
+        public int FixedThemeIndex { get; private set; }
         public bool CacheCleared { get; private set; }
 
         private readonly ComboBox _cmbDataSource;
@@ -25,12 +22,9 @@ namespace MeteoSrazky
         private readonly TextBox _txtMlxKey;
         private readonly Button _btnVerify;
         private readonly Label _lblVerifyStatus;
-        private readonly TextBox _txtNatAccess;
-        private readonly TextBox _txtNatRefresh;
-        private readonly TextBox _txtNatCid;
-        private readonly TextBox _txtNatCsec;
-        private readonly Button _btnVerifyNat;
-        private readonly Label _lblNatStatus;
+        private readonly CheckBox _chkSeasonalAuto;
+        private readonly ComboBox _cmbFixedTheme;
+        private readonly Label _lblSeasonPreview;
         private readonly TextBox _txtOutDir;
         private readonly CheckBox _chkAuto;
         private readonly ComboBox _cmbAutoHours;
@@ -41,19 +35,17 @@ namespace MeteoSrazky
             int dataSourceIndex,
             string openMeteoKeyOrUrl,
             string meteologixApiKey,
-            string netatmoAccessToken,
-            string netatmoRefreshToken,
-            string netatmoClientId,
-            string netatmoClientSecret,
             string outputDir,
             bool autoRunEnabled,
             int autoHoursIndex,
+            bool seasonalThemeAuto,
+            int fixedThemeIndex,
             ForecastResult lastResult)
         {
             _lastResult = lastResult;
 
             Text = "Nastavení aplikace — MeteoBarbucha ČR";
-            Size = new Size(575, 760);
+            Size = new Size(575, 695);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -78,7 +70,7 @@ namespace MeteoSrazky
             _cmbDataSource = new ComboBox
             {
                 Location = new Point(225, y),
-                Width = 300,
+                Width = 305,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             _cmbDataSource.Items.AddRange(new object[]
@@ -90,31 +82,31 @@ namespace MeteoSrazky
                 "Pouze Meteologix / Kachelmann API"
             });
             _cmbDataSource.SelectedIndex = (dataSourceIndex >= 0 && dataSourceIndex < _cmbDataSource.Items.Count) ? dataSourceIndex : 0;
-            y += 34;
+            y += 33;
 
             var lblOm = new Label { Text = "Open-Meteo klíč nebo vlastní URL (volitelné):", Location = new Point(20, y), AutoSize = true };
             y += 21;
             _txtOmKey = new TextBox
             {
                 Location = new Point(20, y),
-                Width = 505,
+                Width = 510,
                 Text = openMeteoKeyOrUrl ?? ""
             };
-            y += 30;
+            y += 29;
 
             var lblMlx = new Label { Text = "Meteologix API klíč (X-API-Key, volitelné):", Location = new Point(20, y), AutoSize = true };
             y += 21;
             _txtMlxKey = new TextBox
             {
                 Location = new Point(20, y),
-                Width = 400,
+                Width = 405,
                 UseSystemPasswordChar = true,
                 Text = meteologixApiKey ?? ""
             };
             _btnVerify = new Button
             {
                 Text = "Ověřit klíč",
-                Location = new Point(428, y - 1),
+                Location = new Point(433, y - 1),
                 Size = new Size(97, 26),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(30, 41, 59),
@@ -140,76 +132,80 @@ namespace MeteoSrazky
                 Font = new Font("Segoe UI", 8.3f),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 Location = new Point(20, y),
-                Size = new Size(505, 18)
+                Size = new Size(510, 18)
             };
-            y += 26;
+            y += 24;
 
-            // Section 1B: Netatmo OAuth2 tokens
-            var sepNat = new Panel { Location = new Point(20, y), Size = new Size(515, 1), BackColor = Color.FromArgb(226, 232, 240) };
+            // Section 2: Seasonal Appearance
+            var sepTheme = new Panel { Location = new Point(20, y), Size = new Size(510, 1), BackColor = Color.FromArgb(226, 232, 240) };
             y += 10;
 
-            var lblNatTitle = new Label
+            var lblSecTheme = new Label
             {
-                Text = "Stanice Netatmo Weathermap (OAuth2 z dev.netatmo.com, šifrováno DPAPI)",
-                Font = new Font("Segoe UI", 9.3f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(109, 40, 217),
+                Text = "2. Vzhled aplikace a sezónní motiv (Jaro / Léto / Podzim / Zima)",
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42),
                 Location = new Point(20, y),
                 AutoSize = true
             };
-            y += 22;
+            y += 24;
 
-            var lblNatAcc = new Label { Text = "Access Token:", Location = new Point(20, y + 3), AutoSize = true };
-            _txtNatAccess = new TextBox { Location = new Point(125, y), Width = 295, UseSystemPasswordChar = true, Text = netatmoAccessToken ?? "" };
-            _btnVerifyNat = new Button
+            _chkSeasonalAuto = new CheckBox
             {
-                Text = "Ověřit Netatmo",
-                Location = new Point(428, y - 1),
-                Size = new Size(107, 26),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(109, 40, 217),
-                ForeColor = Color.White,
-                Cursor = Cursors.Hand
+                Text = "Automaticky měnit vzhled horního banneru a okna podle ročního období",
+                Location = new Point(20, y),
+                AutoSize = true,
+                Checked = seasonalThemeAuto
             };
-            _btnVerifyNat.FlatAppearance.BorderSize = 0;
-            _btnVerifyNat.Click += async (s, e) =>
-            {
-                _btnVerifyNat.Enabled = false;
-                _lblNatStatus.Text = "Ověřuji Netatmo API...";
-                _lblNatStatus.ForeColor = Color.FromArgb(37, 99, 235);
-                var res = await NetatmoService.VerifyCredentialsAsync(_txtNatAccess.Text, _txtNatRefresh.Text, _txtNatCid.Text, _txtNatCsec.Text);
-                _lblNatStatus.Text = res.Item2;
-                _lblNatStatus.ForeColor = res.Item1 ? Color.FromArgb(5, 150, 105) : Color.FromArgb(220, 38, 38);
-                _btnVerifyNat.Enabled = true;
-            };
-            y += 27;
-
-            var lblNatRef = new Label { Text = "Refresh Token (volit.):", Location = new Point(20, y + 3), AutoSize = true };
-            _txtNatRefresh = new TextBox { Location = new Point(160, y), Width = 375, UseSystemPasswordChar = true, Text = netatmoRefreshToken ?? "" };
             y += 26;
 
-            var lblNatCid = new Label { Text = "Client ID:", Location = new Point(20, y + 3), AutoSize = true };
-            _txtNatCid = new TextBox { Location = new Point(92, y), Width = 170, Text = netatmoClientId ?? "" };
-            var lblNatCsec = new Label { Text = "Client Secret:", Location = new Point(272, y + 3), AutoSize = true };
-            _txtNatCsec = new TextBox { Location = new Point(362, y), Width = 173, UseSystemPasswordChar = true, Text = netatmoClientSecret ?? "" };
-            y += 25;
-
-            _lblNatStatus = new Label
+            var lblFixedTheme = new Label
             {
-                Text = "Vyžaduje bezplatný Access Token (scope read_station) z dev.netatmo.com. S Refresh Tokenem se obnovuje automaticky.",
-                Font = new Font("Segoe UI", 8.0f),
-                ForeColor = Color.FromArgb(100, 116, 139),
-                Location = new Point(20, y),
-                Size = new Size(515, 26)
+                Text = "Pevný vzhled (při vypnutí automatiky):",
+                Location = new Point(38, y + 3),
+                AutoSize = true
             };
-            y += 30;
+            _cmbFixedTheme = new ComboBox
+            {
+                Location = new Point(278, y),
+                Width = 252,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Enabled = !seasonalThemeAuto
+            };
+            _cmbFixedTheme.Items.AddRange(new object[]
+            {
+                "Výchozí tmavý (klasický vzhled)",
+                "Jaro (svěží smaragdový motiv)",
+                "Léto (slunečný azurový motiv)",
+                "Podzim (teplý jantarový motiv)",
+                "Zima (ledový půlnoční motiv)"
+            });
+            _cmbFixedTheme.SelectedIndex = (fixedThemeIndex >= 0 && fixedThemeIndex < _cmbFixedTheme.Items.Count) ? fixedThemeIndex : 0;
+            y += 28;
 
-            // Section 2: Output & Scheduled Download
-            var sep1 = new Panel { Location = new Point(20, y), Size = new Size(505, 1), BackColor = Color.FromArgb(226, 232, 240) };
-            y += 12;
+            _lblSeasonPreview = new Label
+            {
+                Location = new Point(38, y),
+                Size = new Size(492, 20),
+                Font = new Font("Segoe UI", 8.4f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(37, 99, 235)
+            };
+            _chkSeasonalAuto.CheckedChanged += (s, e) =>
+            {
+                _cmbFixedTheme.Enabled = !_chkSeasonalAuto.Checked;
+                UpdateThemePreviewLabel();
+            };
+            _cmbFixedTheme.SelectedIndexChanged += (s, e) => UpdateThemePreviewLabel();
+            UpdateThemePreviewLabel();
+            y += 24;
+
+            // Section 3: Output & Scheduled Download
+            var sep1 = new Panel { Location = new Point(20, y), Size = new Size(510, 1), BackColor = Color.FromArgb(226, 232, 240) };
+            y += 10;
 
             var lblSec2 = new Label
             {
-                Text = "2. Ukládání výstupů a automatické stahování",
+                Text = "3. Ukládání výstupů a automatické stahování",
                 Font = new Font("Segoe UI", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
                 Location = new Point(20, y),
@@ -222,13 +218,13 @@ namespace MeteoSrazky
             _txtOutDir = new TextBox
             {
                 Location = new Point(20, y),
-                Width = 400,
+                Width = 405,
                 Text = outputDir ?? ""
             };
             var btnBrowse = new Button
             {
                 Text = "Vybrat...",
-                Location = new Point(428, y - 1),
+                Location = new Point(433, y - 1),
                 Size = new Size(97, 26),
                 FlatStyle = FlatStyle.Flat
             };
@@ -241,7 +237,7 @@ namespace MeteoSrazky
                         _txtOutDir.Text = fb.SelectedPath;
                 }
             };
-            y += 34;
+            y += 32;
 
             _chkAuto = new CheckBox
             {
@@ -252,7 +248,7 @@ namespace MeteoSrazky
             };
             _cmbAutoHours = new ComboBox
             {
-                Location = new Point(435, y),
+                Location = new Point(440, y),
                 Width = 90,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
@@ -266,23 +262,23 @@ namespace MeteoSrazky
                 Font = new Font("Segoe UI", 8.2f),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 Location = new Point(38, y),
-                Size = new Size(488, 28)
+                Size = new Size(492, 28)
             };
-            y += 34;
+            y += 32;
 
-            // Section 3: Cache & Diagnostics
-            var sep2 = new Panel { Location = new Point(20, y), Size = new Size(505, 1), BackColor = Color.FromArgb(226, 232, 240) };
-            y += 12;
+            // Section 4: Cache & Diagnostics
+            var sep2 = new Panel { Location = new Point(20, y), Size = new Size(510, 1), BackColor = Color.FromArgb(226, 232, 240) };
+            y += 10;
 
             var lblSec3 = new Label
             {
-                Text = "3. Mezipaměť (12h cache + offline záloha) a diagnostika",
+                Text = "4. Mezipaměť (12h cache + offline záloha) a diagnostika",
                 Font = new Font("Segoe UI", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
                 Location = new Point(20, y),
                 AutoSize = true
             };
-            y += 24;
+            y += 23;
 
             _lblCacheStats = new Label
             {
@@ -291,7 +287,7 @@ namespace MeteoSrazky
                 ForeColor = Color.FromArgb(51, 65, 85)
             };
             RefreshCacheStatsLabel();
-            y += 24;
+            y += 23;
 
             var btnClearCache = new Button
             {
@@ -338,7 +334,7 @@ namespace MeteoSrazky
             var btnSave = new Button
             {
                 Text = "Uložit nastavení",
-                Location = new Point(278, 10),
+                Location = new Point(283, 10),
                 Size = new Size(140, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.FromArgb(37, 99, 235),
@@ -352,10 +348,8 @@ namespace MeteoSrazky
                 DataSourceIndex = _cmbDataSource.SelectedIndex;
                 OpenMeteoKeyOrUrl = _txtOmKey.Text.Trim();
                 MeteologixApiKey = _txtMlxKey.Text.Trim();
-                NetatmoAccessToken = _txtNatAccess.Text.Trim();
-                NetatmoRefreshToken = _txtNatRefresh.Text.Trim();
-                NetatmoClientId = _txtNatCid.Text.Trim();
-                NetatmoClientSecret = _txtNatCsec.Text.Trim();
+                SeasonalThemeAuto = _chkSeasonalAuto.Checked;
+                FixedThemeIndex = _cmbFixedTheme.SelectedIndex;
                 OutputDir = _txtOutDir.Text.Trim();
                 AutoRunEnabled = _chkAuto.Checked;
                 AutoHoursIndex = _cmbAutoHours.SelectedIndex;
@@ -366,7 +360,7 @@ namespace MeteoSrazky
             var btnCancel = new Button
             {
                 Text = "Zrušit",
-                Location = new Point(428, 10),
+                Location = new Point(433, 10),
                 Size = new Size(97, 34),
                 FlatStyle = FlatStyle.Flat,
                 BackColor = Color.White,
@@ -385,11 +379,30 @@ namespace MeteoSrazky
             Controls.AddRange(new Control[]
             {
                 lblSec1, lblDs, _cmbDataSource, lblOm, _txtOmKey, lblMlx, _txtMlxKey, _btnVerify, _lblVerifyStatus,
-                sepNat, lblNatTitle, lblNatAcc, _txtNatAccess, _btnVerifyNat, lblNatRef, _txtNatRefresh, lblNatCid, _txtNatCid, lblNatCsec, _txtNatCsec, _lblNatStatus,
+                sepTheme, lblSecTheme, _chkSeasonalAuto, lblFixedTheme, _cmbFixedTheme, _lblSeasonPreview,
                 sep1, lblSec2, lblOut, _txtOutDir, btnBrowse, _chkAuto, _cmbAutoHours, lblJitter,
                 sep2, lblSec3, _lblCacheStats, btnClearCache, btnDiag,
                 bottom
             });
+        }
+
+        private void UpdateThemePreviewLabel()
+        {
+            var kind = SeasonalTheme.ResolveActiveKind(_chkSeasonalAuto.Checked, _cmbFixedTheme.SelectedIndex, DateTime.Now);
+            var pal = SeasonalTheme.GetPalette(kind);
+            if (_chkSeasonalAuto.Checked)
+            {
+                _lblSeasonPreview.Text = "Aktivní sezóna dle kalendáře (" + DateTime.Now.ToString("dd.MM.") + "): " + pal.BadgeText + " — mění horní banner a tón okna.";
+            }
+            else if (kind == SeasonThemeKind.DefaultClassic)
+            {
+                _lblSeasonPreview.Text = "Aktivní vzhled: Výchozí tmavý (automatická sezónní změna je vypnutá).";
+            }
+            else
+            {
+                _lblSeasonPreview.Text = "Aktivní pevný vzhled: " + pal.BadgeText + " (automatická sezónní změna je vypnutá).";
+            }
+            _lblSeasonPreview.ForeColor = pal.PrimaryAccent;
         }
 
         private void RefreshCacheStatsLabel()

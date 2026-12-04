@@ -329,10 +329,6 @@ namespace MeteoSrazky
                         if (maxObsDt != DateTime.MinValue)
                             chmiNote += "   |   ● ČHMÚ: " + maxObsDt.ToString("HH:mm", CultureInfo.InvariantCulture);
                     }
-                    if (!isDeltaMode && result.ShowNetatmoStations && result.NetatmoStations != null && result.NetatmoStations.Count > 0)
-                    {
-                        chmiNote += "   |   ● Netatmo (" + result.NetatmoStations.Count + ")";
-                    }
 
                     string subtitle = "Období: " + dateSpan + runInfo + chmiNote + notePart + "   |   Vygenerováno: " + result.FetchedAt.ToString("dd.MM.yyyy HH:mm");
                     g.DrawString(subtitle, subFont, mutedBrush, 26, 48);
@@ -582,10 +578,14 @@ namespace MeteoSrazky
                         g.DrawPath(krajePen, krajePath);
                     }
 
-                    // 3.5 Wind barbs (praporky větru) on wind speed / gust maps
+                    // 3.5 Wind barbs (praporky větru) on wind speed / gust maps, or solar symbols on sunshine maps
                     if (!isAgreementMap && (result.Parameter == WeatherParameter.WindSpeed10m || result.Parameter == WeatherParameter.WindGusts10m))
                     {
                         DrawWindBarbsOverlay(g, result, modelKey, projRect);
+                    }
+                    else if (!isAgreementMap && !isDeltaMode && result.Parameter == WeatherParameter.SunshineDuration)
+                    {
+                        DrawSunshineSymbolsOverlay(g, result, modelKey, projRect);
                     }
 
                     // 4. Regional capital cities & value pills
@@ -639,6 +639,10 @@ namespace MeteoSrazky
                             {
                                 valStr = WinterRoadCalculator.GetShortLabel(val.Value);
                             }
+                            else if (result.Parameter == WeatherParameter.SunshineDuration)
+                            {
+                                valStr = (val.Value >= 50.0 ? "☀ " : "") + val.Value.ToString("0", CultureInfo.InvariantCulture) + " %";
+                            }
                             else
                             {
                                 valStr = val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " " + unit;
@@ -666,14 +670,12 @@ namespace MeteoSrazky
                         }
                     }
 
-                    // 4.5 Live ČHMÚ & Netatmo station observations overlays
+                    // 4.5 Live ČHMÚ station observations overlay
                     if (!isDeltaMode)
                     {
                         var stOccupied = new List<RectangleF>();
                         if (result.ShowChmiStations && result.ChmiStations != null && result.ChmiStations.Count > 0)
                             DrawStationLayer(g, result, result.ChmiStations, projRect, Color.FromArgb(235, 6, 95, 70), false, stOccupied);
-                        if (result.ShowNetatmoStations && result.NetatmoStations != null && result.NetatmoStations.Count > 0)
-                            DrawStationLayer(g, result, result.NetatmoStations, projRect, Color.FromArgb(235, 109, 40, 217), true, stOccupied);
                     }
 
                     string legendTitle = paramInfo.LegendTitle;
@@ -891,8 +893,11 @@ namespace MeteoSrazky
                     x += 36;
                 }
 
+                double statsVal = avg.HasValue ? avg.Value : 0.0;
                 string stats = avg.HasValue
-                    ? string.Format(CultureInfo.InvariantCulture, "Průměr ČR: {0:0.0} {3}   |   Min kraj: {1:0.0} {3}   |   Max kraj: {2:0.0} {3}", avg.Value, min.Value, max.Value, unit)
+                    ? (result.Parameter == WeatherParameter.SunshineDuration
+                        ? string.Format(CultureInfo.InvariantCulture, "Průměrný svit ČR: {0:0.0} %   |   Min kraj: {1:0.0} %   |   Max kraj: {2:0.0} %", statsVal, min.Value, max.Value)
+                        : string.Format(CultureInfo.InvariantCulture, "Průměr ČR: {0:0.0} {3}   |   Min kraj: {1:0.0} {3}   |   Max kraj: {2:0.0} {3}", statsVal, min.Value, max.Value, unit))
                     : "Data nejsou pro tento model k dispozici.";
 
                 SizeF statsSize = g.MeasureString(stats, labelFont);
@@ -1036,6 +1041,121 @@ namespace MeteoSrazky
             }
         }
 
+        private static void DrawSunshineSymbolsOverlay(Graphics g, ForecastResult result, string modelKey, Rectangle projRect)
+        {
+            if (result == null || result.GridPoints == null || result.GridPoints.Count == 0)
+                return;
+
+            var regionCenters = new List<PointF>();
+            foreach (var r in CzechData.Regions)
+                regionCenters.Add(Project(r.Latitude, r.Longitude, projRect));
+
+            var drawnScreen = new List<PointF>();
+            var tempList = new List<double>(result.Models.Count);
+
+            using (var sunCoreBrush = new SolidBrush(Color.FromArgb(235, 245, 158, 11)))
+            using (var sunBrightBrush = new SolidBrush(Color.FromArgb(245, 253, 224, 71)))
+            using (var sunRayPen = new Pen(Color.FromArgb(225, 217, 119, 6), 1.7f))
+            using (var haloPen = new Pen(Color.FromArgb(190, 255, 255, 255), 3.0f))
+            using (var cloudLightBrush = new SolidBrush(Color.FromArgb(225, 248, 250, 252)))
+            using (var cloudDarkBrush = new SolidBrush(Color.FromArgb(210, 71, 85, 105)))
+            using (var cloudBorderPen = new Pen(Color.FromArgb(190, 51, 65, 85), 1.2f))
+            {
+                for (int i = 0; i < result.GridPoints.Count; i++)
+                {
+                    var gp = result.GridPoints[i];
+                    if (string.IsNullOrEmpty(gp.RegionCode))
+                        continue;
+
+                    double? val = null;
+                    if (EnsembleStats.IsSummaryMapKey(modelKey))
+                    {
+                        tempList.Clear();
+                        foreach (var m in result.Models)
+                        {
+                            double? mv = WeatherService.GetEffectiveGridPointValue(result, gp, m.Id, result.SelectedTimeStepIndex);
+                            if (mv.HasValue) tempList.Add(mv.Value);
+                        }
+                        int hits, tot;
+                        val = EnsembleStats.ComputeSummaryFromValues(tempList, modelKey, result.EffectiveAgreementThreshold, result.Parameter, out hits, out tot);
+                    }
+                    else if (!string.IsNullOrEmpty(modelKey))
+                    {
+                        val = WeatherService.GetEffectiveGridPointValue(result, gp, modelKey, result.SelectedTimeStepIndex);
+                    }
+
+                    if (!val.HasValue) continue;
+
+                    PointF pt = Project(gp.Latitude, gp.Longitude, projRect);
+
+                    // Keep clear of regional capital pills
+                    bool nearCap = false;
+                    for (int rc = 0; rc < regionCenters.Count; rc++)
+                    {
+                        float rx = pt.X - regionCenters[rc].X;
+                        float ry = pt.Y - (regionCenters[rc].Y - 12f);
+                        if (Math.Abs(rx) < 52f && Math.Abs(ry) < 30f) { nearCap = true; break; }
+                    }
+                    if (nearCap) continue;
+
+                    bool tooClose = false;
+                    for (int j = 0; j < drawnScreen.Count; j++)
+                    {
+                        float dx = pt.X - drawnScreen[j].X;
+                        float dy = pt.Y - drawnScreen[j].Y;
+                        if (dx * dx + dy * dy < 88f * 88f) { tooClose = true; break; }
+                    }
+                    if (tooClose) continue;
+                    drawnScreen.Add(pt);
+
+                    double pct = val.Value;
+                    if (pct >= 55.0)
+                    {
+                        // Radiant sun glyph
+                        float r = pct >= 80.0 ? 6.2f : 5.2f;
+                        float rayOuter = r + 4.4f;
+                        for (int k = 0; k < 8; k++)
+                        {
+                            double ang = k * (Math.PI / 4.0);
+                            float x1 = pt.X + (float)(Math.Cos(ang) * (r + 1.2f));
+                            float y1 = pt.Y + (float)(Math.Sin(ang) * (r + 1.2f));
+                            float x2 = pt.X + (float)(Math.Cos(ang) * rayOuter);
+                            float y2 = pt.Y + (float)(Math.Sin(ang) * rayOuter);
+                            g.DrawLine(haloPen, x1, y1, x2, y2);
+                            g.DrawLine(sunRayPen, x1, y1, x2, y2);
+                        }
+                        g.FillEllipse(Brushes.White, pt.X - r - 1.2f, pt.Y - r - 1.2f, (r + 1.2f) * 2f, (r + 1.2f) * 2f);
+                        g.FillEllipse(sunBrightBrush, pt.X - r, pt.Y - r, r * 2f, r * 2f);
+                        g.DrawEllipse(sunRayPen, pt.X - r, pt.Y - r, r * 2f, r * 2f);
+                    }
+                    else if (pct >= 18.0)
+                    {
+                        // Partly sunny (sun peeking behind small cloud)
+                        float sx = pt.X - 3.5f;
+                        float sy = pt.Y - 3.0f;
+                        g.FillEllipse(sunCoreBrush, sx - 4.8f, sy - 4.8f, 9.6f, 9.6f);
+                        g.DrawEllipse(Pens.White, sx - 4.8f, sy - 4.8f, 9.6f, 9.6f);
+
+                        RectangleF c1 = new RectangleF(pt.X - 5.5f, pt.Y - 1.5f, 13f, 7.5f);
+                        RectangleF c2 = new RectangleF(pt.X - 2.5f, pt.Y - 4.2f, 7.5f, 7.5f);
+                        g.FillEllipse(cloudLightBrush, c2);
+                        g.FillRectangle(cloudLightBrush, c1);
+                        g.DrawArc(cloudBorderPen, c2, 190f, 170f);
+                        g.DrawLine(cloudBorderPen, c1.Left, c1.Bottom, c1.Right, c1.Bottom);
+                    }
+                    else
+                    {
+                        // Overcast / low stratus (< 18 % sunshine)
+                        RectangleF cBase = new RectangleF(pt.X - 6.5f, pt.Y - 1.5f, 13f, 6.5f);
+                        RectangleF cTop = new RectangleF(pt.X - 3.5f, pt.Y - 4.5f, 7.5f, 7.0f);
+                        g.FillEllipse(cloudDarkBrush, cTop);
+                        g.FillRectangle(cloudDarkBrush, cBase);
+                        g.DrawEllipse(Pens.White, cTop.X, cTop.Y, cTop.Width, cTop.Height);
+                    }
+                }
+            }
+        }
+
         public static Color GetPrecipColor(double mm)
         {
             return GetValueColor(mm, WeatherParameter.TotalPrecipitation, false);
@@ -1053,6 +1173,7 @@ namespace MeteoSrazky
                 case WeatherParameter.DewPoint2m:
                     return new double[] { -15, -10, -5, 0, 5, 10, 15, 20, 25, 30 };
                 case WeatherParameter.CloudCover:
+                case WeatherParameter.SunshineDuration:
                     return new double[] { 0, 10, 25, 40, 55, 70, 85, 95 };
                 case WeatherParameter.WindGusts10m:
                 case WeatherParameter.WindSpeed10m:
@@ -1110,6 +1231,16 @@ namespace MeteoSrazky
                     if (val < 75.0) return Color.FromArgb(148, 163, 184);
                     if (val < 90.0) return Color.FromArgb(100, 116, 139);
                     return Color.FromArgb(71, 85, 105);
+
+                case WeatherParameter.SunshineDuration:
+                    if (val < 5.0) return Color.FromArgb(100, 116, 139);
+                    if (val < 15.0) return Color.FromArgb(148, 163, 184);
+                    if (val < 30.0) return Color.FromArgb(191, 219, 254);
+                    if (val < 45.0) return Color.FromArgb(254, 249, 195);
+                    if (val < 60.0) return Color.FromArgb(254, 240, 138);
+                    if (val < 75.0) return Color.FromArgb(253, 224, 71);
+                    if (val < 90.0) return Color.FromArgb(251, 191, 36);
+                    return Color.FromArgb(245, 158, 11);
 
                 case WeatherParameter.WindGusts10m:
                 case WeatherParameter.WindSpeed10m:
@@ -1237,6 +1368,7 @@ namespace MeteoSrazky
                 case WeatherParameter.FreezingLevelHeight:
                     return new double[] { -600, -300, -100, -25, 0, 25, 100, 300, 600 };
                 case WeatherParameter.CloudCover:
+                case WeatherParameter.SunshineDuration:
                     return new double[] { -50, -30, -15, -5, 0, 5, 15, 30, 50 };
                 case WeatherParameter.WinterRoadIndex:
                     return new double[] { -3, -2, -1, 0, 1, 2, 3 };
@@ -1285,22 +1417,6 @@ namespace MeteoSrazky
             if (result.ShowChmiStations && result.ChmiStations != null)
             {
                 foreach (var st in result.ChmiStations)
-                {
-                    PointF sp = Project(st.Latitude, st.Longitude, projRect);
-                    double dx = sp.X - imgPt.X;
-                    double dy = sp.Y - imgPt.Y;
-                    double d2 = dx * dx + dy * dy;
-                    if (d2 <= bestD2)
-                    {
-                        bestD2 = d2;
-                        best = st;
-                    }
-                }
-            }
-
-            if (result.ShowNetatmoStations && result.NetatmoStations != null)
-            {
-                foreach (var st in result.NetatmoStations)
                 {
                     PointF sp = Project(st.Latitude, st.Longitude, projRect);
                     double dx = sp.X - imgPt.X;

@@ -2,6 +2,24 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [1.4.5] - 2026-12-04
+### Added
+- **Relative Sunshine Duration Parameter (`SunshineCalculator.cs`, `WeatherParameter.SunshineDuration`)**:
+  - Added **`Sluneční svit (%)`** computing relative sunshine duration (`0–100 %`) over any forecast horizon, custom window, or `Předpovědi` preset normalized by astronomical daylight hours (`solar elevation > -0.833°` with EU CET/CEST handling; `0 %` at night) across Open-Meteo (`sunshine_duration`), Bright Sky DWD (`sunshine` / cloud fallback), and MET Norway.
+  - Added a dedicated slate-to-solar-gold map palette, meteorological sky glyphs (**radiant sun `☀`, partly sunny, overcast**) across the map, `☀ %` regional badges, warning presets (`50 / 75 / 90 %`), and exact sunshine hours vs. daylight hours (`X.X h ze Y.Y h dne`) in map hover tooltips.
+- **Seasonal Application Theme (`SeasonalTheme.cs`, `SettingsDialog.cs`, `SettingsManager.cs`)**:
+  - Automatic seasonal styling of the top gradient banner (with subtle seasonal vector motifs and badge) and workspace/accent palette for **Jaro** (Mar–May), **Léto** (Jun–Aug), **Podzim** (Sep–Nov), and **Zima** (Dec–Feb).
+  - Added settings in `⚙ Nastavení` to disable automatic seasonal switching and lock **Default Classic** dark navy appearance (or any fixed season).
+- **Neighboring-Country Open-Data Models & `Okolní státy` Preset (`Regions.cs`, `MainForm.cs`)**:
+  - Added **`C-LAEF Rakousko (1 km)`** (`geosphere_claef_austria`, GeoSphere Austria — successor to discontinued AROME Austria), **`ALADIN Stř. Evropa (2 km)`** (`chmi_aladin_central_europe_2km`, LACE domain covering CZ/SK/PL/AT/DE), and **`HARMONIE-AROME Evropa`** (`knmi_harmonie_arome_europe`, 5.5 km) alongside German **DWD `ICON-D2` / `ICON-D2 RUC` / `ICON-EU`**, plus a new **`Okolní státy`** quick-selection link.
+### Fixed
+- **CancellationTokenSource `ObjectDisposedException` Fix (`MainForm.cs`)**: Eliminated premature `_fetchCts.Dispose()` when cancelling an in-flight download during rapid parameter/preset switching and guarded `finally` UI cleanup with run-token ownership.
+- **Tab-Switch `PictureBox` `ArgumentException` Crash Fix (`MainForm.cs`)**: Prevented premature `Bitmap.Dispose()` on active `PictureBox` images during re-entrant async `PopulateMultiView()` renders via render-generation tracking (`_multiViewRenderVersion`), live-control bitmap scanning (`CollectLiveDisplayedBitmaps()`), and synchronized in-place `SetView` updates on `Výběr oblast` cards.
+- **Smooth Map Grid Scrolling Without Row Skipping (`MainForm.cs`, `ZoomablePictureBox.cs`)**: Overrode `BufferedFlowLayoutPanel.ScrollToControl` (preventing focus-induced scroll jumps) and implemented uniform `96 px` wheel-step scrolling across both `Mapy ČR` and `Výběr oblast` (with `Ctrl + MouseWheel` or `Lupa + / −` for synchronized area zooming), fixing page-skipping on Windows 10.
+- **Responsive Non-Maximized Header Layout (`MainForm.cs`)**: Replaced fixed-offset header placement with dynamic right-to-left button layout and auto-ellipsized subtitle sizing so top-left titles never overlap `⚙ Nastavení` at smaller window widths or 125%+ Windows DPI scaling.
+### Removed
+- **Netatmo Integration Removed (`SettingsDialog.cs`, `SettingsManager.cs`, `MainForm.cs`, `MapRenderer.cs`)**: Completely removed `Stanice Netatmo`, Netatmo OAuth2 token fields in settings, and `NetatmoService.cs`, restoring a compact 2-row timeline toolbar.
+
 ## [1.4.4] - 2026-12-03
 ### Added
 - **Preset Envelope Prefetch & Instant Auto-Switch (`ForecastPeriodPresets.cs`, `WeatherService.cs`, `MainForm.cs`)**: When fetching in `Předpovědi` mode, a single continuous master download now slices and populates all operational forecast preset windows (`Ranní`, `Odpolední`, `Střednědobá`, `Večerní`, `Ikonky`, `Silnice`) into the in-memory cache (`48`-entry capacity). Switching groups or sub-items inside `Předpovědi` automatically refreshes all tables, maps, and timelines immediately with zero extra API requests.

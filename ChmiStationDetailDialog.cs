@@ -39,7 +39,7 @@ namespace MeteoSrazky
                     _series.Add(new KeyValuePair<DateTime, double>(kv.Key, Math.Round(kv.Value * scale, 1)));
             }
 
-            string sourceLabel = station.IsNetatmo ? "Stanice Netatmo" : "Stanice ČHMÚ";
+            string sourceLabel = "Stanice ČHMÚ";
             Text = string.Format(
                 cz,
                 "{0}: {1} ({2}) — {3}",
@@ -224,9 +224,7 @@ namespace MeteoSrazky
             var paramInfo = CzechData.GetParameterInfo(_result.Parameter);
             string unit = string.IsNullOrEmpty(_result.Unit) ? paramInfo.Unit : _result.Unit;
 
-            string chartSubtitle = _station.IsNetatmo
-                ? "Průběh měření Netatmo (průběžně sbíráno při automatické aktualizaci) — " + paramInfo.DisplayName
-                : "Průběh naměřených hodnot ze stanice (10minutové kroky OpenData ČHMÚ) — " + paramInfo.DisplayName;
+            string chartSubtitle = "Průběh naměřených hodnot ze stanice (10minutové kroky OpenData ČHMÚ) — " + paramInfo.DisplayName;
 
             using (var titleFont = new Font("Segoe UI", 10.5f, FontStyle.Bold))
             using (var axisFont = new Font("Segoe UI", 8.2f))
@@ -242,9 +240,7 @@ namespace MeteoSrazky
 
                 if (_series.Count < 2)
                 {
-                    string singleMsg = _station.IsNetatmo
-                        ? "Stanice Netatmo má zatím 1 aktuální snímek (" + _station.ObservedAtLocal.ToString("dd.MM. HH:mm", cz) + "). Při zapnuté volbě „Auto 10 min“ se křivka bude automaticky doplňovat."
-                        : "Podrobná 10minutová časová řada není pro tuto stanici k dispozici.";
+                    string singleMsg = "Podrobná 10minutová časová řada není pro tuto stanici k dispozici.";
                     g.DrawString(singleMsg, titleFont, mutedBrush, left, top + 24);
                     return;
                 }
@@ -318,8 +314,8 @@ namespace MeteoSrazky
                     g.DrawString(tStr, axisFont, k == xLabels ? darkBrush : mutedBrush, gx - 16, plot.Bottom + 6);
                 }
 
-                Color curveColor = _station.IsNetatmo ? Color.FromArgb(109, 40, 217) : Color.FromArgb(6, 95, 70);
-                Color areaColor = _station.IsNetatmo ? Color.FromArgb(36, 139, 92, 246) : Color.FromArgb(36, 16, 185, 129);
+                Color curveColor = Color.FromArgb(6, 95, 70);
+                Color areaColor = Color.FromArgb(36, 16, 185, 129);
 
                 // Soft fill under curve
                 var fillPts = new PointF[pts.Length + 2];
