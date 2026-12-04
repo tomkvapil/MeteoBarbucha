@@ -71,6 +71,8 @@ namespace MeteoSrazky
             if (string.IsNullOrEmpty(modelId)) return false;
             if (modelId == AlternativeWeatherProviders.MetNoId || modelId == AlternativeWeatherProviders.BrightSkyId)
                 return false;
+            if (modelId == ImgwCosmoService.ModelId)
+                return false;
             if (modelId.StartsWith("meteologix_", StringComparison.OrdinalIgnoreCase))
                 return false;
             return true;
@@ -85,7 +87,8 @@ namespace MeteoSrazky
                    modelId == "dwd_icon_d2_ruc_native" ||
                    modelId == "icon_eu" ||
                    modelId == "knmi_harmonie_arome_europe" ||
-                   modelId == "meteofrance_arpege_europe";
+                   modelId == "meteofrance_arpege_europe" ||
+                   modelId == ImgwCosmoService.ModelId;
         }
 
         public static bool IsNeighborCountryModel(string modelId)
@@ -95,7 +98,8 @@ namespace MeteoSrazky
                    modelId == "icon_d2" ||
                    modelId == "dwd_icon_d2_ruc_native" ||
                    modelId == "icon_eu" ||
-                   modelId == "knmi_harmonie_arome_europe";
+                   modelId == "knmi_harmonie_arome_europe" ||
+                   modelId == ImgwCosmoService.ModelId;
         }
 
         public static bool IsGlobalModel(string modelId)
@@ -302,6 +306,7 @@ namespace MeteoSrazky
             new WeatherModelInfo { Id = "dwd_icon_d2_ruc_native", DisplayName = "ICON-D2 RUC (DWD)", Provider = "DWD" },
             new WeatherModelInfo { Id = "icon_eu", DisplayName = "ICON-EU (DWD)", Provider = "DWD" },
             new WeatherModelInfo { Id = "knmi_harmonie_arome_europe", DisplayName = "HARMONIE-AROME Evropa", Provider = "KNMI / Stř. Evropa" },
+            new WeatherModelInfo { Id = ImgwCosmoService.ModelId, DisplayName = "IMGW COSMO (Polsko, 7 km)", Provider = "IMGW-PIB GRIB1" },
             new WeatherModelInfo { Id = "meteofrance_arpege_europe", DisplayName = "ARPEGE Europe", Provider = "Météo-France" },
             // Globální modely a alternativní zdroje
             new WeatherModelInfo { Id = "ecmwf_ifs025", DisplayName = "ECMWF IFS 0.25°", Provider = "ECMWF" },

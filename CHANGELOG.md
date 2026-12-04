@@ -2,6 +2,21 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [1.4.6] - 2026-12-04
+### Added
+- **Direct Polish IMGW-PIB COSMO 2k8 GRIB1 Integration (`Grib1Decoder.cs`, `ImgwCosmoService.cs`)**:
+  - Built a pure C# streaming GRIB1 decoder (`Grib1Decoder.cs`) supporting simple grid-point packing (`BDS 0x08/0x00`), rotated geographical coordinates (`415 × 460`, `0.0625°` ≈ 7 km), and automatic skipping of 3D hybrid-level records.
+  - Added **`IMGW COSMO (Polsko, 7 km)`** (`imgw_cosmo_pl`) under `Okolní státy` / `Hi-Res`, defaulting to a **sparse 6-hour step** (`po 6 hodinách` with interpolated hourly timeline steps) and offering an optional **1-hour step** in `⚙ Nastavení` with an explicit data/CPU warning.
+  - Raw ~154 MB GRIB1 files are streamed to `%TEMP%` and **deleted immediately** after decoding Czechia points; only compact decoded step payloads (~40 KB) are retained in `DiskCache`.
+  - Fixed GRIB1 GDS rotated-grid byte offsets and automatic `Di`/`Dj` step derivation from `(La2, Lo2)` (`0.025°` on IMGW's operational `380 × 405` grid) when `Di = Dj = 0`.
+- **Downloaded Model Data Submenu (`MainForm.cs`, `SettingsDialog.cs`)**:
+  - Replaced the redundant bottom-left settings link with a live **Model Data Status panel** (`Data stažených modelů`) displaying active model run timestamps, live download progress & transfer speed (`MB/s`), and a **`↻ Vynutit aktualizaci dat`** button.
+  - Integrated the full model-run summary, IMGW step selector, and **`↻ Vynutit aktualizaci`** action into `⚙ Nastavení` as well.
+- **Feedback Dialog (`FeedbackDialog.cs`)**:
+  - Replaced the broken `mailto:` link on **`Návrh na změnu`** with a dedicated feedback form supporting one-click **Gmail Web**, **Outlook Web**, and **Copy to Clipboard** delivery to `tom.kvapil89@gmail.com` with automatic version/OS metadata.
+### Removed
+- Removed the **`Web Meteologix`** button from the top header bar (`MainForm.cs`).
+
 ## [1.4.5] - 2026-12-04
 ### Added
 - **Relative Sunshine Duration Parameter (`SunshineCalculator.cs`, `WeatherParameter.SunshineDuration`)**:

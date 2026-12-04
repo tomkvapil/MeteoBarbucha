@@ -22,7 +22,7 @@ namespace MeteoSrazky
 
     public static class UpdateService
     {
-        public const string CurrentVersion = "1.4.5";
+        public const string CurrentVersion = "1.4.6";
         public const string ReleaseDate = "04.12.2026";
         public const string DefaultManifestUrl = "https://api.github.com/repos/tomkvapil/MeteoBarbucha/releases/latest";
 

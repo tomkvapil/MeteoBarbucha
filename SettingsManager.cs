@@ -24,6 +24,7 @@ namespace MeteoSrazky
         public double UtciWarningThreshold { get; set; }
         public bool SeasonalThemeAuto { get; set; }
         public int FixedThemeIndex { get; set; }
+        public bool ImgwSparse6hStep { get; set; }
 
         // Encrypted DPAPI fields stored on disk
         public string MeteologixApiKeyProtected { get; set; }
@@ -40,6 +41,7 @@ namespace MeteoSrazky
             UtciWarningThreshold = 30.0;
             SeasonalThemeAuto = true;
             FixedThemeIndex = 0;   // Výchozí tmavý vzhled
+            ImgwSparse6hStep = true; // Výchozí řídký krok 6 h pro IMGW COSMO GRIB1
             UpdateManifestUrl = UpdateService.DefaultManifestUrl;
         }
     }
@@ -104,6 +106,10 @@ namespace MeteoSrazky
                 {
                     s.SeasonalThemeAuto = true;
                 }
+                if (json.IndexOf("\"ImgwSparse6hStep\"", StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    s.ImgwSparse6hStep = true;
+                }
 
                 bool migratedPlaintext = false;
 
@@ -164,6 +170,7 @@ namespace MeteoSrazky
                     UtciWarningThreshold = settings.UtciWarningThreshold,
                     SeasonalThemeAuto = settings.SeasonalThemeAuto,
                     FixedThemeIndex = settings.FixedThemeIndex,
+                    ImgwSparse6hStep = settings.ImgwSparse6hStep,
                     MeteologixApiKeyProtected = ProtectSecret(mlxPlain),
                     OpenMeteoKeyOrUrlProtected = ProtectSecret(omPlain),
                     MeteologixApiKey = null,

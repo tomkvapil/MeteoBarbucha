@@ -65,8 +65,10 @@ namespace MeteoSrazky
             AppendHeading(rtb, "1. Rychlý postup, modely okolních států a šetrný start", 11.5f);
             AppendText(rtb,
                 "1) Po spuštění nejsou záměrně zaškrtnuty žádné modely a nic se nestahuje, aby se šetřily limity otevřených API.\n" +
-                "2) Modely jsou přehledně rozděleny na lokální a středoevropské modely (ALADIN CZ, ALADIN Stř. Evropa 2 km pro doménu ČR/SK/PL/AT/DE, rakouský GeoSphere C-LAEF 1 km, německé DWD ICON-D2 / ICON-D2 RUC / ICON-EU, HARMONIE-AROME Evropa, ARPEGE) a globální/alternativní (ECMWF, GFS, GEM, UKMO, JMA, MET Norway, Bright Sky).\n" +
-                "3) Zaškrtněte požadované modely nebo klikněte na rychlou předvolbu (Hi-Res, Okolní státy, Globální, Alt. zdroje, Vše) a stiskněte „Stáhnout data a spočítat“.\n" +
+                "2) Modely jsou přehledně rozděleny na lokální a středoevropské modely (ALADIN CZ, ALADIN Stř. Evropa 2 km pro doménu ČR/SK/PL/AT/DE, rakouský GeoSphere C-LAEF 1 km, německé DWD ICON-D2 / ICON-D2 RUC / ICON-EU, polský IMGW COSMO 7 km přes přímý GRIB1 dekodér, HARMONIE-AROME Evropa, ARPEGE) a globální/alternativní (ECMWF, GFS, GEM, UKMO, JMA, MET Norway, Bright Sky).\n" +
+                "   • Polský model IMGW COSMO (GRIB1): Vzhledem k velikosti zdrojových GRIB1 souborů (~154 MB / hodinu) používá výchozí řídký krok po 6 hodinách (~0,6–1,2 GB / běh). V okně ⚙ Nastavení lze s varováním přepnout i na hodinový krok po 1 h. Surové GRIB1 soubory se ihned po dekódování mažou a v cache zůstávají jen kompaktní dekódovaná data pro ČR.\n" +
+                "3) Vlevo dole pod tlačítky najdete panel „Data stažených modelů“ (zobrazení data/času běhu, živý průběh a rychlost stahování v MB/s, tlačítko „↻ Vynutit aktualizaci dat“ a odkaz na přehled běhů v ⚙ Nastavení).\n" +
+                "4) Zaškrtněte požadované modely nebo klikněte na rychlou předvolbu (Hi-Res, Okolní státy, Globální, Alt. zdroje, Vše) a stiskněte „Stáhnout data a spočítat“.\n" +
                 "   • Jakmile proběhne první stažení, každá další změna parametru již automaticky načte data pro vybrané modely.\n" +
                 "4) Všechna období v režimu „Horizont dopředu“ začínají od aktuální celé hodiny (+24 až +168 h), takže se data porovnávají nad identickým časovým úsekem.\n" +
                 "   • Režim „Předpovědi“ nabízí předvolené směnové úseky (Ranní, Odpolední, Střednědobá, Večerní, Ikonky s automatickým prodloužením do 17 h od dubna do září a kompletní sekce Silnice). Při stažení v tomto režimu se jedním dotazem přednačtou do mezipaměti všechny časové úseky z Předpovědí a přepínání mezi nimi je okamžité.\n" +
@@ -91,6 +93,7 @@ namespace MeteoSrazky
             AppendText(rtb,
                 "• Tlačítko „⚙ Nastavení“ v horní liště sdružuje výběr zdroje dat, API klíče, nastavení vzhledu, výstupní složku, automatické stahování a správu mezipaměti.\n" +
                 "• Sezónní vzhled aplikace (Jaro / Léto / Podzim / Zima): Horní banner i barevné ladění okna se automaticky přizpůsobují aktuálnímu ročnímu období. V okně ⚙ Nastavení lze automatickou změnu kdykoli vypnout a zvolit klasický výchozí tmavý vzhled (nebo pevný roční motiv).\n" +
+                "• Návrh na změnu: Tlačítko v horní liště otevírá formulář pro napsání návrhu či chyby s odesláním přes Gmail v prohlížeči, Outlook Web nebo zkopírováním textu e-mailu na adresu tom.kvapil89@gmail.com (funguje i na pracovních PC bez nastaveného mailto).\n" +
                 "• Zabezpečení DPAPI: API klíče (Meteologix i Open-Meteo) se do settings.json ukládají šifrovaně pomocí vestavěné ochrany Windows DPAPI.\n" +
                 "• Offline záloha a Diagnostika: Při výpadku sítě aplikace automaticky načte poslední dostupná data z mezipaměti (až 72 h) s označením OFFLINE ZÁLOHA. Tlačítko Diagnostika vypíše provozní přehled a otevře složku rotovaných logů.");
         }

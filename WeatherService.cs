@@ -108,7 +108,9 @@ namespace MeteoSrazky
             DataSourcePreference dataSource = DataSourcePreference.AutoMultiSource,
             string openMeteoCustomKeyOrUrl = null,
             Action<int, int, string> progress = null,
-            bool windInMs = true)
+            bool windInMs = true,
+            bool imgwSparse6hStep = true,
+            bool forceRefresh = false)
         {
             if (selectedModels == null || selectedModels.Count == 0)
             {
@@ -174,11 +176,14 @@ namespace MeteoSrazky
 
             var openMeteoModels = new List<WeatherModelInfo>();
             var altModels = new List<WeatherModelInfo>();
+            WeatherModelInfo imgwModel = null;
             if (selectedModels != null)
             {
                 foreach (var m in selectedModels)
                 {
-                    if (CzechData.IsOpenMeteoModel(m.Id))
+                    if (m.Id == ImgwCosmoService.ModelId)
+                        imgwModel = m;
+                    else if (CzechData.IsOpenMeteoModel(m.Id))
                         openMeteoModels.Add(m);
                     else if (m.Id == AlternativeWeatherProviders.MetNoId || m.Id == AlternativeWeatherProviders.BrightSkyId)
                         altModels.Add(m);
@@ -255,6 +260,15 @@ namespace MeteoSrazky
                     altModels, result, cleanStart, cleanEnd, paramInfo, log, progress, ct).ConfigureAwait(false);
                 if (result.Models.Count > beforeAlt)
                     activeSources.Add(openMeteoRateLimited ? "Záloha: MET Norway + Bright Sky" : "MET Norway / Bright Sky");
+            }
+
+            // 4.5) Polish IMGW COSMO 2k8 (GRIB1 direct download + decode + immediate raw deletion)
+            if (imgwModel != null && dataSource != DataSourcePreference.OpenMeteoOnly)
+            {
+                await ImgwCosmoService.PopulateImgwCosmoAsync(
+                    imgwModel, result, cleanStart, cleanEnd, paramInfo,
+                    imgwSparse6hStep, forceRefresh, log, progress, ct).ConfigureAwait(false);
+                activeSources.Add("IMGW-PIB GRIB1");
             }
 
             // 5) Optional Meteologix / Kachelmannwetter API
