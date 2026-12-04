@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -13,8 +14,9 @@ namespace MeteoSrazky
 {
     /// <summary>
     /// Downloads and decodes Polish IMGW-PIB COSMO 2k8 GRIB1 open-data forecasts directly in C#.
-    /// Supports sparse 6-hour step (recommended) or full 1-hour step, deletes raw GRIB1 files immediately
-    /// after decoding, and caches only compact decoded Czechia grid values (~40 KB) in DiskCache.
+    /// Decodes all 8 surface GRIB1 fields in a single pass per step, immediately deletes the raw ~154 MB
+    /// GRIB1 file, and caches the compact decoded multi-parameter bundle (~15 KB/step) so switching
+    /// between any supported parameter is instantaneous with zero extra downloads.
     /// </summary>
     public static class ImgwCosmoService
     {
@@ -28,6 +30,20 @@ namespace MeteoSrazky
             public DateTime RunUtc;
             public DateTime ValidLocal;
             public int LeadHours;
+        }
+
+        private class RawSurfaceStep
+        {
+            public DateTime ValidLocal;
+            public int LeadHours;
+            public double?[] T2mC;
+            public double?[] Td2mC;
+            public double?[] U10m;
+            public double?[] V10m;
+            public double?[] Vmax10m;
+            public double?[] Clct;
+            public double?[] TotPrec;
+            public double?[] SnowGsp;
         }
 
         private class DecodedStepPayload
@@ -82,7 +98,6 @@ namespace MeteoSrazky
                 }
             }
 
-            // Ensure grid points exist if IMGW COSMO is the only selected model
             if (standaloneGrid)
             {
                 result.GridPoints = BuildStandaloneCzechGrid();
@@ -104,7 +119,6 @@ namespace MeteoSrazky
                 return;
             }
 
-            // Discover latest available IMGW COSMO run (check 18, 12, 06, 00 UTC)
             var runDiscovery = await DiscoverLatestRunFilesAsync(ct).ConfigureAwait(false);
             if (runDiscovery == null || runDiscovery.Count == 0)
             {
@@ -120,7 +134,6 @@ namespace MeteoSrazky
             result.ModelRunTimes[model.Id] = string.Format(CultureInfo.InvariantCulture, "{0:dd.MM.yyyy HH:mm} ({1:HH}Z)", runUtc.ToLocalTime(), runUtc);
             result.ModelNotes[model.Id] = sparse6hStep ? "IMGW GRIB1 (krok 6 h)" : "IMGW GRIB1 (krok 1 h)";
 
-            // Select files covering [windowStart .. windowEnd] (+ preceding step for accumulated precip/snow diff!)
             List<ImgwFileEntry> selectedFiles = SelectFilesForWindow(runDiscovery, windowStart, windowEnd, sparse6hStep);
             if (selectedFiles.Count == 0)
             {
@@ -135,35 +148,39 @@ namespace MeteoSrazky
                                        paramInfo.Parameter == WeatherParameter.WinterRoadIndex);
             bool isWindParam = (paramInfo.Parameter == WeatherParameter.WindSpeed10m || paramInfo.Parameter == WeatherParameter.WindGusts10m);
 
-            // Cache ONLY decoded Czechia values per (runTag, param, leadHour) so raw 153 MB GRIB1 files are NEVER kept!
-            var decodedSteps = new List<DecodedStepPayload>(selectedFiles.Count);
+            var rawSteps = new List<RawSurfaceStep>(selectedFiles.Count);
             int totalFiles = selectedFiles.Count;
             int doneFiles = 0;
+            int cacheHits = 0;
 
-            log(string.Format(
-                CultureInfo.InvariantCulture,
-                "IMGW COSMO 2k8 (Polsko): běh {0}, stahuji {1} kroků ({2}) — surové GRIB1 se ihned po dekódování mažou.",
-                result.ModelRunTimes[model.Id], totalFiles, sparse6hStep ? "řídký krok 6 h" : "hodinový krok 1 h"));
-
-            var wantedKeys = GetWantedGribKeysForParam(paramInfo.Parameter);
+            var allSurfaceKeys = GetAllSurfaceGribKeys();
 
             foreach (var f in selectedFiles)
             {
                 ct.ThrowIfCancellationRequested();
-                string stepCacheKey = string.Format(
+                string rawCacheKey = string.Format(
                     CultureInfo.InvariantCulture,
-                    "imgw_decoded_v2|{0}|{1}|{2}|{3}",
-                    runTag, paramInfo.Parameter, f.LeadHours, result.GridPoints.Count);
+                    "imgw_rawsurf_v1|{0}|{1}|{2}",
+                    runTag, f.LeadHours, result.GridPoints.Count);
 
-                string cachedJson = forceRefresh ? null : DiskCache.TryGet(stepCacheKey);
-                DecodedStepPayload payload = null;
-                if (!string.IsNullOrEmpty(cachedJson))
+                string cachedRaw = forceRefresh ? null : DiskCache.TryGet(rawCacheKey);
+                RawSurfaceStep step = null;
+                if (!string.IsNullOrEmpty(cachedRaw))
                 {
-                    payload = DeserializeStepPayload(cachedJson);
+                    step = DeserializeRawSurfaceStep(cachedRaw);
+                    if (step != null) cacheHits++;
                 }
 
-                if (payload == null)
+                if (step == null)
                 {
+                    if (doneFiles == 0 && cacheHits == 0)
+                    {
+                        log(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "IMGW COSMO 2k8 (Polsko): běh {0}, stahuji {1} kroků ({2}) — dekóduji všechny parametry najednou a mažu GRIB1...",
+                            result.ModelRunTimes[model.Id], totalFiles, sparse6hStep ? "řídký krok 6 h" : "hodinový krok 1 h"));
+                    }
+
                     string tempDir = Path.Combine(Path.GetTempPath(), "MeteoBarbucha_imgw");
                     Directory.CreateDirectory(tempDir);
                     string tempPath = Path.Combine(tempDir, Guid.NewGuid().ToString("N") + ".grb1");
@@ -186,13 +203,13 @@ namespace MeteoSrazky
                         double mbps = sw.Elapsed.TotalSeconds > 0.1 ? (mb / sw.Elapsed.TotalSeconds) : 0.0;
                         log(string.Format(
                             CultureInfo.InvariantCulture,
-                            "  • Krok +{0}h ({1:0.0} MB za {2:0.1} s, {3:0.1} MB/s) — dekóduji GRIB1 a mažu zdroj...",
+                            "  • Krok +{0}h ({1:0.0} MB za {2:0.1} s, {3:0.1} MB/s) — dekóduji všech 8 přízemních polí a mažu zdroj...",
                             f.LeadHours, mb, sw.Elapsed.TotalSeconds, mbps));
 
-                        payload = DecodeSingleGrib1File(tempPath, f, wantedKeys, paramInfo.Parameter, result.GridPoints);
-                        if (payload != null)
+                        step = DecodeAllSurfaceFieldsFromFile(tempPath, f.ValidLocal, f.LeadHours, allSurfaceKeys, result.GridPoints);
+                        if (step != null)
                         {
-                            DiskCache.Put(stepCacheKey, SerializeStepPayload(payload));
+                            DiskCache.Put(rawCacheKey, SerializeRawSurfaceStep(step));
                         }
                     }
                     finally
@@ -206,15 +223,15 @@ namespace MeteoSrazky
                     }
                 }
 
-                if (payload != null)
-                    decodedSteps.Add(payload);
+                if (step != null)
+                    rawSteps.Add(step);
 
                 doneFiles++;
-                if (progress != null)
+                if (progress != null && step != null && cacheHits == 0)
                     progress(doneFiles, totalFiles, string.Format(CultureInfo.InvariantCulture, "IMGW COSMO: zpracováno {0}/{1} kroků", doneFiles, totalFiles));
             }
 
-            if (decodedSteps.Count == 0)
+            if (rawSteps.Count == 0)
             {
                 EnsureModelAdded(result, model);
                 foreach (var r in CzechData.Regions) result.RegionModelSums[r.Code][model.Id] = null;
@@ -222,13 +239,272 @@ namespace MeteoSrazky
                 return;
             }
 
-            // Convert accumulated precip/snow into step increments, then map onto result.TimeSteps (interpolating 6h steps)
+            if (cacheHits == rawSteps.Count)
+            {
+                log("IMGW COSMO 2k8 načteno z kompaktní mezipaměti všech parametrů (0 síťových dotazů, " + cacheHits + " kroků).");
+            }
+            else
+            {
+                log("IMGW COSMO 2k8 dokončeno (" + rawSteps.Count + " kroků pro všechny parametry uloženo v kompaktní cache).");
+            }
+
+            List<DecodedStepPayload> decodedSteps = DeriveParameterSteps(rawSteps, paramInfo.Parameter, result.GridPoints.Count);
             BuildModelResultFromDecodedSteps(
-                model, result, decodedSteps, paramInfo, windowStart, windowEnd,
-                isAccumulatedParam, isWindParam, sparse6hStep);
+                model, result, decodedSteps, paramInfo,
+                isAccumulatedParam, isWindParam);
 
             EnsureModelAdded(result, model);
-            log("IMGW COSMO 2k8 dokončeno (" + decodedSteps.Count + " dekódovaných kroků uloženo v kompaktní cache).");
+        }
+
+        private static List<Grib1RecordKey> GetAllSurfaceGribKeys()
+        {
+            return new List<Grib1RecordKey>
+            {
+                new Grib1RecordKey(11, 105, 2),   // 0: T 2m [K]
+                new Grib1RecordKey(17, 105, 2),   // 1: TD 2m [K]
+                new Grib1RecordKey(33, 105, 10),  // 2: U 10m [m/s]
+                new Grib1RecordKey(34, 105, 10),  // 3: V 10m [m/s]
+                new Grib1RecordKey(187, 105, 10), // 4: VMAX_10M [m/s]
+                new Grib1RecordKey(71, 1, 0),     // 5: CLCT [%]
+                new Grib1RecordKey(61, 1, 0),     // 6: TOT_PREC [kg/m2]
+                new Grib1RecordKey(79, 1, 0)      // 7: SNOW_GSP [kg/m2]
+            };
+        }
+
+        private static RawSurfaceStep DecodeAllSurfaceFieldsFromFile(
+            string filePath,
+            DateTime validLocal,
+            int leadHours,
+            List<Grib1RecordKey> allKeys,
+            List<GeoGridPoint> gridPoints)
+        {
+            Grib1GridDef grid;
+            DateTime refUtc;
+            Dictionary<int, float[]> fields;
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+            {
+                fields = Grib1Decoder.DecodeMatchingRecords(fs, allKeys, out grid, out refUtc);
+            }
+            if (grid == null || fields.Count == 0)
+                return null;
+
+            int regCnt = CzechData.Regions.Count;
+            int totalPts = regCnt + gridPoints.Count;
+
+            var step = new RawSurfaceStep
+            {
+                ValidLocal = validLocal,
+                LeadHours = leadHours,
+                T2mC = new double?[totalPts],
+                Td2mC = new double?[totalPts],
+                U10m = new double?[totalPts],
+                V10m = new double?[totalPts],
+                Vmax10m = new double?[totalPts],
+                Clct = new double?[totalPts],
+                TotPrec = new double?[totalPts],
+                SnowGsp = new double?[totalPts]
+            };
+
+            float[] fT = fields.ContainsKey(0) ? fields[0] : null;
+            float[] fTd = fields.ContainsKey(1) ? fields[1] : null;
+            float[] fU = fields.ContainsKey(2) ? fields[2] : null;
+            float[] fV = fields.ContainsKey(3) ? fields[3] : null;
+            float[] fVmax = fields.ContainsKey(4) ? fields[4] : null;
+            float[] fClct = fields.ContainsKey(5) ? fields[5] : null;
+            float[] fPrec = fields.ContainsKey(6) ? fields[6] : null;
+            float[] fSnow = fields.ContainsKey(7) ? fields[7] : null;
+
+            for (int idx = 0; idx < totalPts; idx++)
+            {
+                double lat = idx < regCnt ? CzechData.Regions[idx].Latitude : gridPoints[idx - regCnt].Latitude;
+                double lon = idx < regCnt ? CzechData.Regions[idx].Longitude : gridPoints[idx - regCnt].Longitude;
+
+                if (fT != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fT, grid, lat, lon);
+                    if (v.HasValue) step.T2mC[idx] = Math.Round(v.Value - 273.15, 2);
+                }
+                if (fTd != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fTd, grid, lat, lon);
+                    if (v.HasValue) step.Td2mC[idx] = Math.Round(v.Value - 273.15, 2);
+                }
+                if (fU != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fU, grid, lat, lon);
+                    if (v.HasValue) step.U10m[idx] = Math.Round(v.Value, 2);
+                }
+                if (fV != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fV, grid, lat, lon);
+                    if (v.HasValue) step.V10m[idx] = Math.Round(v.Value, 2);
+                }
+                if (fVmax != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fVmax, grid, lat, lon);
+                    if (v.HasValue) step.Vmax10m[idx] = Math.Round(v.Value, 2);
+                }
+                if (fClct != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fClct, grid, lat, lon);
+                    if (v.HasValue) step.Clct[idx] = Math.Round(Math.Max(0.0, Math.Min(100.0, v.Value)), 1);
+                }
+                if (fPrec != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fPrec, grid, lat, lon);
+                    if (v.HasValue) step.TotPrec[idx] = Math.Round(Math.Max(0.0, v.Value), 3);
+                }
+                if (fSnow != null)
+                {
+                    double? v = Grib1Decoder.SampleBilinear(fSnow, grid, lat, lon);
+                    if (v.HasValue) step.SnowGsp[idx] = Math.Round(Math.Max(0.0, v.Value), 3);
+                }
+            }
+
+            return step;
+        }
+
+        private static List<DecodedStepPayload> DeriveParameterSteps(
+            List<RawSurfaceStep> rawSteps,
+            WeatherParameter param,
+            int gridCount)
+        {
+            int regCnt = CzechData.Regions.Count;
+            int totalPts = regCnt + gridCount;
+            var outList = new List<DecodedStepPayload>(rawSteps.Count);
+            var wetMem = new int[totalPts];
+
+            for (int si = 0; si < rawSteps.Count; si++)
+            {
+                var r = rawSteps[si];
+                var prev = si > 0 ? rawSteps[si - 1] : null;
+                int dtH = prev != null ? Math.Max(1, (int)Math.Round((r.ValidLocal - prev.ValidLocal).TotalHours)) : 1;
+
+                var payload = new DecodedStepPayload
+                {
+                    ValidLocal = r.ValidLocal,
+                    LeadHours = r.LeadHours,
+                    RegVals = new double?[regCnt],
+                    GridVals = new double?[gridCount],
+                    GridDirs = new double?[gridCount]
+                };
+
+                for (int idx = 0; idx < totalPts; idx++)
+                {
+                    double? val = null;
+                    double? dir = null;
+
+                    switch (param)
+                    {
+                        case WeatherParameter.TotalPrecipitation:
+                            if (prev != null && r.TotPrec[idx].HasValue && prev.TotPrec[idx].HasValue)
+                                val = Math.Round(Math.Max(0.0, r.TotPrec[idx].Value - prev.TotPrec[idx].Value) / dtH, 3);
+                            else if (si == 0 && r.LeadHours == 0)
+                                val = 0.0;
+                            else if (r.TotPrec[idx].HasValue)
+                                val = Math.Round(r.TotPrec[idx].Value / Math.Max(1, r.LeadHours), 3);
+                            break;
+
+                        case WeatherParameter.Snowfall:
+                            if (prev != null && r.SnowGsp[idx].HasValue && prev.SnowGsp[idx].HasValue)
+                                val = Math.Round(Math.Max(0.0, r.SnowGsp[idx].Value - prev.SnowGsp[idx].Value) / dtH, 3);
+                            else if (si == 0 && r.LeadHours == 0)
+                                val = 0.0;
+                            else if (r.SnowGsp[idx].HasValue)
+                                val = Math.Round(r.SnowGsp[idx].Value / Math.Max(1, r.LeadHours), 3);
+                            break;
+
+                        case WeatherParameter.Temperature2mMax:
+                        case WeatherParameter.Temperature2mMin:
+                            val = r.T2mC[idx];
+                            break;
+
+                        case WeatherParameter.DewPoint2m:
+                            val = r.Td2mC[idx];
+                            break;
+
+                        case WeatherParameter.CloudCover:
+                            val = r.Clct[idx];
+                            break;
+
+                        case WeatherParameter.SunshineDuration:
+                            if (r.Clct[idx].HasValue)
+                            {
+                                double lat = idx < regCnt ? CzechData.Regions[idx].Latitude : 49.8;
+                                double lon = idx < regCnt ? CzechData.Regions[idx].Longitude : 15.5;
+                                double dayFrac = SunshineCalculator.GetPrecedingHourDaylightFraction(r.ValidLocal, lat, lon);
+                                val = dayFrac <= 0.01
+                                    ? 0.0
+                                    : Math.Round(dayFrac * Math.Max(0.0, Math.Min(100.0, 100.0 - r.Clct[idx].Value)), 2);
+                            }
+                            break;
+
+                        case WeatherParameter.WindSpeed10m:
+                            if (r.U10m[idx].HasValue && r.V10m[idx].HasValue)
+                            {
+                                double u = r.U10m[idx].Value;
+                                double v = r.V10m[idx].Value;
+                                val = Math.Round(Math.Sqrt(u * u + v * v) * 3.6, 2);
+                                dir = Math.Round((Math.Atan2(-u, -v) * 180.0 / Math.PI + 360.0) % 360.0, 1);
+                            }
+                            break;
+
+                        case WeatherParameter.WindGusts10m:
+                            if (r.Vmax10m[idx].HasValue)
+                            {
+                                val = Math.Round(r.Vmax10m[idx].Value * 3.6, 2);
+                                if (r.U10m[idx].HasValue && r.V10m[idx].HasValue)
+                                    dir = Math.Round((Math.Atan2(-r.U10m[idx].Value, -r.V10m[idx].Value) * 180.0 / Math.PI + 360.0) % 360.0, 1);
+                            }
+                            break;
+
+                        case WeatherParameter.UtciMax:
+                        case WeatherParameter.UtciMin:
+                            if (r.T2mC[idx].HasValue && r.Td2mC[idx].HasValue && r.U10m[idx].HasValue && r.V10m[idx].HasValue)
+                            {
+                                double tc = r.T2mC[idx].Value;
+                                double tdc = r.Td2mC[idx].Value;
+                                double rh = ComputeRhFromTTd(tc, tdc);
+                                double wsKmh = Math.Sqrt(r.U10m[idx].Value * r.U10m[idx].Value + r.V10m[idx].Value * r.V10m[idx].Value) * 3.6;
+                                double lat = idx < regCnt ? CzechData.Regions[idx].Latitude : 49.8;
+                                double lon = idx < regCnt ? CzechData.Regions[idx].Longitude : 15.5;
+                                double sw = EstimateSolarWm2(r.ValidLocal, lat, lon, r.Clct[idx]);
+                                val = Math.Round(UtciCalculator.Compute(tc, rh, wsKmh, sw), 2);
+                            }
+                            break;
+
+                        case WeatherParameter.WinterRoadIndex:
+                            if (r.T2mC[idx].HasValue)
+                            {
+                                double? pInc = (prev != null && r.TotPrec[idx].HasValue && prev.TotPrec[idx].HasValue)
+                                    ? (double?)Math.Max(0.0, (r.TotPrec[idx].Value - prev.TotPrec[idx].Value) / dtH)
+                                    : null;
+                                double? sInc = (prev != null && r.SnowGsp[idx].HasValue && prev.SnowGsp[idx].HasValue)
+                                    ? (double?)Math.Max(0.0, (r.SnowGsp[idx].Value - prev.SnowGsp[idx].Value) / dtH)
+                                    : null;
+                                bool hasP = (pInc.HasValue && pInc.Value >= 0.08) || (sInc.HasValue && sInc.Value >= 0.05);
+                                val = WinterRoadCalculator.ClassifyHour(r.T2mC[idx], r.Td2mC[idx], pInc, sInc, null, null, null, wetMem[idx] > 0);
+                                if (hasP) wetMem[idx] = 4;
+                                else if (wetMem[idx] > 0) wetMem[idx] = r.T2mC[idx].Value > 4.0 ? Math.Max(0, wetMem[idx] - 2) : (wetMem[idx] - 1);
+                            }
+                            break;
+                    }
+
+                    if (idx < regCnt)
+                    {
+                        payload.RegVals[idx] = val;
+                    }
+                    else
+                    {
+                        payload.GridVals[idx - regCnt] = val;
+                        payload.GridDirs[idx - regCnt] = dir;
+                    }
+                }
+
+                outList.Add(payload);
+            }
+
+            return outList;
         }
 
         private static async Task<long> DownloadToTempFileWithProgressAsync(
@@ -272,202 +548,6 @@ namespace MeteoSrazky
             }
         }
 
-        private static List<Grib1RecordKey> GetWantedGribKeysForParam(WeatherParameter param)
-        {
-            var keys = new List<Grib1RecordKey>();
-            switch (param)
-            {
-                case WeatherParameter.TotalPrecipitation:
-                    keys.Add(new Grib1RecordKey(61, 1, 0)); // TOT_PREC
-                    break;
-                case WeatherParameter.Snowfall:
-                    keys.Add(new Grib1RecordKey(79, 1, 0)); // SNOW_GSP
-                    break;
-                case WeatherParameter.Temperature2mMax:
-                case WeatherParameter.Temperature2mMin:
-                    keys.Add(new Grib1RecordKey(11, 105, 2)); // T 2m
-                    break;
-                case WeatherParameter.DewPoint2m:
-                    keys.Add(new Grib1RecordKey(17, 105, 2)); // TD 2m
-                    break;
-                case WeatherParameter.CloudCover:
-                case WeatherParameter.SunshineDuration:
-                    keys.Add(new Grib1RecordKey(71, 1, 0)); // CLCT
-                    break;
-                case WeatherParameter.WindSpeed10m:
-                    keys.Add(new Grib1RecordKey(33, 105, 10)); // U 10m
-                    keys.Add(new Grib1RecordKey(34, 105, 10)); // V 10m
-                    break;
-                case WeatherParameter.WindGusts10m:
-                    keys.Add(new Grib1RecordKey(187, 105, 10)); // VMAX_10M
-                    keys.Add(new Grib1RecordKey(33, 105, 10));
-                    keys.Add(new Grib1RecordKey(34, 105, 10));
-                    break;
-                case WeatherParameter.UtciMax:
-                case WeatherParameter.UtciMin:
-                    keys.Add(new Grib1RecordKey(11, 105, 2)); // T 2m
-                    keys.Add(new Grib1RecordKey(17, 105, 2)); // TD 2m
-                    keys.Add(new Grib1RecordKey(33, 105, 10)); // U 10m
-                    keys.Add(new Grib1RecordKey(34, 105, 10)); // V 10m
-                    keys.Add(new Grib1RecordKey(71, 1, 0)); // CLCT for radiation estimate
-                    break;
-                case WeatherParameter.WinterRoadIndex:
-                    keys.Add(new Grib1RecordKey(11, 105, 2)); // T 2m
-                    keys.Add(new Grib1RecordKey(17, 105, 2)); // TD 2m
-                    keys.Add(new Grib1RecordKey(61, 1, 0)); // TOT_PREC
-                    keys.Add(new Grib1RecordKey(79, 1, 0)); // SNOW_GSP
-                    break;
-            }
-            return keys;
-        }
-
-        private static DecodedStepPayload DecodeSingleGrib1File(
-            string filePath,
-            ImgwFileEntry entry,
-            List<Grib1RecordKey> wantedKeys,
-            WeatherParameter param,
-            List<GeoGridPoint> gridPoints)
-        {
-            Grib1GridDef grid;
-            DateTime refUtc;
-            Dictionary<int, float[]> fields;
-            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
-            {
-                fields = Grib1Decoder.DecodeMatchingRecords(fs, wantedKeys, out grid, out refUtc);
-            }
-            if (grid == null || fields.Count == 0)
-                return null;
-
-            int regCnt = CzechData.Regions.Count;
-            var regVals = new double?[regCnt];
-            for (int i = 0; i < regCnt; i++)
-            {
-                double? dirIgnored;
-                regVals[i] = EvaluatePointFromFields(fields, grid, CzechData.Regions[i].Latitude, CzechData.Regions[i].Longitude, entry.ValidLocal, param, out dirIgnored);
-            }
-
-            var gpVals = new double?[gridPoints.Count];
-            var gpDirs = new double?[gridPoints.Count];
-            for (int i = 0; i < gridPoints.Count; i++)
-            {
-                double? wd;
-                gpVals[i] = EvaluatePointFromFields(fields, grid, gridPoints[i].Latitude, gridPoints[i].Longitude, entry.ValidLocal, param, out wd);
-                gpDirs[i] = wd;
-            }
-
-            return new DecodedStepPayload
-            {
-                ValidLocal = entry.ValidLocal,
-                LeadHours = entry.LeadHours,
-                RegVals = regVals,
-                GridVals = gpVals,
-                GridDirs = gpDirs
-            };
-        }
-
-        private static double? EvaluatePointFromFields(
-            Dictionary<int, float[]> fields,
-            Grib1GridDef grid,
-            double lat,
-            double lon,
-            DateTime validLocal,
-            WeatherParameter param,
-            out double? windDirDeg)
-        {
-            windDirDeg = null;
-            float[] f0 = fields.ContainsKey(0) ? fields[0] : null;
-            float[] f1 = fields.ContainsKey(1) ? fields[1] : null;
-            float[] f2 = fields.ContainsKey(2) ? fields[2] : null;
-            float[] f3 = fields.ContainsKey(3) ? fields[3] : null;
-            float[] f4 = fields.ContainsKey(4) ? fields[4] : null;
-
-            switch (param)
-            {
-                case WeatherParameter.TotalPrecipitation:
-                case WeatherParameter.Snowfall:
-                    return f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-
-                case WeatherParameter.Temperature2mMax:
-                case WeatherParameter.Temperature2mMin:
-                case WeatherParameter.DewPoint2m:
-                {
-                    double? k = f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-                    return k.HasValue ? (double?)Math.Round(k.Value - 273.15, 2) : null;
-                }
-
-                case WeatherParameter.CloudCover:
-                {
-                    double? cc = f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-                    return cc.HasValue ? (double?)Math.Round(Math.Max(0.0, Math.Min(100.0, cc.Value)), 1) : null;
-                }
-
-                case WeatherParameter.SunshineDuration:
-                {
-                    double? cc = f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-                    if (!cc.HasValue) return null;
-                    double dayFrac = SunshineCalculator.GetPrecedingHourDaylightFraction(validLocal, lat, lon);
-                    if (dayFrac <= 0.01) return 0.0;
-                    return Math.Round(dayFrac * Math.Max(0.0, Math.Min(100.0, 100.0 - cc.Value)), 2);
-                }
-
-                case WeatherParameter.WindSpeed10m:
-                {
-                    double? u = f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-                    double? v = f1 != null ? Grib1Decoder.SampleBilinear(f1, grid, lat, lon) : null;
-                    if (!u.HasValue || !v.HasValue) return null;
-                    double spdMs = Math.Sqrt(u.Value * u.Value + v.Value * v.Value);
-                    windDirDeg = Math.Round((Math.Atan2(-u.Value, -v.Value) * 180.0 / Math.PI + 360.0) % 360.0, 1);
-                    return Math.Round(spdMs * 3.6, 2); // stored internally in km/h, converted to m/s if WindInMs
-                }
-
-                case WeatherParameter.WindGusts10m:
-                {
-                    double? gustMs = f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-                    if (!gustMs.HasValue) return null;
-                    double? u = f1 != null ? Grib1Decoder.SampleBilinear(f1, grid, lat, lon) : null;
-                    double? v = f2 != null ? Grib1Decoder.SampleBilinear(f2, grid, lat, lon) : null;
-                    if (u.HasValue && v.HasValue)
-                        windDirDeg = Math.Round((Math.Atan2(-u.Value, -v.Value) * 180.0 / Math.PI + 360.0) % 360.0, 1);
-                    return Math.Round(gustMs.Value * 3.6, 2);
-                }
-
-                case WeatherParameter.UtciMax:
-                case WeatherParameter.UtciMin:
-                {
-                    double? tk = f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-                    double? tdk = f1 != null ? Grib1Decoder.SampleBilinear(f1, grid, lat, lon) : null;
-                    double? u = f2 != null ? Grib1Decoder.SampleBilinear(f2, grid, lat, lon) : null;
-                    double? v = f3 != null ? Grib1Decoder.SampleBilinear(f3, grid, lat, lon) : null;
-                    double? cc = f4 != null ? Grib1Decoder.SampleBilinear(f4, grid, lat, lon) : null;
-                    if (!tk.HasValue || !tdk.HasValue || !u.HasValue || !v.HasValue) return null;
-
-                    double tc = tk.Value - 273.15;
-                    double tdc = tdk.Value - 273.15;
-                    double rh = ComputeRhFromTTd(tc, tdc);
-                    double wsKmh = Math.Sqrt(u.Value * u.Value + v.Value * v.Value) * 3.6;
-                    double sw = EstimateSolarWm2(validLocal, lat, lon, cc);
-                    return Math.Round(UtciCalculator.Compute(tc, rh, wsKmh, sw), 2);
-                }
-
-                case WeatherParameter.WinterRoadIndex:
-                {
-                    double? tk = f0 != null ? Grib1Decoder.SampleBilinear(f0, grid, lat, lon) : null;
-                    double? tdk = f1 != null ? Grib1Decoder.SampleBilinear(f1, grid, lat, lon) : null;
-                    if (!tk.HasValue) return null;
-                    double tc = tk.Value - 273.15;
-                    double? tdc = tdk.HasValue ? (double?)(tdk.Value - 273.15) : null;
-                    // For WinterRoadIndex on 1st pass we encode T, Td; precip diff is applied below if needed, so use simplified classification
-                    double? pAcc = f2 != null ? Grib1Decoder.SampleBilinear(f2, grid, lat, lon) : null;
-                    double? sAcc = f3 != null ? Grib1Decoder.SampleBilinear(f3, grid, lat, lon) : null;
-                    // Encode packed snow/precip info only? Simpler: evaluate instantaneous hazard using T, Td and whether any precip exists
-                    return WinterRoadCalculator.ClassifyHour(tc, tdc, pAcc.HasValue && pAcc.Value > 0.1 ? (double?)0.2 : 0.0, sAcc.HasValue && sAcc.Value > 0.1 ? (double?)0.1 : 0.0, null, null, null, false);
-                }
-
-                default:
-                    return null;
-            }
-        }
-
         private static double ComputeRhFromTTd(double tc, double tdc)
         {
             const double a = 17.625;
@@ -491,18 +571,9 @@ namespace MeteoSrazky
             ForecastResult result,
             List<DecodedStepPayload> steps,
             WeatherParameterInfo paramInfo,
-            DateTime windowStart,
-            DateTime windowEnd,
             bool isAccumulatedParam,
-            bool isWindParam,
-            bool sparse6hStep)
+            bool isWindParam)
         {
-            // If accumulated (TOT_PREC / SNOW_GSP), convert cumulative run totals to per-step increments
-            if (paramInfo.Parameter == WeatherParameter.TotalPrecipitation || paramInfo.Parameter == WeatherParameter.Snowfall)
-            {
-                ConvertAccumulatedToIncremental(steps, paramInfo.Parameter == WeatherParameter.Snowfall);
-            }
-
             var stepTimes = new List<DateTime>(result.TimeSteps.Count);
             for (int t = 0; t < result.TimeSteps.Count; t++)
             {
@@ -511,7 +582,6 @@ namespace MeteoSrazky
                 stepTimes.Add(dt);
             }
 
-            // 14 regional centroids
             for (int rIdx = 0; rIdx < CzechData.Regions.Count; rIdx++)
             {
                 var r = CzechData.Regions[rIdx];
@@ -539,7 +609,6 @@ namespace MeteoSrazky
                 result.RegionModelSeries[r.Code][model.Id] = regSer;
             }
 
-            // Grid points
             for (int gi = 0; gi < result.GridPoints.Count; gi++)
             {
                 var gp = result.GridPoints[gi];
@@ -570,38 +639,6 @@ namespace MeteoSrazky
                     gp.WindDirectionSeries[model.Id] = dirSer;
                     gp.WindDirectionValues[model.Id] = FindPeakDir(gpSer, dirSer);
                 }
-            }
-        }
-
-        private static void ConvertAccumulatedToIncremental(List<DecodedStepPayload> steps, bool isSnowKgM2)
-        {
-            // Keep first step as baseline if it's a pre-window step, or compute delta between consecutive steps
-            for (int i = steps.Count - 1; i >= 1; i--)
-            {
-                int dtH = Math.Max(1, (int)Math.Round((steps[i].ValidLocal - steps[i - 1].ValidLocal).TotalHours));
-                for (int r = 0; r < steps[i].RegVals.Length; r++)
-                {
-                    if (steps[i].RegVals[r].HasValue && steps[i - 1].RegVals[r].HasValue)
-                    {
-                        double diff = Math.Max(0.0, steps[i].RegVals[r].Value - steps[i - 1].RegVals[r].Value);
-                        if (isSnowKgM2) diff *= 1.0; // 1 kg/m2 SWE ≈ 1 cm fresh snow
-                        steps[i].RegVals[r] = Math.Round(diff / dtH, 3); // hourly rate
-                    }
-                }
-                for (int g = 0; g < steps[i].GridVals.Length; g++)
-                {
-                    if (steps[i].GridVals[g].HasValue && steps[i - 1].GridVals[g].HasValue)
-                    {
-                        double diff = Math.Max(0.0, steps[i].GridVals[g].Value - steps[i - 1].GridVals[g].Value);
-                        if (isSnowKgM2) diff *= 1.0;
-                        steps[i].GridVals[g] = Math.Round(diff / dtH, 3);
-                    }
-                }
-            }
-            if (steps.Count > 1 && steps[0].LeadHours == 0)
-            {
-                for (int r = 0; r < steps[0].RegVals.Length; r++) steps[0].RegVals[r] = 0.0;
-                for (int g = 0; g < steps[0].GridVals.Length; g++) steps[0].GridVals[g] = 0.0;
             }
         }
 
@@ -640,7 +677,6 @@ namespace MeteoSrazky
 
                 if (isHourlyRate && right != null)
                 {
-                    // For accumulated rates, step `right` holds the hourly rate over (left .. right]
                     var arr = isRegion ? right.RegVals : right.GridVals;
                     if (pointIdx < arr.Length && (right.ValidLocal - target).TotalHours <= 6.5)
                         outArr[t] = arr[pointIdx];
@@ -773,7 +809,6 @@ namespace MeteoSrazky
                         if (string.IsNullOrEmpty(fname) || fname.EndsWith("c", StringComparison.OrdinalIgnoreCase) || fname.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
                             continue;
 
-                        // Format: 202612031200_202612031300_lfff00010000
                         if (fname.Length < 25 || fname[12] != '_') continue;
                         DateTime rUtc, vUtc;
                         if (!DateTime.TryParseExact(fname.Substring(0, 12), "yyyyMMddHHmm", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out rUtc))
@@ -870,32 +905,40 @@ namespace MeteoSrazky
             result.Models.Add(model);
         }
 
-        private static string SerializeStepPayload(DecodedStepPayload p)
+        private static string SerializeRawSurfaceStep(RawSurfaceStep s)
         {
-            var sb = new System.Text.StringBuilder();
-            sb.Append(p.ValidLocal.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture)).Append("|");
-            sb.Append(p.LeadHours.ToString(CultureInfo.InvariantCulture)).Append("|");
-            sb.Append(JoinNullableArray(p.RegVals)).Append("|");
-            sb.Append(JoinNullableArray(p.GridVals)).Append("|");
-            sb.Append(JoinNullableArray(p.GridDirs));
+            var sb = new StringBuilder();
+            sb.Append(s.ValidLocal.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture)).Append("|");
+            sb.Append(s.LeadHours.ToString(CultureInfo.InvariantCulture)).Append("|");
+            sb.Append(JoinNullableArray(s.T2mC)).Append("|");
+            sb.Append(JoinNullableArray(s.Td2mC)).Append("|");
+            sb.Append(JoinNullableArray(s.U10m)).Append("|");
+            sb.Append(JoinNullableArray(s.V10m)).Append("|");
+            sb.Append(JoinNullableArray(s.Vmax10m)).Append("|");
+            sb.Append(JoinNullableArray(s.Clct)).Append("|");
+            sb.Append(JoinNullableArray(s.TotPrec)).Append("|");
+            sb.Append(JoinNullableArray(s.SnowGsp));
             return sb.ToString();
         }
 
-        private static DecodedStepPayload DeserializeStepPayload(string raw)
+        private static RawSurfaceStep DeserializeRawSurfaceStep(string raw)
         {
             try
             {
                 string[] parts = raw.Split('|');
-                if (parts.Length < 5) return null;
-                DateTime dt = DateTime.ParseExact(parts[0], "yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
-                int lead = int.Parse(parts[1], CultureInfo.InvariantCulture);
-                return new DecodedStepPayload
+                if (parts.Length < 10) return null;
+                return new RawSurfaceStep
                 {
-                    ValidLocal = dt,
-                    LeadHours = lead,
-                    RegVals = SplitNullableArray(parts[2]),
-                    GridVals = SplitNullableArray(parts[3]),
-                    GridDirs = SplitNullableArray(parts[4])
+                    ValidLocal = DateTime.ParseExact(parts[0], "yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture),
+                    LeadHours = int.Parse(parts[1], CultureInfo.InvariantCulture),
+                    T2mC = SplitNullableArray(parts[2]),
+                    Td2mC = SplitNullableArray(parts[3]),
+                    U10m = SplitNullableArray(parts[4]),
+                    V10m = SplitNullableArray(parts[5]),
+                    Vmax10m = SplitNullableArray(parts[6]),
+                    Clct = SplitNullableArray(parts[7]),
+                    TotPrec = SplitNullableArray(parts[8]),
+                    SnowGsp = SplitNullableArray(parts[9])
                 };
             }
             catch
