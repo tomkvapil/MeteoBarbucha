@@ -18,10 +18,10 @@ namespace MeteoSrazky
 
         private static HttpClient CreateClient()
         {
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var client = new HttpClient();
             client.Timeout = TimeSpan.FromSeconds(25);
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/1.4.0 (https://github.com/tomkvapil/MeteoBarbucha; tom.kvapil89@gmail.com)");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/" + UpdateService.CurrentVersion + " (https://github.com/tomkvapil/MeteoBarbucha; tom.kvapil89@gmail.com)");
             return client;
         }
 
@@ -585,10 +585,10 @@ namespace MeteoSrazky
                         continue;
                     sCnt++;
                     sunHours += Math.Max(0.0, Math.Min(1.0, r.SunshinePctOfHour.Value / 100.0));
-                    dayHours += SunshineCalculator.GetFollowingHourDaylightFraction(r.LocalHour, latDeg, lonDeg);
+                    dayHours += SunshineCalculator.GetPrecedingHourDaylightFraction(r.LocalHour, latDeg, lonDeg);
                 }
                 if (sCnt == 0) return null;
-                if (dayHours < 0.15) return 0.0;
+                if (dayHours < 0.05) return 0.0;
                 return Math.Round(Math.Max(0.0, Math.Min(100.0, (sunHours / dayHours) * 100.0)), 1);
             }
 
@@ -843,7 +843,7 @@ namespace MeteoSrazky
                     double? slotPrecip = totalPrecip.HasValue ? (double?)Math.Round(totalPrecip.Value / spanHours, 3) : null;
                     double? slotSnow = ComputeSnowCm(slotPrecip, tempC, symbolCode);
                     double? estSolar = EstimateSolarRadiation(slotHour, cloudPct);
-                    double dayFrac = SunshineCalculator.GetFollowingHourDaylightFraction(slotHour, latDeg, lonDeg);
+                    double dayFrac = SunshineCalculator.GetPrecedingHourDaylightFraction(slotHour, latDeg, lonDeg);
                     double? estSunPct = null;
                     if (cloudPct.HasValue)
                     {
@@ -931,7 +931,7 @@ namespace MeteoSrazky
                 double? precipMm = ReadDouble(w, "precipitation");
                 double? solarKwh = ReadDouble(w, "solar");
                 double? solarWm2 = solarKwh.HasValue ? (double?)Math.Max(0.0, solarKwh.Value * 1000.0) : EstimateSolarRadiation(localHour, cloudPct);
-                double dayFrac = SunshineCalculator.GetFollowingHourDaylightFraction(localHour, latDeg, lonDeg);
+                double dayFrac = SunshineCalculator.GetPrecedingHourDaylightFraction(localHour, latDeg, lonDeg);
                 double? sunPct = null;
                 if (sunMin.HasValue)
                 {

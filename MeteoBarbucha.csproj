@@ -50,7 +50,14 @@
     <Compile Include="CzechGeoData.cs" />
     <Compile Include="DiskCache.cs" />
     <Compile Include="EnsembleStats.cs" />
+    <Compile Include="EuropeGeoData.cs" />
+    <Compile Include="EuropeUpperAirControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="FeedbackDialog.cs" />
+    <Compile Include="ForecastOverviewControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="ForecastPeriodPresets.cs" />
     <Compile Include="Grib1Decoder.cs" />
     <Compile Include="HelpDialog.cs" />
@@ -73,6 +80,9 @@
     </Compile>
     <Compile Include="SettingsManager.cs" />
     <Compile Include="SunshineCalculator.cs" />
+    <Compile Include="SynopticChartsControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="ThermodiagramDialog.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -83,6 +93,9 @@
     <Compile Include="UtciCalculator.cs" />
     <Compile Include="WeatherService.cs" />
     <Compile Include="WinterRoadCalculator.cs" />
+    <Compile Include="ZeroIsothermControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="ZoomablePictureBox.cs">
       <SubType>Component</SubType>
     </Compile>

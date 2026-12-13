@@ -506,6 +506,73 @@ namespace MeteoSrazky
             return wSum > 0 ? (double?)Math.Round(valSum / wSum, 2) : null;
         }
 
+        private static readonly HashSet<string> RegionalCapitalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Praha", "České Budějovice", "Plzeň", "Karlovy Vary", "Ústí n. Labem", "Liberec",
+            "Hradec Králové", "Pardubice", "Jihlava", "Brno", "Olomouc", "Zlín", "Ostrava"
+        };
+
+        // All 59 non-capital Czech district towns (okresní města) matching OfficialOrpSeeds
+        private static readonly HashSet<string> DistrictTownNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Benešov", "Beroun", "Blansko", "Bruntál", "Břeclav", "Česká Lípa", "Český Krumlov",
+            "Děčín", "Domažlice", "Frýdek-Místek", "Havlíčkův Brod", "Hodonín", "Cheb", "Chomutov",
+            "Chrudim", "Jablonec n. Nisou", "Jeseník", "Jičín", "Jindřichův Hradec", "Karviná",
+            "Kladno", "Klatovy", "Kolín", "Kroměříž", "Kutná Hora", "Litoměřice", "Louny",
+            "Mělník", "Mladá Boleslav", "Most", "Náchod", "Nový Jičín", "Nymburk", "Opava",
+            "Pelhřimov", "Písek", "Prachatice", "Prostějov", "Přerov", "Příbram", "Rakovník",
+            "Rokycany", "Rychnov n. Kněžnou", "Semily", "Sokolov", "Strakonice", "Svitavy",
+            "Šumperk", "Tábor", "Tachov", "Teplice", "Trutnov", "Třebíč", "Uherské Hradiště",
+            "Ústí n. Orlicí", "Vsetín", "Vyškov", "Znojmo", "Žďár n. Sázavou"
+        };
+
+        private static List<OrpAreaInfo> _cachedDistrictTowns;
+        private static List<OrpAreaInfo> _cachedSecondaryOrpTowns;
+
+        public static List<OrpAreaInfo> GetDistrictTowns()
+        {
+            if (_cachedDistrictTowns == null)
+            {
+                var list = new List<OrpAreaInfo>();
+                foreach (var seed in OfficialOrpSeeds)
+                {
+                    if (DistrictTownNames.Contains(seed.Name))
+                    {
+                        list.Add(new OrpAreaInfo
+                        {
+                            Name = seed.Name,
+                            CenterLat = seed.Lat,
+                            CenterLon = seed.Lon
+                        });
+                    }
+                }
+                _cachedDistrictTowns = list;
+            }
+            return _cachedDistrictTowns;
+        }
+
+        public static List<OrpAreaInfo> GetSecondaryOrpTowns()
+        {
+            if (_cachedSecondaryOrpTowns == null)
+            {
+                var list = new List<OrpAreaInfo>();
+                foreach (var seed in OfficialOrpSeeds)
+                {
+                    if (!DistrictTownNames.Contains(seed.Name) && !RegionalCapitalNames.Contains(seed.Name))
+                    {
+                        list.Add(new OrpAreaInfo
+                        {
+                            Name = seed.Name,
+                            CenterLat = seed.Lat,
+                            CenterLon = seed.Lon
+                        });
+                    }
+                }
+                _cachedSecondaryOrpTowns = list;
+            }
+            return _cachedSecondaryOrpTowns;
+        }
+
         private static bool PointInRing(double x, double y, float[] ring)
         {
             bool inside = false;

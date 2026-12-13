@@ -2,6 +2,44 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [1.5.0] - 2026-12-13
+### Added
+- **Synoptická analýza a předpověď Evropy + živé textové rozbory (`SynopticChartsControl.cs`, `Models.cs`, `Regions.cs`, `MainForm.cs`)**:
+  - Přidány nové parametry **Synoptická analýza — Evropa** a **Synoptická předpověď — Evropa** a záložka **`Synoptika (Evropa)`** se srovnáním 1–5 evropských meteorologických služeb vedle sebe, synchronizovanou časovou osou (UTC + místní čas), zoomem a exportem PNG:
+    - **ČHMÚ (`data-provider.chmi.cz`)**: ranní synoptická analýza (`06 UTC` s družicovým podkladem a frontami) + 3 předpovědní synoptické mapy (`12 UTC`, IBL VisualWeather).
+    - **DWD OpenData (`opendata.dwd.de`)**: ruční barevné synoptické analýzy Evropy & Atlantiku (6 h) i detailu Střední Evropy (12 h) a frontální předpovědi ICON (`+36/+60/+84/+108 h`).
+    - **UK Met Office**, **KNMI (NL)** a **Met Éireann (IE)**: živé frontální analýzy a předpovědi (až do `+84 h`).
+  - Přidán sbalitelný panel **`📄 Textová synoptika`** se 6 živými oficiálními textovými rozbory (**ČHMÚ CZ**, **DWD Kurzfrist DE**, **DWD Mittelfrist DE**, **KNMI Guidance NL**, **UK Met Office EN**, **Met Éireann EN**) a tlačítkem Kopírovat.
+- **Výšková analýza Evropy 850 / 700 / 500 hPa s porovnáním modelů vedle sebe (`EuropeUpperAirControl.cs`, `EuropeGeoData.cs`)**:
+  - Přidána záložka **`Výšková analýza (Evropa)`** a parametr **`Výšková analýza — Evropa (850 / 700 / 500 hPa)`** pro celoevropské modely (**ECMWF IFS, GFS, ICON-EU, GEM, ARPEGE**) v konformní **Web Mercator projekci (`1,42 : 1`)** s přesnými pobřežími a hranicemi Natural Earth 1:50m, červeně zvýrazněnou ČR, hladkými bikubickými izohypsami (`gpdm`), centry `H`/`L`, praporky větru a živým odečtem pod kurzorem.
+  - Podporuje souběžné srovnání více modelů vedle sebe (matice `hladiny × modely`) na jedné synchronizované časové ose a kliknutí na velký ostrý detail (`1140 × 780`).
+- **Přehled předpovědi — 6 parametrů najednou (`ForecastOverviewControl.cs`, `MainForm.cs`)**:
+  - Nová záložka **`Přehled předpovědi (6 param.)`** zobrazuje z jednoho dávkového dotazu současně **Tmin, Tmax, Srážky, Sníh, Vítr (+ nárazy + směr) a Převládající počasí** pro všech 14 krajů v přehledové tabulce (s exportem CSV) i v 6mapovém Multi-view.
+- **Nulová izoterma (`T = 0 °C`, `Tw = 0 °C`, `CCL`) v okně meteogramu (`ZeroIsothermControl.cs`, `MeteogramDialog.cs`)**:
+  - Po kliknutí do mapy lze přímo přepínat mezi záložkou **Meteogram** a novou záložkou **Nulová izoterma (`1000–500 hPa`)** s barevnou teplou/mrazovou vrstvou, konturou `T = 0 °C`, psychrometricky řešenou izobarickou vlhkou teplotou `Tw = 0 °C`, konvekčně kondenzační hladinou `CCL` (`Tc`), levou osou tlaku a pravou osou reálných geopotenciálních výšek (`m n. m.`).
+- **Více-modelové porovnání a reálné nadmořské výšky v Termodiagramu (`ThermodiagramDialog.cs`)**:
+  - Přidán přepínač primárního modelu a barevně odlišené překrytí až 8 modelů současně (`T` plná, `Td` čárkovaná) se sjednocenou časovou osou, srovnávací tabulkou `T850 | T500 | 0 °C | CAPE`, reálnými geopotenciálními výškami (`m n. m.`) a prodlouženou platností až na 10 dní (240 h).
+- **Detailní vrstva 59 okresních měst a 134 dalších ORP při přiblížení map ČR (`ZoomablePictureBox.cs`, `OrpCatalog.cs`, `MapRenderer.cs`)**:
+  - Ostré vektorové podrobování při přiblížení map ČR: od `1,35×` okresní města (s ochranou proti překryvu popisků), od `1,6×` ostré hranice ORP, od `2,25×` dalších 134 měst ORP.
+- **Živá verifikace modelů vůči stanicím ČHMÚ (`EnsembleStats.cs`, `MainForm.cs`, `CsvExporter.cs`)**:
+  - Automatický výpočet řádků **Bias (Model − Měření)**, **MAE** a **RMSE** se zvýrazněním nejpřesnějšího modelu (`★`) v tabulce Krajů i v CSV exportu.
+- **Štítek běhu u názvu modelu a rozsah platnosti dat u časové osy (`MainForm.cs`, `EnsembleStats.cs`)**:
+  - Kompaktní štítek běhu (např. `[13.12. 06Z]`) zobrazen přímo u názvu modelu v mapách, tabulkách i grafech; u časové osy přibyl přesný rozsah vypočtených dat od–do.
+- **Dynamické dny předvoleb pro noční směnu (`ForecastPeriodPresets.cs`, `MainForm.cs`)**:
+  - Všechny předvolby zobrazují den v týdnu a datum (`po 14.12.`); předpůlnoční automatický posun `+1 den` (`[+1d]`) platí pro **Ranní** a **Silnice — Noční**, zatímco **Silnice — Ranní** zůstávají na aktuálním dni.
+- **Linux / Mono build a GitHub Actions release workflow (`build.sh`, `verify.sh`, `.github/workflows/release-build.yml`)**.
+### Changed & Security
+- **Bezpečné aktualizace a odstranění antivirových falešných hlášení (`UpdateService.cs`, `UpdateDialog.cs`, `Program.cs`)**:
+  - Kompletně odstraněn samomazací `.bat` dropper; aktualizace nově ověřují důvěryhodnou HTTPS adresu GitHubu, hlavičku `MZ` a kryptografický otisk **SHA-256** (`SHA256SUMS.txt`) s bezpečným uložením přes `SaveFileDialog`.
+  - Všichni síťoví klienti přepnuti výhradně na **TLS 1.2**; přidán automatický úklid osiřelých `.grb1` souborů při startu.
+- **Spolehlivé připojení k `opendata.chmi.cz` ve firemní síti ČHMÚ (`ChmiOpenDataService.cs`, `Program.cs`)**:
+  - 3stupňový automatický proxy/přímý fallback s `DefaultNetworkCredentials`, GZIP, `DefaultConnectionLimit = 16`, retry a detailním logováním.
+- **Vyřazení `IMGW COSMO` z předvoleb `Hi-Res` a `Okolní` (`Regions.cs`)**: ponechán výhradně pod **`Alternativní zdroje`** (kvůli datové náročnosti GRIB1).
+### Fixed
+- **Formátování desetinných čísel (`MeteogramDialog.cs`, `MainForm.cs`, `ImgwCosmoService.cs`)**: opraven chybný C# formát `"0.1"` → `"0.0"` a sjednoceny české desetinné čárky (`cs-CZ`).
+- **Výpočet relativního slunečního svitu (`SunshineCalculator.cs`, `AlternativeWeatherProviders.cs`, `WeatherService.cs`, `EnsembleStats.cs`)**: nahrazena hrubá 10min integrace přesnou 1minutovou integrací, sjednocena konvence předchozí hodiny `[T-1h .. T]` a normalizace krokování po hodinách.
+- **Časové úseky a klouzavé okno (`WeatherService.cs`, `EnsembleStats.cs`)**: opraven `+1 h` přesah polootevřených intervalů, opraven výpočet klouzavého průměru podle skutečných časových razítek `TimeSteps` (i pro 3h/6h řady) a reset časové osy při změně klouzavého okna.
+
 ## [1.4.6] - 2026-12-04
 ### Added
 - **Direct Polish IMGW-PIB COSMO 2k8 GRIB1 Integration (`Grib1Decoder.cs`, `ImgwCosmoService.cs`)**:

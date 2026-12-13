@@ -21,10 +21,10 @@ namespace MeteoSrazky
 
         private static HttpClient CreateHttpClient()
         {
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var client = new HttpClient();
             client.Timeout = TimeSpan.FromSeconds(30);
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/1.4.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/" + UpdateService.CurrentVersion);
             return client;
         }
 
@@ -131,9 +131,10 @@ namespace MeteoSrazky
             if (useCustomHours)
             {
                 cleanStart = new DateTime(startHour.Value.Year, startHour.Value.Month, startHour.Value.Day, startHour.Value.Hour, 0, 0);
-                cleanEnd = new DateTime(endHour.Value.Year, endHour.Value.Month, endHour.Value.Day, endHour.Value.Hour, 0, 0);
-                if (cleanEnd <= cleanStart)
+                DateTime exclusiveEnd = new DateTime(endHour.Value.Year, endHour.Value.Month, endHour.Value.Day, endHour.Value.Hour, 0, 0);
+                if (exclusiveEnd <= cleanStart)
                     throw new ArgumentException("Konec časového úseku musí být později než začátek.");
+                cleanEnd = exclusiveEnd.AddHours(-1);
             }
             else
             {
@@ -147,7 +148,7 @@ namespace MeteoSrazky
             var result = new ForecastResult
             {
                 FetchedAt = DateTime.Now,
-                ForecastDays = useCustomHours ? Math.Max(1, (int)Math.Ceiling((cleanEnd - cleanStart).TotalDays)) : forecastDays,
+                ForecastDays = useCustomHours ? Math.Max(1, (int)Math.Ceiling((cleanEnd.AddHours(1) - cleanStart).TotalDays)) : forecastDays,
                 Parameter = parameter,
                 WindInMs = windInMs,
                 Unit = isWindParam ? (windInMs ? "m/s" : "km/h") : paramInfo.Unit,
@@ -347,7 +348,19 @@ namespace MeteoSrazky
             string eParam = cleanEnd.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
             string varPrefix = paramInfo.HourlyVar;
             bool isWindParam = (paramInfo.Parameter == WeatherParameter.WindSpeed10m || paramInfo.Parameter == WeatherParameter.WindGusts10m);
-            string hourlyQueryVars = isWindParam ? (varPrefix + ",wind_direction_10m") : varPrefix;
+            bool isUpperAir = CzechData.IsUpperAirAnalysis(paramInfo.Parameter);
+            int upperHpa = CzechData.GetUpperAirLevelHpa(paramInfo.Parameter);
+            string upperGphVar = isUpperAir ? ("geopotential_height_" + upperHpa + "hPa") : null;
+            string upperWsVar = isUpperAir ? ("wind_speed_" + upperHpa + "hPa") : null;
+            string upperWdVar = isUpperAir ? ("wind_direction_" + upperHpa + "hPa") : null;
+
+            string hourlyQueryVars;
+            if (isUpperAir)
+                hourlyQueryVars = varPrefix + "," + upperGphVar + "," + upperWsVar + "," + upperWdVar;
+            else if (isWindParam)
+                hourlyQueryVars = varPrefix + ",wind_direction_10m";
+            else
+                hourlyQueryVars = varPrefix;
             string sectionKey = "hourly";
 
             string queryParams = string.Format(
@@ -516,9 +529,50 @@ namespace MeteoSrazky
                         gridPts[gi].WindDirectionSeries[model.Id] = dirSer;
                         gridPts[gi].WindDirectionValues[model.Id] = ExtractDominantWindDirection(ser, dirSer);
                     }
+                    else if (isUpperAir)
+                    {
+                        double?[] gphSer = ExtractRawSeries(section, upperGphVar, model.Id, singleModel);
+                        double?[] wsKmhSer = ExtractRawSeries(section, upperWsVar, model.Id, singleModel);
+                        double?[] wdSer = ExtractRawSeries(section, upperWdVar, model.Id, singleModel);
+
+                        gridPts[gi].GeopotentialSeries[model.Id] = gphSer;
+                        gridPts[gi].GeopotentialValues[model.Id] = AggregateSeriesArray(gphSer, TimeAggregation.Mean);
+
+                        double?[] wsMsSer = null;
+                        if (wsKmhSer != null)
+                        {
+                            wsMsSer = new double?[wsKmhSer.Length];
+                            for (int si = 0; si < wsKmhSer.Length; si++)
+                                if (wsKmhSer[si].HasValue)
+                                    wsMsSer[si] = Math.Round(wsKmhSer[si].Value / 3.6, 2);
+                        }
+                        gridPts[gi].UpperWindSpeedSeries[model.Id] = wsMsSer;
+                        gridPts[gi].UpperWindSpeedValues[model.Id] = AggregateSeriesArray(wsMsSer, TimeAggregation.Mean);
+                        gridPts[gi].WindDirectionSeries[model.Id] = wdSer;
+                        gridPts[gi].WindDirectionValues[model.Id] = ExtractDominantWindDirection(wsMsSer, wdSer);
+                    }
                 }
             }
             result.GridPoints = gridPts;
+
+            if (isUpperAir)
+            {
+                foreach (var model in openMeteoModels)
+                {
+                    bool anyValid = false;
+                    for (int gi = 0; gi < gridPts.Count; gi++)
+                    {
+                        double? v;
+                        if (gridPts[gi].ModelValues.TryGetValue(model.Id, out v) && v.HasValue)
+                        {
+                            anyValid = true;
+                            break;
+                        }
+                    }
+                    if (!anyValid && !result.ModelNotes.ContainsKey(model.Id))
+                        result.ModelNotes[model.Id] = "Model neposkytuje tlakovou hladinu " + upperHpa + " hPa";
+                }
+            }
 
             await FetchModelRunTimesAsync(openMeteoModels, result, log, ct).ConfigureAwait(false);
             log("Open-Meteo data zpracována (" + gridPts.Count + " bodů sítě ČR + příhraničí).");
@@ -552,9 +606,30 @@ namespace MeteoSrazky
             return (gp.PrevRunValues != null && gp.PrevRunValues.TryGetValue(modelId, out v)) ? v : null;
         }
 
+        private static double? NormalizeSunshineStepIfNeeded(ForecastResult result, GeoGridPoint gp, double? rawVal, int timeStepIndex)
+        {
+            if (result == null || gp == null || !rawVal.HasValue ||
+                result.Parameter != WeatherParameter.SunshineDuration ||
+                timeStepIndex < 0 || result.TimeSteps == null || timeStepIndex >= result.TimeSteps.Count)
+            {
+                return rawVal;
+            }
+
+            DateTime dt;
+            if (!DateTime.TryParse(result.TimeSteps[timeStepIndex], CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+                return rawVal;
+
+            double dayFrac = SunshineCalculator.GetPrecedingHourDaylightFraction(dt, gp.Latitude, gp.Longitude);
+            if (dayFrac < 0.05)
+                return 0.0;
+
+            double sunH = Math.Max(0.0, Math.Min(1.0, rawVal.Value / 100.0));
+            return Math.Round(Math.Max(0.0, Math.Min(100.0, (sunH / dayFrac) * 100.0)), 1);
+        }
+
         public static double? GetEffectiveGridPointValue(ForecastResult result, GeoGridPoint gp, string modelId, int timeStepIndex)
         {
-            double? raw = GetGridPointValue(gp, modelId, timeStepIndex);
+            double? raw = NormalizeSunshineStepIfNeeded(result, gp, GetGridPointValue(gp, modelId, timeStepIndex), timeStepIndex);
             if (result == null || result.ActiveComparisonMode == ComparisonMode.StandardValues)
                 return raw;
             if (!raw.HasValue)
@@ -564,7 +639,7 @@ namespace MeteoSrazky
             {
                 if (string.IsNullOrEmpty(result.ReferenceModelId))
                     return raw;
-                double? refVal = GetGridPointValue(gp, result.ReferenceModelId, timeStepIndex);
+                double? refVal = NormalizeSunshineStepIfNeeded(result, gp, GetGridPointValue(gp, result.ReferenceModelId, timeStepIndex), timeStepIndex);
                 if (!refVal.HasValue)
                     return null;
                 return Math.Round(raw.Value - refVal.Value, 2);
@@ -572,7 +647,7 @@ namespace MeteoSrazky
 
             if (result.ActiveComparisonMode == ComparisonMode.RunToRunTrend)
             {
-                double? prevVal = GetPrevRunGridPointValue(gp, modelId, timeStepIndex);
+                double? prevVal = NormalizeSunshineStepIfNeeded(result, gp, GetPrevRunGridPointValue(gp, modelId, timeStepIndex), timeStepIndex);
                 if (!prevVal.HasValue)
                     return null;
                 return Math.Round(raw.Value - prevVal.Value, 2);
@@ -593,6 +668,34 @@ namespace MeteoSrazky
             }
             double? v;
             return gp.WindDirectionValues != null && gp.WindDirectionValues.TryGetValue(modelId, out v) ? v : null;
+        }
+
+        public static double? GetGridPointGeopotential(GeoGridPoint gp, string modelId, int timeStepIndex)
+        {
+            if (gp == null || string.IsNullOrEmpty(modelId)) return null;
+            if (timeStepIndex >= 0)
+            {
+                double?[] ser;
+                if (gp.GeopotentialSeries != null && gp.GeopotentialSeries.TryGetValue(modelId, out ser) && ser != null && timeStepIndex < ser.Length)
+                    return ser[timeStepIndex];
+                return null;
+            }
+            double? v;
+            return (gp.GeopotentialValues != null && gp.GeopotentialValues.TryGetValue(modelId, out v)) ? v : null;
+        }
+
+        public static double? GetGridPointUpperWindMs(GeoGridPoint gp, string modelId, int timeStepIndex)
+        {
+            if (gp == null || string.IsNullOrEmpty(modelId)) return null;
+            if (timeStepIndex >= 0)
+            {
+                double?[] ser;
+                if (gp.UpperWindSpeedSeries != null && gp.UpperWindSpeedSeries.TryGetValue(modelId, out ser) && ser != null && timeStepIndex < ser.Length)
+                    return ser[timeStepIndex];
+                return null;
+            }
+            double? v;
+            return (gp.UpperWindSpeedValues != null && gp.UpperWindSpeedValues.TryGetValue(modelId, out v)) ? v : null;
         }
 
         public static void ConvertWindUnits(ForecastResult result, bool toMs)
@@ -893,9 +996,10 @@ namespace MeteoSrazky
                 return null;
 
             DateTime cleanStart = new DateTime(startHour.Year, startHour.Month, startHour.Day, startHour.Hour, 0, 0);
-            DateTime cleanEnd = new DateTime(endHour.Year, endHour.Month, endHour.Day, endHour.Hour, 0, 0);
-            if (cleanEnd <= cleanStart)
+            DateTime exclusiveEnd = new DateTime(endHour.Year, endHour.Month, endHour.Day, endHour.Hour, 0, 0);
+            if (exclusiveEnd <= cleanStart)
                 return null;
+            DateTime cleanEnd = exclusiveEnd.AddHours(-1);
 
             var indices = new List<int>();
             for (int i = 0; i < master.TimeSteps.Count; i++)
@@ -917,7 +1021,7 @@ namespace MeteoSrazky
             var sliced = new ForecastResult
             {
                 FetchedAt = master.FetchedAt,
-                ForecastDays = Math.Max(1, (int)Math.Ceiling((cleanEnd - cleanStart).TotalDays)),
+                ForecastDays = Math.Max(1, (int)Math.Ceiling((exclusiveEnd - cleanStart).TotalDays)),
                 RollingWindowHours = 0,
                 Parameter = master.Parameter,
                 Unit = master.Unit,
@@ -995,6 +1099,32 @@ namespace MeteoSrazky
                                 double?[] subSpd;
                                 gp.ModelSeries.TryGetValue(m.Id, out subSpd);
                                 gp.WindDirectionValues[m.Id] = ExtractDominantWindDirection(subSpd, subDir);
+                            }
+                        }
+                        else if (CzechData.IsUpperAirAnalysis(master.Parameter))
+                        {
+                            double?[] srcGph;
+                            if (srcGp.GeopotentialSeries != null && srcGp.GeopotentialSeries.TryGetValue(m.Id, out srcGph) && srcGph != null)
+                            {
+                                double?[] subGph = SliceSeriesArray(srcGph, indices);
+                                gp.GeopotentialSeries[m.Id] = subGph;
+                                gp.GeopotentialValues[m.Id] = AggregateSeriesArray(subGph, TimeAggregation.Mean);
+                            }
+                            double?[] srcUws;
+                            if (srcGp.UpperWindSpeedSeries != null && srcGp.UpperWindSpeedSeries.TryGetValue(m.Id, out srcUws) && srcUws != null)
+                            {
+                                double?[] subUws = SliceSeriesArray(srcUws, indices);
+                                gp.UpperWindSpeedSeries[m.Id] = subUws;
+                                gp.UpperWindSpeedValues[m.Id] = AggregateSeriesArray(subUws, TimeAggregation.Mean);
+                            }
+                            double?[] srcDir;
+                            if (srcGp.WindDirectionSeries != null && srcGp.WindDirectionSeries.TryGetValue(m.Id, out srcDir) && srcDir != null)
+                            {
+                                double?[] subDir = SliceSeriesArray(srcDir, indices);
+                                gp.WindDirectionSeries[m.Id] = subDir;
+                                double?[] subUws;
+                                gp.UpperWindSpeedSeries.TryGetValue(m.Id, out subUws);
+                                gp.WindDirectionValues[m.Id] = ExtractDominantWindDirection(subUws, subDir);
                             }
                         }
 

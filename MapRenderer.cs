@@ -44,8 +44,8 @@ namespace MeteoSrazky
             return RenderMapBitmap(null, modelDisplayName, result, valuesByRegion);
         }
 
-        private const int MapWidth = 1200;
-        private const int MapHeight = 760;
+        public const int MapWidth = 1200;
+        public const int MapHeight = 760;
 
         private static readonly object _cacheLock = new object();
         private static int _cachedGridCount = -1;
@@ -330,7 +330,10 @@ namespace MeteoSrazky
                             chmiNote += "   |   ● ČHMÚ: " + maxObsDt.ToString("HH:mm", CultureInfo.InvariantCulture);
                     }
 
-                    string subtitle = "Období: " + dateSpan + runInfo + chmiNote + notePart + "   |   Vygenerováno: " + result.FetchedAt.ToString("dd.MM.yyyy HH:mm");
+                    string upperNote = (!isAgreementMap && !isDeltaMode && CzechData.IsUpperAirAnalysis(result.Parameter))
+                        ? "   |   Izohypsy: geopotenciál (gpdm) + vítr (praporky)"
+                        : "";
+                    string subtitle = "Období: " + dateSpan + runInfo + chmiNote + upperNote + notePart + "   |   Vygenerováno: " + result.FetchedAt.ToString("dd.MM.yyyy HH:mm");
                     g.DrawString(subtitle, subFont, mutedBrush, 26, 48);
 
                     // Right-aligned warning pills in header (Offline fallback or Stale run > 12h)
@@ -578,8 +581,13 @@ namespace MeteoSrazky
                         g.DrawPath(krajePen, krajePath);
                     }
 
-                    // 3.5 Wind barbs (praporky větru) on wind speed / gust maps, or solar symbols on sunshine maps
-                    if (!isAgreementMap && (result.Parameter == WeatherParameter.WindSpeed10m || result.Parameter == WeatherParameter.WindGusts10m))
+                    // 3.5 Upper-air geopotential isohypses + wind barbs, or surface wind barbs / solar symbols
+                    if (!isAgreementMap && !isDeltaMode && CzechData.IsUpperAirAnalysis(result.Parameter))
+                    {
+                        DrawGeopotentialContoursOverlay(g, result, modelKey, projRect, krajePath);
+                        DrawWindBarbsOverlay(g, result, modelKey, projRect);
+                    }
+                    else if (!isAgreementMap && (result.Parameter == WeatherParameter.WindSpeed10m || result.Parameter == WeatherParameter.WindGusts10m))
                     {
                         DrawWindBarbsOverlay(g, result, modelKey, projRect);
                     }
@@ -905,11 +913,185 @@ namespace MeteoSrazky
             }
         }
 
+        private static void DrawGeopotentialContoursOverlay(
+            Graphics g,
+            ForecastResult result,
+            string modelKey,
+            Rectangle projRect,
+            GraphicsPath krajePath)
+        {
+            if (result == null || result.GridPoints == null || result.GridPoints.Count < 10)
+                return;
+
+            var validPts = new List<Tuple<double, double, double>>();
+            for (int i = 0; i < result.GridPoints.Count; i++)
+            {
+                var gp = result.GridPoints[i];
+                double? gph = null;
+                if (EnsembleStats.IsSummaryMapKey(modelKey))
+                {
+                    double sum = 0;
+                    int cnt = 0;
+                    foreach (var m in result.Models)
+                    {
+                        double? v = WeatherService.GetGridPointGeopotential(gp, m.Id, result.SelectedTimeStepIndex);
+                        if (v.HasValue) { sum += v.Value; cnt++; }
+                    }
+                    if (cnt > 0) gph = sum / cnt;
+                }
+                else if (!string.IsNullOrEmpty(modelKey))
+                {
+                    gph = WeatherService.GetGridPointGeopotential(gp, modelKey, result.SelectedTimeStepIndex);
+                }
+
+                if (gph.HasValue)
+                    validPts.Add(Tuple.Create(gp.Latitude, gp.Longitude, gph.Value / 10.0)); // gpdm
+            }
+            if (validPts.Count < 10)
+                return;
+
+            const int cols = 36;
+            const int rows = 22;
+            const double minLat = 48.50, maxLat = 51.10;
+            const double minLon = 12.05, maxLon = 18.90;
+
+            var field = new double[rows, cols];
+            double minG = double.MaxValue;
+            double maxG = double.MinValue;
+
+            for (int r = 0; r < rows; r++)
+            {
+                double lat = minLat + (maxLat - minLat) * r / (rows - 1);
+                for (int c = 0; c < cols; c++)
+                {
+                    double lon = minLon + (maxLon - minLon) * c / (cols - 1);
+                    double wSum = 0, vSum = 0;
+                    for (int k = 0; k < validPts.Count; k++)
+                    {
+                        double dLat = lat - validPts[k].Item1;
+                        double dLon = (lon - validPts[k].Item2) * 0.65;
+                        double d2 = dLat * dLat + dLon * dLon;
+                        if (d2 < 1e-6) { vSum = validPts[k].Item3; wSum = 1.0; break; }
+                        double w = 1.0 / (d2 * d2);
+                        wSum += w;
+                        vSum += w * validPts[k].Item3;
+                    }
+                    double val = wSum > 0 ? (vSum / wSum) : 0.0;
+                    field[r, c] = val;
+                    if (val < minG) minG = val;
+                    if (val > maxG) maxG = val;
+                }
+            }
+
+            double span = maxG - minG;
+            if (span < 0.05) return;
+
+            double step;
+            if (result.Parameter == WeatherParameter.UpperAir500hPa)
+                step = span >= 8.0 ? 4.0 : (span >= 3.0 ? 2.0 : 1.0);
+            else
+                step = span >= 4.0 ? 2.0 : (span >= 1.5 ? 1.0 : 0.5);
+
+            double firstLvl = Math.Ceiling(minG / step) * step;
+
+            Region prevClip = g.Clip;
+            g.SetClip(krajePath);
+
+            var drawnLabels = new List<PointF>();
+            using (var haloPen = new Pen(Color.FromArgb(200, 255, 255, 255), 3.4f))
+            using (var linePen = new Pen(Color.FromArgb(225, 15, 23, 42), 1.65f))
+            using (var lblFont = new Font("Segoe UI", 8.2f, FontStyle.Bold))
+            using (var lblBg = new SolidBrush(Color.FromArgb(225, 255, 255, 255)))
+            using (var lblBrush = new SolidBrush(Color.FromArgb(15, 23, 42)))
+            {
+                var pts = new List<PointF>(4);
+                for (double lvl = firstLvl; lvl <= maxG; lvl += step)
+                {
+                    var levelMids = new List<PointF>();
+                    for (int r = 0; r < rows - 1; r++)
+                    {
+                        double lat0 = minLat + (maxLat - minLat) * r / (rows - 1);
+                        double lat1 = minLat + (maxLat - minLat) * (r + 1) / (rows - 1);
+                        for (int c = 0; c < cols - 1; c++)
+                        {
+                            double lon0 = minLon + (maxLon - minLon) * c / (cols - 1);
+                            double lon1 = minLon + (maxLon - minLon) * (c + 1) / (cols - 1);
+
+                            double v00 = field[r, c] - lvl;
+                            double v10 = field[r, c + 1] - lvl;
+                            double v11 = field[r + 1, c + 1] - lvl;
+                            double v01 = field[r + 1, c] - lvl;
+
+                            PointF p00 = Project(lat0, lon0, projRect);
+                            PointF p10 = Project(lat0, lon1, projRect);
+                            PointF p11 = Project(lat1, lon1, projRect);
+                            PointF p01 = Project(lat1, lon0, projRect);
+
+                            pts.Clear();
+                            AddContourCrossing(pts, p00, v00, p10, v10);
+                            AddContourCrossing(pts, p10, v10, p11, v11);
+                            AddContourCrossing(pts, p11, v11, p01, v01);
+                            AddContourCrossing(pts, p01, v01, p00, v00);
+
+                            if (pts.Count == 2)
+                            {
+                                g.DrawLine(haloPen, pts[0], pts[1]);
+                                g.DrawLine(linePen, pts[0], pts[1]);
+                                levelMids.Add(new PointF(0.5f * (pts[0].X + pts[1].X), 0.5f * (pts[0].Y + pts[1].Y)));
+                            }
+                            else if (pts.Count == 4)
+                            {
+                                g.DrawLine(haloPen, pts[0], pts[1]);
+                                g.DrawLine(linePen, pts[0], pts[1]);
+                                g.DrawLine(haloPen, pts[2], pts[3]);
+                                g.DrawLine(linePen, pts[2], pts[3]);
+                            }
+                        }
+                    }
+
+                    if (levelMids.Count > 0)
+                    {
+                        string lbl = step < 1.0
+                            ? lvl.ToString("0.0", CultureInfo.InvariantCulture)
+                            : lvl.ToString("0", CultureInfo.InvariantCulture);
+                        PointF mid = levelMids[levelMids.Count / 2];
+                        bool tooClose = false;
+                        for (int j = 0; j < drawnLabels.Count; j++)
+                        {
+                            float dx = mid.X - drawnLabels[j].X;
+                            float dy = mid.Y - drawnLabels[j].Y;
+                            if (dx * dx + dy * dy < 54f * 54f) { tooClose = true; break; }
+                        }
+                        if (!tooClose)
+                        {
+                            drawnLabels.Add(mid);
+                            SizeF sz = g.MeasureString(lbl, lblFont);
+                            RectangleF box = new RectangleF(mid.X - sz.Width / 2f - 2f, mid.Y - sz.Height / 2f - 1f, sz.Width + 4f, sz.Height + 1f);
+                            g.FillRectangle(lblBg, box);
+                            g.DrawString(lbl, lblFont, lblBrush, box.X + 2f, box.Y + 0.5f);
+                        }
+                    }
+                }
+            }
+
+            g.Clip = prevClip;
+        }
+
+        private static void AddContourCrossing(List<PointF> pts, PointF a, double va, PointF b, double vb)
+        {
+            if ((va > 0.0 && vb <= 0.0) || (va <= 0.0 && vb > 0.0))
+            {
+                double t = va / (va - vb);
+                pts.Add(new PointF(a.X + (float)(t * (b.X - a.X)), a.Y + (float)(t * (b.Y - a.Y))));
+            }
+        }
+
         private static void DrawWindBarbsOverlay(Graphics g, ForecastResult result, string modelKey, Rectangle projRect)
         {
             if (result == null || result.GridPoints == null || result.GridPoints.Count == 0)
                 return;
 
+            bool isUpperAir = CzechData.IsUpperAirAnalysis(result.Parameter);
             var drawnScreen = new List<PointF>();
             using (var barbPen = new Pen(Color.FromArgb(205, 15, 23, 42), 1.6f))
             using (var haloPen = new Pen(Color.FromArgb(180, 255, 255, 255), 3.2f))
@@ -935,7 +1117,9 @@ namespace MeteoSrazky
                         int sCnt = 0, dCnt = 0;
                         foreach (var m in result.Models)
                         {
-                            double? mv = WeatherService.GetGridPointValue(gp, m.Id, result.SelectedTimeStepIndex);
+                            double? mv = isUpperAir
+                                ? WeatherService.GetGridPointUpperWindMs(gp, m.Id, result.SelectedTimeStepIndex)
+                                : WeatherService.GetGridPointValue(gp, m.Id, result.SelectedTimeStepIndex);
                             double? md = WeatherService.GetGridPointWindDirection(gp, m.Id, result.SelectedTimeStepIndex);
                             if (mv.HasValue) { sSum += mv.Value; sCnt++; }
                             if (md.HasValue)
@@ -951,7 +1135,9 @@ namespace MeteoSrazky
                     }
                     else if (!string.IsNullOrEmpty(modelKey))
                     {
-                        spd = WeatherService.GetGridPointValue(gp, modelKey, result.SelectedTimeStepIndex);
+                        spd = isUpperAir
+                            ? WeatherService.GetGridPointUpperWindMs(gp, modelKey, result.SelectedTimeStepIndex)
+                            : WeatherService.GetGridPointValue(gp, modelKey, result.SelectedTimeStepIndex);
                         dir = WeatherService.GetGridPointWindDirection(gp, modelKey, result.SelectedTimeStepIndex);
                     }
 
@@ -971,7 +1157,7 @@ namespace MeteoSrazky
                     if (tooClose) continue;
                     drawnScreen.Add(pt);
 
-                    double speedMs = result.WindInMs ? spd.Value : (spd.Value / 3.6);
+                    double speedMs = (isUpperAir || result.WindInMs) ? spd.Value : (spd.Value / 3.6);
                     DrawSingleWindBarb(g, pt, speedMs, dir.Value, haloPen, barbPen, barbBrush);
                 }
             }
@@ -1170,8 +1356,13 @@ namespace MeteoSrazky
                 case WeatherParameter.Temperature2mMax:
                 case WeatherParameter.Temperature2mMin:
                 case WeatherParameter.Temperature850hPa:
+                case WeatherParameter.UpperAir850hPa:
                 case WeatherParameter.DewPoint2m:
                     return new double[] { -15, -10, -5, 0, 5, 10, 15, 20, 25, 30 };
+                case WeatherParameter.UpperAir700hPa:
+                    return new double[] { 10, 25, 40, 55, 70, 80, 90, 95 };
+                case WeatherParameter.UpperAir500hPa:
+                    return new double[] { -44, -40, -36, -32, -28, -24, -20, -16, -12, -8 };
                 case WeatherParameter.CloudCover:
                 case WeatherParameter.SunshineDuration:
                     return new double[] { 0, 10, 25, 40, 55, 70, 85, 95 };
@@ -1212,6 +1403,7 @@ namespace MeteoSrazky
                 case WeatherParameter.Temperature2mMax:
                 case WeatherParameter.Temperature2mMin:
                 case WeatherParameter.Temperature850hPa:
+                case WeatherParameter.UpperAir850hPa:
                 case WeatherParameter.DewPoint2m:
                     if (val < -10.0) return Color.FromArgb(30, 58, 138);
                     if (val < -5.0) return Color.FromArgb(59, 130, 246);
@@ -1223,6 +1415,28 @@ namespace MeteoSrazky
                     if (val < 25.0) return Color.FromArgb(249, 115, 22);
                     if (val < 30.0) return Color.FromArgb(239, 68, 68);
                     return Color.FromArgb(185, 28, 28);
+
+                case WeatherParameter.UpperAir700hPa:
+                    if (val < 20.0) return Color.FromArgb(254, 243, 199);
+                    if (val < 35.0) return Color.FromArgb(245, 245, 244);
+                    if (val < 50.0) return Color.FromArgb(226, 232, 240);
+                    if (val < 65.0) return Color.FromArgb(167, 243, 208);
+                    if (val < 78.0) return Color.FromArgb(52, 211, 153);
+                    if (val < 88.0) return Color.FromArgb(16, 185, 129);
+                    if (val < 94.0) return Color.FromArgb(14, 165, 233);
+                    return Color.FromArgb(29, 78, 216);
+
+                case WeatherParameter.UpperAir500hPa:
+                    if (val < -42.0) return Color.FromArgb(49, 46, 129);
+                    if (val < -38.0) return Color.FromArgb(67, 56, 202);
+                    if (val < -34.0) return Color.FromArgb(37, 99, 235);
+                    if (val < -30.0) return Color.FromArgb(59, 130, 246);
+                    if (val < -26.0) return Color.FromArgb(56, 189, 248);
+                    if (val < -22.0) return Color.FromArgb(103, 232, 249);
+                    if (val < -18.0) return Color.FromArgb(110, 231, 183);
+                    if (val < -14.0) return Color.FromArgb(253, 224, 71);
+                    if (val < -10.0) return Color.FromArgb(251, 146, 60);
+                    return Color.FromArgb(239, 68, 68);
 
                 case WeatherParameter.CloudCover:
                     if (val < 15.0) return Color.FromArgb(186, 230, 253);
@@ -1347,6 +1561,18 @@ namespace MeteoSrazky
             return new PointF(x, y);
         }
 
+        public static PointF LatLonToMapPixel(double lat, double lon)
+        {
+            Rectangle mapRect = new Rectangle(30, 96, MapWidth - 60, MapHeight - 185);
+            Rectangle projRect = FitProjectionRect(mapRect, 24);
+            return Project(lat, lon, projRect);
+        }
+
+        public static Rectangle GetMapInnerRect()
+        {
+            return new Rectangle(30, 96, MapWidth - 60, MapHeight - 185);
+        }
+
         public static double[] GetAnomalyStops(WeatherParameter param, bool windInMs = false)
         {
             switch (param)
@@ -1354,6 +1580,8 @@ namespace MeteoSrazky
                 case WeatherParameter.Temperature2mMax:
                 case WeatherParameter.Temperature2mMin:
                 case WeatherParameter.Temperature850hPa:
+                case WeatherParameter.UpperAir850hPa:
+                case WeatherParameter.UpperAir500hPa:
                 case WeatherParameter.DewPoint2m:
                 case WeatherParameter.UtciMax:
                 case WeatherParameter.UtciMin:
@@ -1369,6 +1597,7 @@ namespace MeteoSrazky
                     return new double[] { -600, -300, -100, -25, 0, 25, 100, 300, 600 };
                 case WeatherParameter.CloudCover:
                 case WeatherParameter.SunshineDuration:
+                case WeatherParameter.UpperAir700hPa:
                     return new double[] { -50, -30, -15, -5, 0, 5, 15, 30, 50 };
                 case WeatherParameter.WinterRoadIndex:
                     return new double[] { -3, -2, -1, 0, 1, 2, 3 };

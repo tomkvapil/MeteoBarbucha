@@ -11,10 +11,15 @@ namespace MeteoSrazky
 {
     public class MeteogramDialog : Form
     {
+        private static readonly CultureInfo CsCz = CultureInfo.GetCultureInfo("cs-CZ");
+
         private readonly ForecastResult _result;
         private readonly GeoGridPoint _point;
         private readonly string _regionCode;
 
+        private readonly TabControl _tabs;
+        private readonly TabPage _tabZeroIso;
+        private readonly ZeroIsothermView _zeroIsoView;
         private readonly Panel _canvas;
         private readonly CheckBox _chkBand;
         private readonly CheckBox _chkSpaghetti;
@@ -43,7 +48,7 @@ namespace MeteoSrazky
             Color.FromArgb(190, 24, 93)
         };
 
-        public MeteogramDialog(ForecastResult result, GeoGridPoint point, string regionCode)
+        public MeteogramDialog(ForecastResult result, GeoGridPoint point, string regionCode, string initialModelId = null)
         {
             _result = result;
             _point = point;
@@ -51,11 +56,11 @@ namespace MeteoSrazky
 
             var paramInfo = CzechData.GetParameterInfo(result.Parameter);
             Text = string.Format(
-                CultureInfo.InvariantCulture,
-                "Ansámblový meteogram (spaghetti + P10–P90 + ČHMÚ) — {0} ({1:0.00}° N, {2:0.00}° E, {3})",
+                CsCz,
+                "Bodový graf: Meteogram / Nulová izoterma — {0} ({1:0.00}° N, {2:0.00}° E, {3})",
                 paramInfo.DisplayName, point.Latitude, point.Longitude, regionCode);
-            Size = new Size(1060, 660);
-            MinimumSize = new Size(820, 480);
+            Size = new Size(1080, 680);
+            MinimumSize = new Size(860, 500);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Color.White;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -125,7 +130,17 @@ namespace MeteoSrazky
             foreach (var m in result.Models)
                 _cmbSoundingModel.Items.Add(m);
             if (_cmbSoundingModel.Items.Count > 0)
+            {
                 _cmbSoundingModel.SelectedIndex = 0;
+                if (!string.IsNullOrEmpty(initialModelId))
+                {
+                    for (int i = 0; i < _cmbSoundingModel.Items.Count; i++)
+                    {
+                        var mi = _cmbSoundingModel.Items[i] as WeatherModelInfo;
+                        if (mi != null && mi.Id == initialModelId) { _cmbSoundingModel.SelectedIndex = i; break; }
+                    }
+                }
+            }
 
             _btnOpenSounding = new Button
             {
@@ -159,13 +174,48 @@ namespace MeteoSrazky
             _canvas.MouseMove += OnCanvasMouseMove;
             _canvas.MouseLeave += (s, e) => { _hoverStepIdx = -1; _canvas.Invalidate(); };
 
-            Controls.Add(_canvas);
-            Controls.Add(topBar);
+            _tabs = new TabControl
+            {
+                Dock = DockStyle.Fill,
+                Font = new Font("Segoe UI", 9.0f, FontStyle.Bold)
+            };
+
+            var tabMeteo = new TabPage("📈 Meteogram (ansámbl + ČHMÚ)") { BackColor = Color.White };
+            tabMeteo.Controls.Add(_canvas);
+            tabMeteo.Controls.Add(topBar);
+
+            _tabZeroIso = new TabPage("❄ Nulová izoterma (1000–500 hPa | Tw 0 °C | CCL)") { BackColor = Color.White };
+            _zeroIsoView = new ZeroIsothermView(_result, _point, _regionCode);
+            if (!string.IsNullOrEmpty(initialModelId))
+                _zeroIsoView.SelectModelById(initialModelId);
+            _tabZeroIso.Controls.Add(_zeroIsoView);
+
+            _tabs.TabPages.Add(tabMeteo);
+            _tabs.TabPages.Add(_tabZeroIso);
+            _tabs.SelectedIndexChanged += async (s, e) =>
+            {
+                try
+                {
+                    if (_tabs.SelectedTab == _tabZeroIso && !IsDisposed && !Disposing)
+                        await _zeroIsoView.EnsureLoadedAsync();
+                }
+                catch
+                {
+                }
+            };
+
+            Controls.Add(_tabs);
 
             Shown += async (s, e) =>
             {
-                if (_chkChmiObs.Checked)
-                    await EnsureNearestStationLoadedAsync();
+                try
+                {
+                    if (_chkChmiObs.Checked)
+                        await EnsureNearestStationLoadedAsync();
+                }
+                catch
+                {
+                }
             };
         }
 
@@ -192,7 +242,7 @@ namespace MeteoSrazky
 
         private void OnCanvasMouseMove(object sender, MouseEventArgs e)
         {
-            int left = 64, right = _canvas.Width - 24, top = 50, bottom = _canvas.Height - 126;
+            int left = 72, right = _canvas.Width - 24, top = 50, bottom = _canvas.Height - 126;
             int maxLen = _result.TimeSteps != null ? _result.TimeSteps.Count : 0;
             if (maxLen < 2 || e.X < left || e.X > right || e.Y < top || e.Y > bottom)
             {
@@ -232,10 +282,10 @@ namespace MeteoSrazky
             var paramInfo = CzechData.GetParameterInfo(_result.Parameter);
             string unit = string.IsNullOrEmpty(_result.Unit) ? paramInfo.Unit : _result.Unit;
             string stInfo = (_chkChmiObs.Checked && _nearestStation != null)
-                ? string.Format(CultureInfo.InvariantCulture, "  |  Stanice ČHMÚ: {0} ({1:0.0} km)", _nearestStation.Name, _nearestStationDistKm)
+                ? string.Format(CsCz, "  |  Stanice ČHMÚ: {0} ({1:0.0} km)", _nearestStation.Name, _nearestStationDistKm)
                 : "";
             string title = string.Format(
-                CultureInfo.InvariantCulture,
+                CsCz,
                 "{0} ({1})  |  Bod: {2:0.00}° N, {3:0.00}° E ({4}){5}",
                 paramInfo.DisplayName, unit, _point.Latitude, _point.Longitude, _regionCode, stInfo);
 
@@ -248,7 +298,7 @@ namespace MeteoSrazky
             {
                 g.DrawString(title, titleFont, darkBrush, 24, 12);
 
-                int left = 64, top = 50, right = w - 24, bottom = h - 126;
+                int left = 72, top = 50, right = w - 24, bottom = h - 126;
                 if (right <= left + 40 || bottom <= top + 40) return;
 
                 double minVal = double.MaxValue;
@@ -314,7 +364,7 @@ namespace MeteoSrazky
                     float py = plot.Bottom - (float)(frac * plot.Height);
                     double val = minVal + frac * (maxVal - minVal);
                     g.DrawLine(gridPen, plot.Left, py, plot.Right, py);
-                    string lbl = val.ToString("0.0", CultureInfo.InvariantCulture);
+                    string lbl = val.ToString("0.0", CsCz);
                     SizeF sz = g.MeasureString(lbl, axisFont);
                     g.DrawString(lbl, axisFont, mutedBrush, plot.Left - sz.Width - 6, py - sz.Height / 2f);
                 }
@@ -498,7 +548,7 @@ namespace MeteoSrazky
                 {
                     var m = _result.Models[mi];
                     bool derived = _result.ModelNotes != null && _result.ModelNotes.ContainsKey(m.Id) && !m.Id.StartsWith("meteologix_", StringComparison.OrdinalIgnoreCase);
-                    string lbl = m.DisplayName + (derived ? " *" : "");
+                    string lbl = EnsembleStats.FormatModelNameWithRun(_result, m.Id, m.DisplayName, false) + (derived ? " *" : "");
                     Color col = Palette[mi % Palette.Length];
                     SizeF sz = g.MeasureString(lbl, legFont);
                     if (lx + 24 + sz.Width > right)
@@ -524,7 +574,7 @@ namespace MeteoSrazky
 
             double? obsVal = GetStationStepValue(idx);
             if (obsVal.HasValue && _nearestStation != null && _result.ActiveComparisonMode == ComparisonMode.StandardValues)
-                lines.Add("● ČHMÚ (" + _nearestStation.Name + "): " + obsVal.Value.ToString("0.0", CultureInfo.GetCultureInfo("cs-CZ")) + " " + unit);
+                lines.Add("● ČHMÚ (" + _nearestStation.Name + "): " + obsVal.Value.ToString("0.0", CsCz) + " " + unit);
 
             var vals = new List<double>();
             foreach (var m in _result.Models)
@@ -537,7 +587,7 @@ namespace MeteoSrazky
                 double p10 = EnsembleStats.ComputePercentile(vals, 10.0).Value;
                 double p50 = EnsembleStats.ComputePercentile(vals, 50.0).Value;
                 double p90 = EnsembleStats.ComputePercentile(vals, 90.0).Value;
-                lines.Add(string.Format(CultureInfo.InvariantCulture, "Medián: {0:0.1}  (P10–P90: {1:0.1} .. {2:0.1}) {3}", p50, p10, p90, unit));
+                lines.Add(string.Format(CsCz, "Medián: {0:0.0}  (P10–P90: {1:0.0} .. {2:0.0}) {3}", p50, p10, p90, unit));
             }
 
             int shown = 0;
@@ -545,7 +595,8 @@ namespace MeteoSrazky
             {
                 double? ev = WeatherService.GetEffectiveGridPointValue(_result, _point, m.Id, idx);
                 if (!ev.HasValue) continue;
-                lines.Add(m.DisplayName + ": " + ev.Value.ToString("0.1", CultureInfo.InvariantCulture) + " " + unit);
+                string mLabel = EnsembleStats.FormatModelNameWithRun(_result, m.Id, m.DisplayName, false);
+                lines.Add(mLabel + ": " + ev.Value.ToString("0.0", CsCz) + " " + unit);
                 if (++shown >= 8) break;
             }
 

@@ -95,6 +95,37 @@ namespace MeteoSrazky
             sb.Append(";").Append(crMed.HasValue ? crMed.Value.ToString("0.00", czCulture) : "");
             sb.AppendLine(";;;;");
 
+            if (result.ShowChmiStations && result.ActiveComparisonMode == ComparisonMode.StandardValues)
+            {
+                var verif = EnsembleStats.ComputeChmiVerification(result);
+                if (verif != null && verif.ByModel.Count > 0)
+                {
+                    sb.Append("CHMU_BIAS;Bias vs. CHMU (Model - Obs)");
+                    foreach (var model in result.Models)
+                    {
+                        ModelVerificationStats st;
+                        sb.Append(";");
+                        if (verif.ByModel.TryGetValue(model.Id, out st) && st != null)
+                            sb.Append(st.Bias.ToString("0.00", czCulture));
+                    }
+                    sb.Append(";").Append(verif.EnsembleMean != null ? verif.EnsembleMean.Bias.ToString("0.00", czCulture) : "");
+                    sb.Append(";").Append(verif.EnsembleMedian != null ? verif.EnsembleMedian.Bias.ToString("0.00", czCulture) : "");
+                    sb.AppendLine(";;;;");
+
+                    sb.Append("CHMU_MAE;MAE vs. CHMU (Prumerna abs. chyba)");
+                    foreach (var model in result.Models)
+                    {
+                        ModelVerificationStats st;
+                        sb.Append(";");
+                        if (verif.ByModel.TryGetValue(model.Id, out st) && st != null)
+                            sb.Append(st.Mae.ToString("0.00", czCulture));
+                    }
+                    sb.Append(";").Append(verif.EnsembleMean != null ? verif.EnsembleMean.Mae.ToString("0.00", czCulture) : "");
+                    sb.Append(";").Append(verif.EnsembleMedian != null ? verif.EnsembleMedian.Mae.ToString("0.00", czCulture) : "");
+                    sb.AppendLine(";;;;");
+                }
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(filePath));
             File.WriteAllText(filePath, sb.ToString(), new UTF8Encoding(true));
             return filePath;

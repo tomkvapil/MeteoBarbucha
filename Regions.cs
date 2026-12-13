@@ -87,8 +87,7 @@ namespace MeteoSrazky
                    modelId == "dwd_icon_d2_ruc_native" ||
                    modelId == "icon_eu" ||
                    modelId == "knmi_harmonie_arome_europe" ||
-                   modelId == "meteofrance_arpege_europe" ||
-                   modelId == ImgwCosmoService.ModelId;
+                   modelId == "meteofrance_arpege_europe";
         }
 
         public static bool IsNeighborCountryModel(string modelId)
@@ -98,8 +97,7 @@ namespace MeteoSrazky
                    modelId == "icon_d2" ||
                    modelId == "dwd_icon_d2_ruc_native" ||
                    modelId == "icon_eu" ||
-                   modelId == "knmi_harmonie_arome_europe" ||
-                   modelId == ImgwCosmoService.ModelId;
+                   modelId == "knmi_harmonie_arome_europe";
         }
 
         public static bool IsGlobalModel(string modelId)
@@ -159,8 +157,26 @@ namespace MeteoSrazky
             new WeatherParameterInfo { Parameter = WeatherParameter.UtciMax, DisplayName = "UTCI — Max. tepelná zátěž (°C)", MapTitle = "Max. UTCI (tepelná zátěž) ČR", LegendTitle = "UTCI max (°C):", Unit = "°C", DailyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", HourlyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "utci" },
             new WeatherParameterInfo { Parameter = WeatherParameter.UtciMin, DisplayName = "UTCI — Min. tepelná zátěž (°C)", MapTitle = "Min. UTCI (chladová zátěž) ČR", LegendTitle = "UTCI min (°C):", Unit = "°C", DailyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", HourlyVar = "temperature_2m,relative_humidity_2m,wind_speed_10m,shortwave_radiation", ForceHourly = true, Aggregation = TimeAggregation.Min, FilePrefix = "utci_min" },
             new WeatherParameterInfo { Parameter = WeatherParameter.WinterRoadIndex, DisplayName = "Zimní a silniční jevy (typ srážek / náledí)", MapTitle = "Zimní a silniční index ČR", LegendTitle = "Silniční jev:", Unit = "st.", DailyVar = "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,freezing_level_height,temperature_850hPa", HourlyVar = "temperature_2m,dew_point_2m,precipitation,snowfall,weather_code,freezing_level_height,temperature_850hPa", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "silnice_zima" },
-            new WeatherParameterInfo { Parameter = WeatherParameter.SignificantWeather, DisplayName = "Significant Weather — Významné počasí (WMO)", MapTitle = "Significant Weather ČR", LegendTitle = "Počasí:", Unit = "WMO", DailyVar = "weather_code", HourlyVar = "weather_code", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "sigwx" }
+            new WeatherParameterInfo { Parameter = WeatherParameter.SignificantWeather, DisplayName = "Significant Weather — Významné počasí (WMO)", MapTitle = "Significant Weather ČR", LegendTitle = "Počasí:", Unit = "WMO", DailyVar = "weather_code", HourlyVar = "weather_code", ForceHourly = true, Aggregation = TimeAggregation.Max, FilePrefix = "sigwx" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.UpperAirEurope, DisplayName = "Výšková analýza — Evropa (850 / 700 / 500 hPa)", MapTitle = "Výšková analýza Evropy (850 / 700 / 500 hPa)", LegendTitle = "Výšková analýza:", Unit = "gpdm", DailyVar = "geopotential_height_500hPa", HourlyVar = "geopotential_height_500hPa", ForceHourly = true, Aggregation = TimeAggregation.Mean, FilePrefix = "vyskova_evropa" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.SynopticAnalysis, DisplayName = "Synoptická analýza — Evropa (ČHMÚ / DWD / UKMO / KNMI / Met Éireann)", MapTitle = "Synoptická analýza Evropy (fronty a tlak)", LegendTitle = "Synoptika:", Unit = "hPa", DailyVar = "pressure_msl", HourlyVar = "pressure_msl", ForceHourly = false, Aggregation = TimeAggregation.Mean, FilePrefix = "synoptika_analyza" },
+            new WeatherParameterInfo { Parameter = WeatherParameter.SynopticForecast, DisplayName = "Synoptická předpověď — Evropa (ČHMÚ / DWD / UKMO / KNMI)", MapTitle = "Synoptická předpověď Evropy (fronty a tlak)", LegendTitle = "Synoptika:", Unit = "hPa", DailyVar = "pressure_msl", HourlyVar = "pressure_msl", ForceHourly = false, Aggregation = TimeAggregation.Mean, FilePrefix = "synoptika_predpoved" }
         };
+
+        public static bool IsUpperAirAnalysis(WeatherParameter p)
+        {
+            return p == WeatherParameter.UpperAir850hPa ||
+                   p == WeatherParameter.UpperAir700hPa ||
+                   p == WeatherParameter.UpperAir500hPa;
+        }
+
+        public static int GetUpperAirLevelHpa(WeatherParameter p)
+        {
+            if (p == WeatherParameter.UpperAir850hPa) return 850;
+            if (p == WeatherParameter.UpperAir700hPa) return 700;
+            if (p == WeatherParameter.UpperAir500hPa) return 500;
+            return 0;
+        }
 
         public static List<WarningPreset> GetWarningPresets(WeatherParameter param, bool windInMs = true)
         {

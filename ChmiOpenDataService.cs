@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text.RegularExpressions;
@@ -18,7 +19,20 @@ namespace MeteoSrazky
     public static class ChmiOpenDataService
     {
         private const string BaseNowUrl = "https://opendata.chmi.cz/meteorology/climate/now/";
-        private static readonly HttpClient _http = CreateClient();
+        private const string ExternalProxyProbeUrl = "https://api.open-meteo.com/";
+
+        private sealed class TransportChannel
+        {
+            public string Name;
+            public HttpClient Client;
+        }
+
+        private static readonly object _transportLock = new object();
+        private static List<TransportChannel> _transports;
+        private static TransportChannel _activeTransport;
+
+        public static string LastErrorSummary { get; private set; }
+        public static string LastTransportUsed { get; private set; }
 
         private class StationMeta
         {
@@ -49,12 +63,219 @@ namespace MeteoSrazky
             public int RadCnt;
         }
 
-        private static HttpClient CreateClient()
+        private static HttpClient BuildHttpClient(bool useProxy, IWebProxy explicitProxy)
         {
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
-            var c = new HttpClient { Timeout = TimeSpan.FromSeconds(18) };
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/1.4.3");
+            try
+            {
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                if (ServicePointManager.DefaultConnectionLimit < 16)
+                    ServicePointManager.DefaultConnectionLimit = 16;
+                ServicePointManager.Expect100Continue = false;
+            }
+            catch { }
+
+            var handler = new HttpClientHandler
+            {
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+                UseProxy = useProxy
+            };
+
+            if (useProxy)
+            {
+                try { handler.UseDefaultCredentials = true; } catch { }
+                if (explicitProxy != null)
+                {
+                    handler.Proxy = explicitProxy;
+                }
+                else
+                {
+                    try
+                    {
+                        IWebProxy sysProxy = WebRequest.GetSystemWebProxy();
+                        if (sysProxy != null)
+                        {
+                            sysProxy.Credentials = CredentialCache.DefaultNetworkCredentials;
+                            handler.Proxy = sysProxy;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            var c = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/" + UpdateService.CurrentVersion);
+            c.DefaultRequestHeaders.Accept.ParseAdd("application/json, text/html;q=0.9, */*;q=0.8");
             return c;
+        }
+
+        private static List<TransportChannel> GetTransports()
+        {
+            lock (_transportLock)
+            {
+                if (_transports != null)
+                    return _transports;
+
+                var list = new List<TransportChannel>();
+
+                // 1) Standard system proxy with Windows NTLM/Kerberos DefaultNetworkCredentials
+                string sysProxyDesc = "systémová proxy";
+                Uri chmiProxyUri = null;
+                Uri externalProxyUri = null;
+                try
+                {
+                    IWebProxy sysProxy = WebRequest.GetSystemWebProxy();
+                    if (sysProxy != null)
+                    {
+                        Uri chmiUri = new Uri(BaseNowUrl);
+                        Uri extUri = new Uri(ExternalProxyProbeUrl);
+                        if (!sysProxy.IsBypassed(chmiUri))
+                            chmiProxyUri = sysProxy.GetProxy(chmiUri);
+                        if (!sysProxy.IsBypassed(extUri))
+                            externalProxyUri = sysProxy.GetProxy(extUri);
+
+                        if (chmiProxyUri != null && !string.Equals(chmiProxyUri.Host, chmiUri.Host, StringComparison.OrdinalIgnoreCase))
+                            sysProxyDesc = "systémová proxy (" + chmiProxyUri.Host + ":" + chmiProxyUri.Port + ")";
+                        else
+                            sysProxyDesc = "systémové nastavení (přímé)";
+                    }
+                }
+                catch { }
+
+                list.Add(new TransportChannel
+                {
+                    Name = sysProxyDesc,
+                    Client = BuildHttpClient(true, null)
+                });
+
+                // 2) If corporate PAC/exceptions bypass *.chmi.cz while external URLs (Open-Meteo) go through a corporate proxy,
+                //    route opendata.chmi.cz through that same working corporate proxy.
+                if (externalProxyUri != null)
+                {
+                    Uri extUri = new Uri(ExternalProxyProbeUrl);
+                    bool extUsesRealProxy = !string.Equals(externalProxyUri.Host, extUri.Host, StringComparison.OrdinalIgnoreCase);
+                    bool sameAsChmi = (chmiProxyUri != null &&
+                                       string.Equals(chmiProxyUri.AbsoluteUri, externalProxyUri.AbsoluteUri, StringComparison.OrdinalIgnoreCase));
+                    if (extUsesRealProxy && !sameAsChmi)
+                    {
+                        var forcedProxy = new WebProxy(externalProxyUri, false);
+                        forcedProxy.Credentials = CredentialCache.DefaultNetworkCredentials;
+                        list.Add(new TransportChannel
+                        {
+                            Name = "firemní proxy přes externí bránu (" + externalProxyUri.Host + ":" + externalProxyUri.Port + ")",
+                            Client = BuildHttpClient(true, forcedProxy)
+                        });
+                    }
+                }
+
+                // 3) Direct connection without proxy (solves corporate proxies that block/hairpin internal opendata.chmi.cz)
+                list.Add(new TransportChannel
+                {
+                    Name = "přímé spojení bez proxy",
+                    Client = BuildHttpClient(false, null)
+                });
+
+                _transports = list;
+                _activeTransport = list[0];
+                return _transports;
+            }
+        }
+
+        private static List<TransportChannel> GetOrderedTransports()
+        {
+            var all = GetTransports();
+            var active = _activeTransport;
+            var ordered = new List<TransportChannel>(all.Count);
+            if (active != null)
+                ordered.Add(active);
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i] != active)
+                    ordered.Add(all[i]);
+            }
+            return ordered;
+        }
+
+        private static string FormatExceptionReason(Exception ex)
+        {
+            if (ex == null) return "neznámá chyba";
+            Exception cur = ex;
+            while (cur is AggregateException && cur.InnerException != null)
+                cur = cur.InnerException;
+            if (cur is TaskCanceledException)
+                return "vypršel časový limit (timeout)";
+
+            string msg = cur.GetType().Name + ": " + cur.Message;
+            if (cur.InnerException != null && !string.IsNullOrWhiteSpace(cur.InnerException.Message))
+                msg += " [" + cur.InnerException.GetType().Name + ": " + cur.InnerException.Message + "]";
+            return msg;
+        }
+
+        private static async Task<string> GetStringWithFallbackAsync(
+            string url,
+            bool allowTransportFallback,
+            CancellationToken ct,
+            List<string> errorNotes)
+        {
+            var candidates = allowTransportFallback
+                ? GetOrderedTransports()
+                : new List<TransportChannel> { GetOrderedTransports()[0] };
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var ch = candidates[i];
+                int maxAttempts = allowTransportFallback ? 1 : 2;
+                for (int attempt = 1; attempt <= maxAttempts; attempt++)
+                {
+                    try
+                    {
+                        using (var resp = await ch.Client.GetAsync(url, ct).ConfigureAwait(false))
+                        {
+                            if (resp.IsSuccessStatusCode)
+                            {
+                                string body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                                if (!string.IsNullOrEmpty(body))
+                                {
+                                    _activeTransport = ch;
+                                    LastTransportUsed = ch.Name;
+                                    return body;
+                                }
+                                if (errorNotes != null)
+                                    errorNotes.Add(ch.Name + " -> prázdná odpověď");
+                            }
+                            else
+                            {
+                                int code = (int)resp.StatusCode;
+                                if (errorNotes != null)
+                                    errorNotes.Add(ch.Name + " -> HTTP " + code + " " + resp.StatusCode);
+
+                                // 404 on a specific date file is not a transport error
+                                if (code == 404)
+                                {
+                                    _activeTransport = ch;
+                                    LastTransportUsed = ch.Name;
+                                    return null;
+                                }
+                            }
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (ct.IsCancellationRequested)
+                            throw;
+                        if (errorNotes != null)
+                            errorNotes.Add(ch.Name + " -> timeout (30 s)");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (errorNotes != null)
+                            errorNotes.Add(ch.Name + " -> " + FormatExceptionReason(ex));
+                    }
+
+                    if (attempt < maxAttempts)
+                        await Task.Delay(350, ct).ConfigureAwait(false);
+                }
+            }
+            return null;
         }
 
         public static bool IsParameterSupported(WeatherParameter param)
@@ -111,11 +332,17 @@ namespace MeteoSrazky
                 return results;
             }
 
-            List<StationMeta> stations = await LoadRepresentativeStationsAsync(ct).ConfigureAwait(false);
+            LastErrorSummary = null;
+            var metaErrors = new List<string>();
+            List<StationMeta> stations = await LoadRepresentativeStationsAsync(ct, metaErrors).ConfigureAwait(false);
             if (stations == null || stations.Count == 0)
             {
+                string detail = metaErrors.Count > 0 ? string.Join(" | ", metaErrors.Take(4).ToArray()) : "neznámá chyba sítě";
+                LastErrorSummary = detail;
+                string msg = "Stanice ČHMÚ: nepodařilo se načíst metadata z opendata.chmi.cz (" + detail + ").";
+                AppLogger.Warn(msg);
                 if (log != null)
-                    log("Stanice ČHMÚ: nepodařilo se načíst metadata stanic z opendata.chmi.cz.");
+                    log(msg);
                 return results;
             }
 
@@ -123,23 +350,59 @@ namespace MeteoSrazky
             string utcYesterday = DateTime.UtcNow.AddDays(-1).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
             TimeSpan obsTtl = TimeSpan.FromMinutes(10);
 
-            var sem = new SemaphoreSlim(8);
-            var tasks = new List<Task>();
+            var stationErrors = new List<string>();
             var lockObj = new object();
 
-            foreach (var st in stations)
+            // Probe the first station with full transport fallback in case metadata came from 24h DiskCache
+            // while the network environment changed (e.g. switched to corporate ČHMÚ intranet / proxy).
+            if (stations.Count > 0)
             {
-                var meta = st;
+                var firstMeta = stations[0];
+                try
+                {
+                    string firstJson = await FetchStationJsonAsync(firstMeta.Wsi, utcToday, obsTtl, forceRefresh, true, ct, stationErrors).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(firstJson))
+                        firstJson = await FetchStationJsonAsync(firstMeta.Wsi, utcYesterday, obsTtl, forceRefresh, true, ct, stationErrors).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(firstJson))
+                    {
+                        var firstObs = ParseStationObservation(firstMeta, firstJson, parameter);
+                        if (firstObs != null && (firstObs.CurrentValue.HasValue || firstObs.HourlyValues.Count > 0))
+                            results.Add(firstObs);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    stationErrors.Add(firstMeta.Wsi + ": " + FormatExceptionReason(ex));
+                }
+            }
+
+            var sem = new SemaphoreSlim(6);
+            var tasks = new List<Task>();
+
+            for (int idx = 1; idx < stations.Count; idx++)
+            {
+                var meta = stations[idx];
                 tasks.Add(Task.Run(async () =>
                 {
                     await sem.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        string json = await FetchStationJsonAsync(meta.Wsi, utcToday, obsTtl, forceRefresh, ct).ConfigureAwait(false);
+                        var localErrs = new List<string>();
+                        string json = await FetchStationJsonAsync(meta.Wsi, utcToday, obsTtl, forceRefresh, false, ct, localErrs).ConfigureAwait(false);
                         if (string.IsNullOrEmpty(json))
-                            json = await FetchStationJsonAsync(meta.Wsi, utcYesterday, obsTtl, forceRefresh, ct).ConfigureAwait(false);
+                            json = await FetchStationJsonAsync(meta.Wsi, utcYesterday, obsTtl, forceRefresh, false, ct, localErrs).ConfigureAwait(false);
                         if (string.IsNullOrEmpty(json))
+                        {
+                            if (localErrs.Count > 0)
+                            {
+                                lock (lockObj)
+                                {
+                                    if (stationErrors.Count < 4)
+                                        stationErrors.Add(meta.Name + ": " + localErrs[0]);
+                                }
+                            }
                             return;
+                        }
 
                         var obs = ParseStationObservation(meta, json, parameter);
                         if (obs != null && (obs.CurrentValue.HasValue || obs.HourlyValues.Count > 0))
@@ -150,8 +413,13 @@ namespace MeteoSrazky
                             }
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        lock (lockObj)
+                        {
+                            if (stationErrors.Count < 4)
+                                stationErrors.Add(meta.Name + ": " + FormatExceptionReason(ex));
+                        }
                     }
                     finally
                     {
@@ -163,12 +431,30 @@ namespace MeteoSrazky
             await Task.WhenAll(tasks).ConfigureAwait(false);
             results.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
 
-            if (log != null)
-                log("ČHMÚ OpenData: načtena aktuální měření z " + results.Count + " stanic ČR.");
+            if (results.Count == 0 && stationErrors.Count > 0)
+            {
+                LastErrorSummary = string.Join(" | ", stationErrors.ToArray());
+                string errMsg = "ČHMÚ OpenData: 0 stanic — chyba připojení (" + LastErrorSummary + ").";
+                AppLogger.Warn(errMsg);
+                if (log != null)
+                    log(errMsg);
+            }
+            else if (log != null)
+            {
+                string via = string.IsNullOrEmpty(LastTransportUsed) ? "" : (" [" + LastTransportUsed + "]");
+                log("ČHMÚ OpenData: načtena aktuální měření z " + results.Count + " stanic ČR" + via + ".");
+            }
             return results;
         }
 
-        private static async Task<string> FetchStationJsonAsync(string wsi, string yyyymmdd, TimeSpan ttl, bool forceRefresh, CancellationToken ct)
+        private static async Task<string> FetchStationJsonAsync(
+            string wsi,
+            string yyyymmdd,
+            TimeSpan ttl,
+            bool forceRefresh,
+            bool allowTransportFallback,
+            CancellationToken ct,
+            List<string> errorNotes)
         {
             string url = BaseNowUrl + "data/10m-" + wsi + "-" + yyyymmdd + ".json";
             if (!forceRefresh)
@@ -178,26 +464,18 @@ namespace MeteoSrazky
                     return cached;
             }
 
-            try
+            string json = await GetStringWithFallbackAsync(url, allowTransportFallback, ct, errorNotes).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(json))
             {
-                using (var resp = await _http.GetAsync(url, ct).ConfigureAwait(false))
-                {
-                    if (!resp.IsSuccessStatusCode)
-                        return null;
-                    string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(json))
-                        DiskCache.Put(url, json);
-                    return json;
-                }
+                DiskCache.Put(url, json);
+                return json;
             }
-            catch
-            {
-                DateTime staleAt;
-                return DiskCache.TryGetStale(url, out staleAt);
-            }
+
+            DateTime staleAt;
+            return DiskCache.TryGetStale(url, out staleAt);
         }
 
-        private static async Task<List<StationMeta>> LoadRepresentativeStationsAsync(CancellationToken ct)
+        private static async Task<List<StationMeta>> LoadRepresentativeStationsAsync(CancellationToken ct, List<string> errorNotes)
         {
             string metaUrl = BaseNowUrl + "metadata/";
             string metaCacheKey = metaUrl + "meta1_resolved_v1";
@@ -206,15 +484,12 @@ namespace MeteoSrazky
             if (string.IsNullOrEmpty(metaJson))
             {
                 string fileName = null;
-                try
+                string indexHtml = await GetStringWithFallbackAsync(metaUrl, true, ct, errorNotes).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(indexHtml))
                 {
-                    string indexHtml = await _http.GetStringAsync(metaUrl).ConfigureAwait(false);
-                    var m = Regex.Match(indexHtml ?? "", @"meta1-[0-9]{8}\.json", RegexOptions.IgnoreCase);
+                    var m = Regex.Match(indexHtml, @"meta1-[0-9]{8}\.json", RegexOptions.IgnoreCase);
                     if (m.Success)
                         fileName = m.Value;
-                }
-                catch
-                {
                 }
 
                 var candidates = new List<string>();
@@ -225,23 +500,12 @@ namespace MeteoSrazky
 
                 foreach (string cu in candidates)
                 {
-                    try
+                    string body = await GetStringWithFallbackAsync(cu, true, ct, errorNotes).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(body))
                     {
-                        using (var resp = await _http.GetAsync(cu, ct).ConfigureAwait(false))
-                        {
-                            if (resp.IsSuccessStatusCode)
-                            {
-                                metaJson = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                                if (!string.IsNullOrEmpty(metaJson))
-                                {
-                                    DiskCache.Put(metaCacheKey, metaJson);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    catch
-                    {
+                        metaJson = body;
+                        DiskCache.Put(metaCacheKey, metaJson);
+                        break;
                     }
                 }
 

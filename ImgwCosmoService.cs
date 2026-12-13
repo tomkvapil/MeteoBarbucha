@@ -57,10 +57,42 @@ namespace MeteoSrazky
 
         private static HttpClient CreateClient()
         {
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var c = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/1.4.6");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("MeteoBarbuchaCZ/" + UpdateService.CurrentVersion);
             return c;
+        }
+
+        /// <summary>
+        /// Cleans up any orphaned temporary IMGW GRIB1 files left behind after an abrupt crash or kill.
+        /// </summary>
+        public static int CleanupOrphanTempFiles(TimeSpan maxAge)
+        {
+            int removed = 0;
+            try
+            {
+                string tempDir = Path.Combine(Path.GetTempPath(), "MeteoBarbucha_imgw");
+                if (!Directory.Exists(tempDir))
+                    return 0;
+
+                DateTime cutoffUtc = DateTime.UtcNow - maxAge;
+                string[] files = Directory.GetFiles(tempDir, "*.grb1");
+                for (int i = 0; i < files.Length; i++)
+                {
+                    try
+                    {
+                        var info = new FileInfo(files[i]);
+                        if (info.LastWriteTimeUtc <= cutoffUtc)
+                        {
+                            info.Delete();
+                            removed++;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return removed;
         }
 
         public static bool IsParameterSupported(WeatherParameter param)
@@ -203,7 +235,7 @@ namespace MeteoSrazky
                         double mbps = sw.Elapsed.TotalSeconds > 0.1 ? (mb / sw.Elapsed.TotalSeconds) : 0.0;
                         log(string.Format(
                             CultureInfo.InvariantCulture,
-                            "  • Krok +{0}h ({1:0.0} MB za {2:0.1} s, {3:0.1} MB/s) — dekóduji všech 8 přízemních polí a mažu zdroj...",
+                            "  • Krok +{0}h ({1:0.0} MB za {2:0.0} s, {3:0.0} MB/s) — dekóduji všech 8 přízemních polí a mažu zdroj...",
                             f.LeadHours, mb, sw.Elapsed.TotalSeconds, mbps));
 
                         step = DecodeAllSurfaceFieldsFromFile(tempPath, f.ValidLocal, f.LeadHours, allSurfaceKeys, result.GridPoints);
@@ -539,7 +571,7 @@ namespace MeteoSrazky
                             double mbps = ms > 100 ? (mb / (ms / 1000.0)) : 0.0;
                             progress(doneFiles, totalFiles, string.Format(
                                 CultureInfo.InvariantCulture,
-                                "IMGW COSMO ({0}/{1}, +{2}h): {3:0.1} MB ({4:0.1} MB/s)",
+                                "IMGW COSMO ({0}/{1}, +{2}h): {3:0.0} MB ({4:0.0} MB/s)",
                                 doneFiles + 1, totalFiles, leadH, mb, mbps));
                         }
                     }

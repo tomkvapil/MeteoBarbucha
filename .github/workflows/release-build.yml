@@ -1,0 +1,84 @@
+name: "Windows Build & Release"
+
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build MeteoBarbucha.exe (Windows .NET 4.x)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with build.bat (csc.exe / C# 5)
+        shell: cmd
+        run: build.bat
+
+      - name: Verify binary and generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "MeteoBarbucha.exe")) {
+            Write-Error "MeteoBarbucha.exe nebyl vygenerován."
+            exit 1
+          }
+          $item = Get-Item "MeteoBarbucha.exe"
+          $vi = $item.VersionInfo
+          $hash = (Get-FileHash "MeteoBarbucha.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  MeteoBarbucha.exe" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
+          Write-Host "File: $($item.Name) ($($item.Length) bytes)"
+          Write-Host "FileVersion: $($vi.FileVersion) | ProductVersion: $($vi.ProductVersion)"
+          Write-Host "SHA256: $hash"
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeteoBarbucha-win64
+          path: |
+            MeteoBarbucha.exe
+            SHA256SUMS.txt
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: MeteoBarbucha-win64
+          path: dist
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/MeteoBarbucha.exe dist/SHA256SUMS.txt --clobber
+          } else {
+            gh release create $tag dist/MeteoBarbucha.exe dist/SHA256SUMS.txt `
+              --title "MeteoBarbucha ČR $tag" `
+              --generate-notes
+          }

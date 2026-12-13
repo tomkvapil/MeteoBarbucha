@@ -11,7 +11,6 @@ namespace MeteoSrazky
     public class ChmiStationDetailDialog : Form
     {
         private readonly ForecastResult _result;
-        private readonly ChmiStationObservation _station;
         private readonly Action _openMeteogramCallback;
         private readonly Panel _canvas;
         private readonly List<KeyValuePair<DateTime, double>> _series = new List<KeyValuePair<DateTime, double>>();
@@ -24,7 +23,6 @@ namespace MeteoSrazky
             Action openMeteogramCallback)
         {
             _result = result;
-            _station = station;
             _openMeteogramCallback = openMeteogramCallback;
 
             var cz = CultureInfo.GetCultureInfo("cs-CZ");

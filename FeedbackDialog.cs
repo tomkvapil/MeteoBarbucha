@@ -233,7 +233,12 @@ namespace MeteoSrazky
         {
             try
             {
-                Process.Start(url);
+                if (!UpdateService.OpenSafeHttpsUrl(url))
+                {
+                    _lblStatus.ForeColor = Color.FromArgb(220, 38, 38);
+                    _lblStatus.Text = "Neplatná HTTPS adresa.";
+                    return;
+                }
                 _lblStatus.ForeColor = Color.FromArgb(5, 150, 105);
                 _lblStatus.Text = "✓ " + okMsg;
             }

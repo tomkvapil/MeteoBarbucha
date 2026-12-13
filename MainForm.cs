@@ -92,6 +92,12 @@ namespace MeteoSrazky
         private Label _lblChmiObsStatus;
         private TabControl _tabs;
         private DataGridView _grid;
+        private TabPage _tabOverview;
+        private ForecastOverviewControl _overviewControl;
+        private TabPage _tabUpperAir;
+        private EuropeUpperAirControl _upperAirControl;
+        private TabPage _tabSynoptic;
+        private SynopticChartsControl _synopticControl;
 
         // ORP Tab controls
         private TabPage _tabOrp;
@@ -421,17 +427,30 @@ namespace MeteoSrazky
             _cmbRollingWindow.Items.AddRange(new object[]
             {
                 "Celé zvolené období (souhrn)",
-                "Max. 1h intenzita / hodinový extrém",
-                "Max. 3h klouzavý úhrn / extrém",
-                "Max. 6h klouzavý úhrn / extrém",
-                "Max. 12h klouzavý úhrn / extrém",
-                "Max. 24h klouzavý úhrn / extrém"
+                "Max. 1h úhrn / hodinový extrém",
+                "Max. 3h klouzavý úhrn / průměr",
+                "Max. 6h klouzavý úhrn / průměr",
+                "Max. 12h klouzavý úhrn / průměr",
+                "Max. 24h klouzavý úhrn / průměr"
             });
             _cmbRollingWindow.SelectedIndex = 0;
             _cmbRollingWindow.SelectedIndexChanged += (s, e) =>
             {
                 if (_suppressAutoFetch || _lastResult == null) return;
+                StopTimelinePlayback();
+                _suppressAutoFetch = true;
+                try
+                {
+                    if (_trkTimeStep != null && _trkTimeStep.Value >= 0)
+                        _trkTimeStep.Value = -1;
+                    _lastResult.SelectedTimeStepIndex = -1;
+                }
+                finally
+                {
+                    _suppressAutoFetch = false;
+                }
                 EnsembleStats.ApplyRollingWindow(_lastResult, GetSelectedRollingHours());
+                UpdateTimeStepLabel();
                 RefreshAllViewsFromLastResult();
             };
             y += 28;
@@ -876,7 +895,7 @@ namespace MeteoSrazky
             {
                 Location = new Point(242, 4),
                 AutoSize = false,
-                Size = new Size(340, 28),
+                Size = new Size(260, 28),
                 Minimum = -1,
                 Maximum = -1,
                 Value = -1,
@@ -887,8 +906,8 @@ namespace MeteoSrazky
             {
                 Text = "Celé období (souhrn)   |   Zkratky: Mezerník (přehrát), ← / → (krok)",
                 ForeColor = Color.FromArgb(37, 99, 235),
-                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                Location = new Point(588, 10),
+                Font = new Font("Segoe UI", 8.6f, FontStyle.Bold),
+                Location = new Point(508, 10),
                 AutoSize = true
             };
             _trkTimeStep.ValueChanged += (s, e) => OnTimeStepChanged();
@@ -1076,6 +1095,7 @@ namespace MeteoSrazky
             {
                 Dock = DockStyle.Fill,
                 BackColor = Color.FromArgb(245, 248, 252),
+                ShowCzechDetailOverlay = true,
                 Visible = false
             };
             _picMap.ImageMouseMoved += OnMapMouseMoved;
@@ -1230,11 +1250,50 @@ namespace MeteoSrazky
             tabLog.Controls.Add(_txtLog);
             tabLog.Controls.Add(logTop);
 
+            _tabOverview = new TabPage("Přehled předpovědi (6 param.)");
+            _overviewControl = new ForecastOverviewControl(GetOverviewQueryParams, AppendLog);
+            _tabOverview.Controls.Add(_overviewControl);
+
+            _tabUpperAir = new TabPage("Výšková analýza (Evropa)");
+            _upperAirControl = new EuropeUpperAirControl(
+                () => Tuple.Create(GetPreferredEuropeModelId(), GetSelectedDays(), _openMeteoKeyOrUrl),
+                AppendLog);
+            _tabUpperAir.Controls.Add(_upperAirControl);
+
+            _tabSynoptic = new TabPage("Synoptika (Evropa)");
+            _synopticControl = new SynopticChartsControl(AppendLog);
+            _tabSynoptic.Controls.Add(_synopticControl);
+
             _tabs.TabPages.Add(tabTable);
+            _tabs.TabPages.Add(_tabOverview);
             _tabs.TabPages.Add(_tabOrp);
             _tabs.TabPages.Add(tabMaps);
             _tabs.TabPages.Add(_tabArea);
+            _tabs.TabPages.Add(_tabUpperAir);
+            _tabs.TabPages.Add(_tabSynoptic);
             _tabs.TabPages.Add(tabLog);
+
+            _tabs.SelectedIndexChanged += async (s, e) =>
+            {
+                try
+                {
+                    if (_tabs.SelectedTab == _tabOverview && _overviewControl != null && !_overviewControl.HasData && !IsDisposed && !Disposing)
+                    {
+                        await _overviewControl.LoadOverviewAsync(_lastResult);
+                    }
+                    else if (_tabs.SelectedTab == _tabUpperAir && _upperAirControl != null && !_upperAirControl.HasData && !IsDisposed && !Disposing)
+                    {
+                        await _upperAirControl.LoadEuropeAsync(null, GetSelectedDays(), GetPreferredEuropeModelIds());
+                    }
+                    else if (_tabs.SelectedTab == _tabSynoptic && _synopticControl != null && !_synopticControl.HasData && !IsDisposed && !Disposing)
+                    {
+                        await _synopticControl.LoadCatalogAsync(null, false);
+                    }
+                }
+                catch
+                {
+                }
+            };
 
             mainPanel.Controls.Add(_tabs);
             mainPanel.Controls.Add(timelineBar);
@@ -1419,54 +1478,61 @@ namespace MeteoSrazky
 
         private async void OpenSettingsDialog()
         {
-            bool triggerRefresh = false;
-            using (var dlg = new SettingsDialog(
-                _dataSourceIndex,
-                _openMeteoKeyOrUrl,
-                _meteologixApiKey,
-                _outputDir,
-                _autoRunEnabled,
-                _autoHoursIndex,
-                _seasonalThemeAuto,
-                _fixedThemeIndex,
-                _imgwSparse6hStep,
-                _lastResult))
+            try
             {
-                if (dlg.ShowDialog(this) == DialogResult.OK)
+                bool triggerRefresh = false;
+                using (var dlg = new SettingsDialog(
+                    _dataSourceIndex,
+                    _openMeteoKeyOrUrl,
+                    _meteologixApiKey,
+                    _outputDir,
+                    _autoRunEnabled,
+                    _autoHoursIndex,
+                    _seasonalThemeAuto,
+                    _fixedThemeIndex,
+                    _imgwSparse6hStep,
+                    _lastResult))
                 {
-                    _dataSourceIndex = dlg.DataSourceIndex;
-                    _openMeteoKeyOrUrl = dlg.OpenMeteoKeyOrUrl;
-                    _meteologixApiKey = dlg.MeteologixApiKey;
-                    _outputDir = dlg.OutputDir;
-                    _autoRunEnabled = dlg.AutoRunEnabled;
-                    _autoHoursIndex = dlg.AutoHoursIndex;
-                    _seasonalThemeAuto = dlg.SeasonalThemeAuto;
-                    _fixedThemeIndex = dlg.FixedThemeIndex;
-                    _imgwSparse6hStep = dlg.ImgwSparse6hStep;
-                    triggerRefresh = dlg.ForceRefreshRequested;
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    {
+                        _dataSourceIndex = dlg.DataSourceIndex;
+                        _openMeteoKeyOrUrl = dlg.OpenMeteoKeyOrUrl;
+                        _meteologixApiKey = dlg.MeteologixApiKey;
+                        _outputDir = dlg.OutputDir;
+                        _autoRunEnabled = dlg.AutoRunEnabled;
+                        _autoHoursIndex = dlg.AutoHoursIndex;
+                        _seasonalThemeAuto = dlg.SeasonalThemeAuto;
+                        _fixedThemeIndex = dlg.FixedThemeIndex;
+                        _imgwSparse6hStep = dlg.ImgwSparse6hStep;
+                        triggerRefresh = dlg.ForceRefreshRequested;
 
-                    if (dlg.CacheCleared)
+                        if (dlg.CacheCleared)
+                        {
+                            _resultCache.Clear();
+                            _cacheOrder.Clear();
+                        }
+
+                        ApplySeasonalTheme();
+                        UpdateSettingsSummaryLabel();
+                        UpdateAutoTimer();
+                        SaveCurrentSettings();
+                    }
+                    else if (dlg.CacheCleared)
                     {
                         _resultCache.Clear();
                         _cacheOrder.Clear();
                     }
-
-                    ApplySeasonalTheme();
-                    UpdateSettingsSummaryLabel();
-                    UpdateAutoTimer();
-                    SaveCurrentSettings();
                 }
-                else if (dlg.CacheCleared)
+
+                if (triggerRefresh && !IsDisposed && !Disposing)
                 {
-                    _resultCache.Clear();
-                    _cacheOrder.Clear();
+                    _hasUserFetchedOnce = true;
+                    await RunFetchAndProcessAsync(false, true);
                 }
             }
-
-            if (triggerRefresh)
+            catch (Exception ex)
             {
-                _hasUserFetchedOnce = true;
-                await RunFetchAndProcessAsync(false, true);
+                AppLogger.Error("OpenSettingsDialog: " + ex.Message);
             }
         }
 
@@ -1565,24 +1631,31 @@ namespace MeteoSrazky
         private void PopulatePresetSubItems()
         {
             if (_cmbPresetItem == null || _cmbPresetGroup == null) return;
+            int prevItemIdx = _cmbPresetItem.SelectedIndex;
             _cmbPresetItem.Items.Clear();
-            var grp = _cmbPresetGroup.SelectedItem as ForecastPresetGroup;
+
+            var freshGroups = ForecastPeriodPresets.GetGroups(DateTime.Now);
+            int grpIdx = _cmbPresetGroup.SelectedIndex;
+            ForecastPresetGroup grp = (grpIdx >= 0 && grpIdx < freshGroups.Count)
+                ? freshGroups[grpIdx]
+                : (_cmbPresetGroup.SelectedItem as ForecastPresetGroup);
+
             if (grp != null)
             {
                 foreach (var item in grp.Items)
                     _cmbPresetItem.Items.Add(item);
                 if (_cmbPresetItem.Items.Count > 0)
-                    _cmbPresetItem.SelectedIndex = 0;
+                    _cmbPresetItem.SelectedIndex = (prevItemIdx >= 0 && prevItemIdx < _cmbPresetItem.Items.Count) ? prevItemIdx : 0;
             }
         }
 
         private Tuple<DateTime, DateTime> GetSelectedPresetRange()
         {
             var item = _cmbPresetItem != null ? _cmbPresetItem.SelectedItem as ForecastPresetItem : null;
-            DateTime today = DateTime.Today;
+            DateTime now = DateTime.Now;
             if (item != null && item.RangeFactory != null)
-                return item.RangeFactory(today);
-            return Tuple.Create(today.AddHours(6), today.AddHours(22));
+                return item.RangeFactory(now);
+            return Tuple.Create(now.Date.AddHours(6), now.Date.AddHours(22));
         }
 
         private void UpdatePeriodModeUi()
@@ -1693,6 +1766,52 @@ namespace MeteoSrazky
             if (string.IsNullOrEmpty(dir)) return;
             Directory.CreateDirectory(dir);
             Process.Start("explorer.exe", dir);
+        }
+
+        private Tuple<List<WeatherModelInfo>, DateTime, DateTime, bool, string> GetOverviewQueryParams()
+        {
+            var models = GetSelectedModels();
+            DateTime nowLocal = DateTime.Now;
+            DateTime nowHour = new DateTime(nowLocal.Year, nowLocal.Month, nowLocal.Day, nowLocal.Hour, 0, 0);
+            DateTime startH, endH;
+
+            if (_rbHours != null && _rbHours.Checked)
+            {
+                startH = _dtpStart.Value;
+                endH = _dtpEnd.Value;
+            }
+            else if (_rbPresets != null && _rbPresets.Checked)
+            {
+                var pr = GetSelectedPresetRange();
+                startH = pr.Item1;
+                endH = pr.Item2;
+            }
+            else
+            {
+                int days = GetSelectedDays();
+                startH = nowHour;
+                endH = nowHour.AddHours(days * 24);
+            }
+
+            return Tuple.Create(models, startH, endH, IsWindInMs(), _openMeteoKeyOrUrl);
+        }
+
+        private List<string> GetPreferredEuropeModelIds()
+        {
+            var res = new List<string>();
+            var selModels = GetSelectedModels();
+            foreach (var m in selModels)
+            {
+                if (EuropeUpperAirService.IsSupportedEuropeModel(m.Id) && !res.Contains(m.Id))
+                    res.Add(m.Id);
+            }
+            if (res.Count == 0) res.Add("ecmwf_ifs025");
+            return res;
+        }
+
+        private string GetPreferredEuropeModelId()
+        {
+            return GetPreferredEuropeModelIds()[0];
         }
 
         private int GetSelectedDays()
@@ -2021,18 +2140,49 @@ namespace MeteoSrazky
             }
         }
 
+        private static string FormatComputedDataSpan(ForecastResult result)
+        {
+            if (result == null) return "";
+            if (result.TimeSteps != null && result.TimeSteps.Count > 0)
+            {
+                DateTime dtStart, dtEnd;
+                bool okStart = DateTime.TryParse(result.TimeSteps[0], CultureInfo.InvariantCulture, DateTimeStyles.None, out dtStart);
+                bool okEnd = DateTime.TryParse(result.TimeSteps[result.TimeSteps.Count - 1], CultureInfo.InvariantCulture, DateTimeStyles.None, out dtEnd);
+                if (okStart && okEnd)
+                {
+                    DateTime endBoundary = dtEnd.AddHours(1);
+                    int totalH = Math.Max(1, (int)Math.Round((endBoundary - dtStart).TotalHours));
+                    return string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0:dd.MM. HH:mm} – {1:dd.MM. HH:mm} ({2} h)",
+                        dtStart, endBoundary, totalH);
+                }
+            }
+            return result.PeriodDescription ?? "";
+        }
+
         private void UpdateTimeStepLabel()
         {
+            string dataSpan = FormatComputedDataSpan(_lastResult);
+            string spanPart = string.IsNullOrEmpty(dataSpan) ? "" : ("  |  Data: " + dataSpan);
+
             if (_lastResult == null || _trkTimeStep.Value < 0 || _lastResult.TimeSteps == null || _trkTimeStep.Value >= _lastResult.TimeSteps.Count)
             {
                 string winNote = (_lastResult != null && _lastResult.RollingWindowHours > 0)
                     ? "Max. " + _lastResult.RollingWindowHours + "h klouzavé okno"
                     : "Celé období (souhrn)";
-                _lblTimeStep.Text = winNote + "   |   Mezerník: přehrát, ←/→: krok";
+                _lblTimeStep.Text = winNote + spanPart;
             }
             else
             {
-                _lblTimeStep.Text = "Krok: " + _lastResult.TimeSteps[_trkTimeStep.Value].Replace("T", " ");
+                string stepTxt = _lastResult.TimeSteps[_trkTimeStep.Value].Replace("T", " ");
+                DateTime dtStep;
+                if (DateTime.TryParse(_lastResult.TimeSteps[_trkTimeStep.Value], CultureInfo.InvariantCulture, DateTimeStyles.None, out dtStep))
+                    stepTxt = dtStep.ToString("dd.MM. HH:mm", CultureInfo.InvariantCulture);
+                _lblTimeStep.Text = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Krok: {0} ({1}/{2}){3}",
+                    stepTxt, _trkTimeStep.Value + 1, _lastResult.TimeSteps.Count, spanPart);
             }
         }
 
@@ -2047,6 +2197,32 @@ namespace MeteoSrazky
         private async System.Threading.Tasks.Task RunFetchAndProcessAsync(bool useCache = false, bool forceRefresh = false)
         {
             StopTimelinePlayback();
+            if (GetSelectedParameter() == WeatherParameter.UpperAirEurope)
+            {
+                if (_tabUpperAir != null && _upperAirControl != null)
+                {
+                    _tabs.SelectedTab = _tabUpperAir;
+                    await _upperAirControl.LoadEuropeAsync(null, GetSelectedDays(), GetPreferredEuropeModelIds());
+                    if (!IsDisposed && !Disposing)
+                        _lblStatus.Text = "Hotovo — Výšková analýza Evropy (850 / 700 / 500 hPa, srovnání modelů).";
+                }
+                return;
+            }
+            if (GetSelectedParameter() == WeatherParameter.SynopticAnalysis || GetSelectedParameter() == WeatherParameter.SynopticForecast)
+            {
+                if (_tabSynoptic != null && _synopticControl != null)
+                {
+                    bool isAna = GetSelectedParameter() == WeatherParameter.SynopticAnalysis;
+                    _tabs.SelectedTab = _tabSynoptic;
+                    await _synopticControl.LoadCatalogAsync(isAna, forceRefresh);
+                    if (!IsDisposed && !Disposing)
+                        _lblStatus.Text = isAna
+                            ? "Hotovo — Synoptická analýza Evropy (ČHMÚ / DWD / UK Met Office / KNMI / Met Éireann)."
+                            : "Hotovo — Synoptická předpověď Evropy (ČHMÚ / DWD / UK Met Office / KNMI).";
+                }
+                return;
+            }
+
             var ds = GetSelectedDataSource();
             var models = GetSelectedModels();
             if (models.Count == 0 && ds != DataSourcePreference.AlternativeOpenOnly && ds != DataSourcePreference.MeteologixOnly)
@@ -2102,7 +2278,8 @@ namespace MeteoSrazky
                 }
                 else if (isPresetsMode)
                 {
-                    var env = ForecastPeriodPresets.GetFullEnvelope(DateTime.Today);
+                    DateTime presetNow = DateTime.Now;
+                    var env = ForecastPeriodPresets.GetFullEnvelope(presetNow);
                     int envDays = Math.Max(1, (int)Math.Ceiling((env.Item2 - env.Item1).TotalDays));
                     var masterResult = await _weatherService.FetchPrecipitationAsync(
                         models, envDays, env.Item1, env.Item2, param,
@@ -2112,7 +2289,7 @@ namespace MeteoSrazky
                     ClearFrameCache();
 
                     int presetCachedCount = 0;
-                    foreach (var pRange in ForecastPeriodPresets.GetAllDistinctRanges(DateTime.Today))
+                    foreach (var pRange in ForecastPeriodPresets.GetAllDistinctRanges(presetNow))
                     {
                         var sliced = WeatherService.SliceResultForTimeWindow(masterResult, pRange.Item1, pRange.Item2);
                         if (sliced == null) continue;
@@ -2305,6 +2482,7 @@ namespace MeteoSrazky
                     }
                 }
                 ClearFrameCache();
+                PopulateGrid(_lastResult);
                 BuildSummaryMaps(_lastResult);
                 if (_picMap.Visible) DisplaySelectedMap();
             }
@@ -2330,6 +2508,7 @@ namespace MeteoSrazky
                 _lblChmiObsStatus.Text = "";
             }
             ClearFrameCache();
+            PopulateGrid(_lastResult);
             BuildSummaryMaps(_lastResult);
             if (_picMap.Visible) DisplaySelectedMap();
         }
@@ -2367,10 +2546,24 @@ namespace MeteoSrazky
                         if (s.ObservedAtLocal > maxObs) maxObs = s.ObservedAtLocal;
                     string autoSuffix = (_chkAutoRefreshChmiObs != null && _chkAutoRefreshChmiObs.Checked) ? " ↻" : "";
                     _lblChmiObsStatus.Text = string.Format(CultureInfo.InvariantCulture, "✓ {0} stanic (k {1:HH:mm}){2}", result.ChmiStations.Count, maxObs, autoSuffix);
+
+                    var verifLog = EnsembleStats.ComputeChmiVerification(result);
+                    if (verifLog != null && !string.IsNullOrEmpty(verifLog.BestModelId) && verifLog.ByModel.ContainsKey(verifLog.BestModelId))
+                    {
+                        var best = verifLog.ByModel[verifLog.BestModelId];
+                        string unitLbl = string.IsNullOrEmpty(result.Unit) ? "" : (" " + result.Unit);
+                        AppendLog(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "Verifikace vs. ČHMÚ ({0} stanic, {1} h): nejpřesnější {2} — MAE {3:0.0}{4}, Bias {5:+0.0;-0.0;0.0}{4}, RMSE {6:0.0}{4}.",
+                            verifLog.MatchedStations, verifLog.MatchedHours, best.ModelDisplayName, best.Mae, unitLbl, best.Bias, best.Rmse));
+                    }
                 }
                 else
                 {
-                    _lblChmiObsStatus.Text = "Stanice nedostupné";
+                    string errNote = ChmiOpenDataService.LastErrorSummary;
+                    _lblChmiObsStatus.Text = string.IsNullOrEmpty(errNote)
+                        ? "Stanice nedostupné"
+                        : "Stanice nedostupné (viz log)";
                 }
             }
         }
@@ -2462,7 +2655,8 @@ namespace MeteoSrazky
             }
             else
             {
-                using (var dlg = new MeteogramDialog(_lastResult, nearest, regionCode))
+                string initModelId = (!string.IsNullOrEmpty(modelKey) && !EnsembleStats.IsSummaryMapKey(modelKey)) ? modelKey : null;
+                using (var dlg = new MeteogramDialog(_lastResult, nearest, regionCode, initModelId))
                     dlg.ShowDialog(this);
             }
         }
@@ -2600,8 +2794,12 @@ namespace MeteoSrazky
 
                     if (res == DialogResult.Yes)
                     {
-                        _lblStatus.Text = "Stahuji aktualizaci " + info.Version + "...";
-                        await UpdateService.DownloadAndApplyUpdateAsync(info.DownloadUrl);
+                        using (var dlg = new UpdateDialog(_updateManifestUrl, info))
+                        {
+                            dlg.ShowDialog(this);
+                            if (!string.IsNullOrWhiteSpace(dlg.ManifestUrl))
+                                _updateManifestUrl = dlg.ManifestUrl;
+                        }
                     }
                 }
             }
@@ -2629,7 +2827,7 @@ namespace MeteoSrazky
                     regionalTable[r.Code].TryGetValue(mIdOrModel(model), out v);
                     modelValues[r.Code] = v;
                 }
-                string title = model.DisplayName;
+                string title = EnsembleStats.FormatModelNameWithRun(result, model.Id, model.DisplayName, true);
                 if (EnsembleStats.IsModelRunStale(result, model.Id))
                     title = "⚠ " + title;
 
@@ -2818,76 +3016,83 @@ namespace MeteoSrazky
 
         private async void PrewarmNextFramesAsync(ForecastResult resultRef, List<Tuple<string, string, Dictionary<string, double?>>> baseJobs)
         {
-            if (resultRef == null || resultRef.TimeSteps == null || resultRef.TimeSteps.Count < 2)
-                return;
-
-            int cur = resultRef.SelectedTimeStepIndex;
-            int max = resultRef.TimeSteps.Count - 1;
-            var aggMode = GetSelectedAggMode();
-
-            for (int offset = 1; offset <= 2; offset++)
+            try
             {
-                if (_lastResult != resultRef || _timelinePlayTimer == null || !_timelinePlayTimer.Enabled)
+                if (resultRef == null || resultRef.TimeSteps == null || resultRef.TimeSteps.Count < 2)
                     return;
 
-                int nextStep = cur + offset;
-                if (nextStep < 0 || nextStep > max)
-                    nextStep = (nextStep > max) ? (nextStep - (max + 1)) : 0;
+                int cur = resultRef.SelectedTimeStepIndex;
+                int max = resultRef.TimeSteps.Count - 1;
+                var aggMode = GetSelectedAggMode();
 
-                string fKey = BuildFrameCacheKey(resultRef, nextStep);
-                lock (_frameRenderLock)
+                for (int offset = 1; offset <= 2; offset++)
                 {
-                    if (_frameCache.ContainsKey(fKey))
-                        continue;
-                }
+                    if (IsDisposed || Disposing || _lastResult != resultRef || _timelinePlayTimer == null || !_timelinePlayTimer.Enabled)
+                        return;
 
-                var stepCopy = CloneResultForStep(resultRef, nextStep);
-                var rendered = await Task.Run(() =>
-                {
-                    var regTbl = WeatherService.ComputeRegionalTable(stepCopy, aggMode);
-                    var stepJobs = new List<Tuple<string, string, Dictionary<string, double?>>>(baseJobs.Count);
-                    var rowVals = new List<double>();
-                    foreach (var bj in baseJobs)
+                    int nextStep = cur + offset;
+                    if (nextStep < 0 || nextStep > max)
+                        nextStep = (nextStep > max) ? (nextStep - (max + 1)) : 0;
+
+                    string fKey = BuildFrameCacheKey(resultRef, nextStep);
+                    lock (_frameRenderLock)
                     {
-                        string mName = bj.Item1;
-                        string mKey = bj.Item2;
-                        var mDict = new Dictionary<string, double?>();
-                        if (EnsembleStats.IsSummaryMapKey(mKey))
+                        if (_frameCache.ContainsKey(fKey))
+                            continue;
+                    }
+
+                    var stepCopy = CloneResultForStep(resultRef, nextStep);
+                    var rendered = await Task.Run(() =>
+                    {
+                        var regTbl = WeatherService.ComputeRegionalTable(stepCopy, aggMode);
+                        var stepJobs = new List<Tuple<string, string, Dictionary<string, double?>>>(baseJobs.Count);
+                        var rowVals = new List<double>();
+                        foreach (var bj in baseJobs)
                         {
-                            foreach (var r in CzechData.Regions)
+                            string mName = bj.Item1;
+                            string mKey = bj.Item2;
+                            var mDict = new Dictionary<string, double?>();
+                            if (EnsembleStats.IsSummaryMapKey(mKey))
                             {
-                                rowVals.Clear();
-                                foreach (var m in stepCopy.Models)
+                                foreach (var r in CzechData.Regions)
+                                {
+                                    rowVals.Clear();
+                                    foreach (var m in stepCopy.Models)
+                                    {
+                                        double? v;
+                                        regTbl[r.Code].TryGetValue(m.Id, out v);
+                                        if (v.HasValue) rowVals.Add(v.Value);
+                                    }
+                                    int hits, tot;
+                                    mDict[r.Code] = EnsembleStats.ComputeSummaryFromValues(rowVals, mKey, stepCopy.EffectiveAgreementThreshold, stepCopy.Parameter, out hits, out tot);
+                                }
+                            }
+                            else
+                            {
+                                foreach (var r in CzechData.Regions)
                                 {
                                     double? v;
-                                    regTbl[r.Code].TryGetValue(m.Id, out v);
-                                    if (v.HasValue) rowVals.Add(v.Value);
+                                    regTbl[r.Code].TryGetValue(mKey, out v);
+                                    mDict[r.Code] = v;
                                 }
-                                int hits, tot;
-                                mDict[r.Code] = EnsembleStats.ComputeSummaryFromValues(rowVals, mKey, stepCopy.EffectiveAgreementThreshold, stepCopy.Parameter, out hits, out tot);
                             }
+                            stepJobs.Add(Tuple.Create(mName, mKey, mDict));
                         }
-                        else
-                        {
-                            foreach (var r in CzechData.Regions)
-                            {
-                                double? v;
-                                regTbl[r.Code].TryGetValue(mKey, out v);
-                                mDict[r.Code] = v;
-                            }
-                        }
-                        stepJobs.Add(Tuple.Create(mName, mKey, mDict));
+                        return RenderJobsParallel(stepCopy, stepJobs);
+                    });
+
+                    if (IsDisposed || Disposing || _lastResult != resultRef)
+                    {
+                        foreach (var item in rendered) item.Item3.Dispose();
+                        return;
                     }
-                    return RenderJobsParallel(stepCopy, stepJobs);
-                });
 
-                if (_lastResult != resultRef)
-                {
-                    foreach (var item in rendered) item.Item3.Dispose();
-                    return;
+                    StoreFrameInCache(fKey, rendered);
                 }
-
-                StoreFrameInCache(fKey, rendered);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("PrewarmNextFramesAsync: " + ex.Message);
             }
         }
 
@@ -2929,6 +3134,21 @@ namespace MeteoSrazky
 
         private async void PopulateMultiView()
         {
+            try
+            {
+                await PopulateMultiViewCoreAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("PopulateMultiView: " + ex.Message);
+            }
+        }
+
+        private async Task PopulateMultiViewCoreAsync()
+        {
+            if (IsDisposed || Disposing)
+                return;
+
             int myRenderVer = ++_multiViewRenderVersion;
 
             if (_lastResult == null)
@@ -2976,7 +3196,7 @@ namespace MeteoSrazky
                 var stepCopy = CloneResultForStep(resultRef, stepSnapshot);
                 rendered = await Task.Run(() => RenderJobsParallel(stepCopy, renderJobs));
 
-                if (myRenderVer != _multiViewRenderVersion || _lastResult != resultRef || _lastResult.SelectedTimeStepIndex != stepSnapshot)
+                if (IsDisposed || Disposing || myRenderVer != _multiViewRenderVersion || _lastResult != resultRef || _lastResult.SelectedTimeStepIndex != stepSnapshot)
                 {
                     StoreFrameInCache(frameKey, rendered);
                     return;
@@ -2984,7 +3204,7 @@ namespace MeteoSrazky
                 StoreFrameInCache(frameKey, rendered);
             }
 
-            if (myRenderVer != _multiViewRenderVersion)
+            if (IsDisposed || Disposing || myRenderVer != _multiViewRenderVersion)
                 return;
 
             var prevDisplayed = CollectLiveDisplayedBitmaps();
@@ -3109,7 +3329,8 @@ namespace MeteoSrazky
                         Dock = DockStyle.Fill,
                         Image = fullBmp,
                         BackColor = Color.FromArgb(245, 248, 252),
-                        RequireCtrlForWheelZoom = true
+                        RequireCtrlForWheelZoom = true,
+                        ShowCzechDetailOverlay = true
                     };
                     areaPic.SetView(_areaZoom, _areaPan, false);
                     areaPic.WheelScrollRequested += delta => _areaMultiViewPanel.ScrollByWheelDelta(delta);
@@ -3269,14 +3490,17 @@ namespace MeteoSrazky
             }
             else if (_lastResult.Parameter == WeatherParameter.SunshineDuration)
             {
+                var cs = CultureInfo.GetCultureInfo("cs-CZ");
                 string sunPrefix = val.Value >= 50.0 ? "☀ " : "";
-                valText = sunPrefix + val.Value.ToString("0.0", CultureInfo.InvariantCulture) + " %";
+                valText = sunPrefix + val.Value.ToString("0.0", cs) + " %";
                 if (!EnsembleStats.IsSummaryMapKey(modelKey))
                 {
                     double sunH, dayH;
                     double? pctCheck = SunshineCalculator.ComputePointSunshineHoursAndDaylight(nearest, modelKey, _lastResult, out sunH, out dayH);
-                    if (pctCheck.HasValue && dayH > 0.05)
-                        valText += string.Format(CultureInfo.InvariantCulture, " ({0:0.1} h ze {1:0.1} h dne)", sunH, dayH);
+                    if (pctCheck.HasValue && dayH >= 0.05)
+                        valText += string.Format(cs, " ({0:0.0} h ze {1:0.0} h dne)", sunH, dayH);
+                    else if (pctCheck.HasValue)
+                        valText += " (noc)";
                 }
             }
             else if (_lastResult.Parameter == WeatherParameter.WindSpeed10m || _lastResult.Parameter == WeatherParameter.WindGusts10m)
@@ -3287,6 +3511,25 @@ namespace MeteoSrazky
                     : null;
                 if (dir.HasValue)
                     valText += " (" + CzechData.FormatWindDirectionCardinal(dir.Value) + " " + ((int)Math.Round(dir.Value)) + "°)";
+            }
+            else if (CzechData.IsUpperAirAnalysis(_lastResult.Parameter))
+            {
+                var cs = CultureInfo.GetCultureInfo("cs-CZ");
+                valText = val.Value.ToString("0.0", cs) + " " + _lastResult.Unit;
+                if (!EnsembleStats.IsSummaryMapKey(modelKey))
+                {
+                    double? gph = WeatherService.GetGridPointGeopotential(nearest, modelKey, _lastResult.SelectedTimeStepIndex);
+                    double? uws = WeatherService.GetGridPointUpperWindMs(nearest, modelKey, _lastResult.SelectedTimeStepIndex);
+                    double? uwd = WeatherService.GetGridPointWindDirection(nearest, modelKey, _lastResult.SelectedTimeStepIndex);
+                    if (gph.HasValue)
+                        valText += string.Format(cs, " | Z: {0:0.0} gpdm ({1:0} m)", gph.Value / 10.0, gph.Value);
+                    if (uws.HasValue)
+                    {
+                        valText += string.Format(cs, " | Vítr: {0:0.0} m/s", uws.Value);
+                        if (uwd.HasValue)
+                            valText += " (" + CzechData.FormatWindDirectionCardinal(uwd.Value) + " " + ((int)Math.Round(uwd.Value)) + "°)";
+                    }
+                }
             }
             else
             {
@@ -3504,7 +3747,7 @@ namespace MeteoSrazky
                 foreach (var kvp in _modelMapsData)
                 {
                     string fileKey = _modelMapKeys[kvp.Key];
-                    string pngPath = MapRenderer.SaveModelMapSnapshot(snapshotsDir, fileKey, kvp.Key, _lastResult, kvp.Value);
+                    MapRenderer.SaveModelMapSnapshot(snapshotsDir, fileKey, kvp.Key, _lastResult, kvp.Value);
                     savedCount++;
                 }
 
@@ -3562,7 +3805,9 @@ namespace MeteoSrazky
             {
                 bool stale = EnsembleStats.IsModelRunStale(result, m.Id);
                 bool derived = result.ModelNotes != null && result.ModelNotes.ContainsKey(m.Id);
-                string hdr = m.DisplayName + (derived ? " *" : "") + (stale ? "\n⚠ >12h (" + unit + ")" : "\n(" + unit + ")");
+                string runTag = EnsembleStats.FormatShortModelRun(result, m.Id, false);
+                string runPart = !string.IsNullOrEmpty(runTag) ? ("[" + runTag + "] ") : "";
+                string hdr = m.DisplayName + (derived ? " *" : "") + (stale ? "\n⚠ " + runPart + "(" + unit + ")" : "\n" + runPart + "(" + unit + ")");
 
                 var col = new DataGridViewTextBoxColumn
                 {
@@ -3676,6 +3921,104 @@ namespace MeteoSrazky
                 sumRow.Cells["P90"].Value = EnsembleStats.ComputePercentile(crVals, 90.0).Value.ToString("0.0", CultureInfo.InvariantCulture);
                 sumRow.Cells["Avg"].Value = EnsembleStats.ComputeSummaryFromValues(crVals, EnsembleStats.KeyMean, result.EffectiveAgreementThreshold, result.Parameter, out ch, out ct2).Value.ToString("0.0", CultureInfo.InvariantCulture);
             }
+
+            // Live verification rows against ČHMÚ OpenData stations (Bias = Model - Obs, MAE = Mean Absolute Error)
+            if (result.ShowChmiStations && result.ActiveComparisonMode == ComparisonMode.StandardValues)
+            {
+                var verif = EnsembleStats.ComputeChmiVerification(result);
+                if (verif != null && verif.ByModel.Count > 0)
+                {
+                    int biasIdx = _grid.Rows.Add();
+                    var biasRow = _grid.Rows[biasIdx];
+                    biasRow.DefaultCellStyle.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+                    biasRow.DefaultCellStyle.BackColor = Color.FromArgb(241, 245, 249);
+                    biasRow.Cells["Code"].Value = "ČHMÚ";
+                    biasRow.Cells["Name"].Value = "Bias vs. ČHMÚ (M − O)";
+
+                    int maeIdx = _grid.Rows.Add();
+                    var maeRow = _grid.Rows[maeIdx];
+                    maeRow.DefaultCellStyle.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+                    maeRow.DefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+                    maeRow.Cells["Code"].Value = "ČHMÚ";
+                    maeRow.Cells["Name"].Value = "MAE vs. ČHMÚ (přesnost)";
+
+                    foreach (var m in result.Models)
+                    {
+                        ModelVerificationStats st;
+                        if (verif.ByModel.TryGetValue(m.Id, out st) && st != null)
+                        {
+                            ApplyVerificationCells(biasRow.Cells[m.Id], maeRow.Cells[m.Id], st, unit);
+                        }
+                        else
+                        {
+                            biasRow.Cells[m.Id].Value = "—";
+                            biasRow.Cells[m.Id].Style.ForeColor = Color.Gray;
+                            maeRow.Cells[m.Id].Value = "—";
+                            maeRow.Cells[m.Id].Style.ForeColor = Color.Gray;
+                        }
+                    }
+
+                    if (verif.EnsembleMedian != null)
+                        ApplyVerificationCells(biasRow.Cells["Med"], maeRow.Cells["Med"], verif.EnsembleMedian, unit);
+                    if (verif.EnsembleMean != null)
+                        ApplyVerificationCells(biasRow.Cells["Avg"], maeRow.Cells["Avg"], verif.EnsembleMean, unit);
+
+                    string scopeLabel = verif.UsedNearestLeadFallback
+                        ? (verif.MatchedStations + " st. (t0)")
+                        : (verif.MatchedStations + " st. / " + verif.MatchedHours + " h");
+                    biasRow.Cells["Agree"].Value = scopeLabel;
+                    biasRow.Cells["Agree"].Style.ForeColor = Color.FromArgb(51, 65, 85);
+
+                    if (!string.IsNullOrEmpty(verif.BestModelName))
+                    {
+                        string shortBest = verif.BestModelName.Length > 18
+                            ? verif.BestModelName.Substring(0, 17) + "…"
+                            : verif.BestModelName;
+                        maeRow.Cells["Agree"].Value = "★ " + shortBest;
+                        maeRow.Cells["Agree"].Style.BackColor = Color.FromArgb(209, 250, 229);
+                        maeRow.Cells["Agree"].Style.ForeColor = Color.FromArgb(6, 95, 70);
+                        maeRow.Cells["Agree"].ToolTipText = "Nejpřesnější model (nejnižší MAE): " + verif.BestModelName;
+                    }
+                }
+            }
+        }
+
+        private static void ApplyVerificationCells(DataGridViewCell biasCell, DataGridViewCell maeCell, ModelVerificationStats st, string unit)
+        {
+            string tip = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}: Bias {1:+0.00;-0.00;0.00} {4} | MAE {2:0.00} {4} | RMSE {3:0.00} {4} ({5} stanic, {6} vzorků)",
+                st.ModelDisplayName, st.Bias, st.Mae, st.Rmse, unit, st.StationCount, st.SampleCount);
+
+            biasCell.Value = st.Bias.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture);
+            biasCell.ToolTipText = tip;
+            if (Math.Abs(st.Bias) <= 0.3)
+            {
+                biasCell.Style.BackColor = Color.FromArgb(220, 252, 231);
+                biasCell.Style.ForeColor = Color.FromArgb(22, 101, 52);
+            }
+            else if (st.Bias > 0.3)
+            {
+                biasCell.Style.BackColor = Color.FromArgb(254, 226, 226);
+                biasCell.Style.ForeColor = Color.FromArgb(153, 27, 27);
+            }
+            else
+            {
+                biasCell.Style.BackColor = Color.FromArgb(219, 234, 254);
+                biasCell.Style.ForeColor = Color.FromArgb(30, 64, 175);
+            }
+
+            maeCell.Value = (st.IsBestMae ? "★ " : "") + st.Mae.ToString("0.0", CultureInfo.InvariantCulture);
+            maeCell.ToolTipText = tip;
+            if (st.IsBestMae)
+            {
+                maeCell.Style.BackColor = Color.FromArgb(209, 250, 229);
+                maeCell.Style.ForeColor = Color.FromArgb(6, 95, 70);
+            }
+            else
+            {
+                maeCell.Style.ForeColor = Color.FromArgb(30, 41, 59);
+            }
         }
 
         private static void AddSummaryColumn(DataGridView grid, string name, string header, bool bold)
@@ -3725,7 +4068,7 @@ namespace MeteoSrazky
 
             foreach (var m in result.Models)
             {
-                AddOrpNumericCol(m.Id, m.DisplayName + " (" + unit + ")", false);
+                AddOrpNumericCol(m.Id, EnsembleStats.FormatModelNameWithRun(result, m.Id, m.DisplayName, false) + " (" + unit + ")", false);
             }
 
             var rowVals = new List<double>();

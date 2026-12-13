@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Globalization;
 using System.Windows.Forms;
 
 namespace MeteoSrazky
@@ -22,6 +25,7 @@ namespace MeteoSrazky
         public event Action<int> WheelScrollRequested;
 
         public bool RequireCtrlForWheelZoom { get; set; }
+        public bool ShowCzechDetailOverlay { get; set; }
         public float Zoom { get { return _zoom; } }
         public PointF PanNorm { get { return _panNorm; } }
 
@@ -232,6 +236,11 @@ namespace MeteoSrazky
 
             e.Graphics.DrawImage(_image, x, y, drawW, drawH);
 
+            if (ShowCzechDetailOverlay && _zoom >= 1.35f && _image.Width == MapRenderer.MapWidth && _image.Height == MapRenderer.MapHeight)
+            {
+                DrawZoomDetailOverlay(e.Graphics, x, y, drawW / _image.Width);
+            }
+
             if (!string.IsNullOrEmpty(_hoverOverlayText))
             {
                 using (var font = new Font("Segoe UI", 9f, FontStyle.Bold))
@@ -255,6 +264,158 @@ namespace MeteoSrazky
                     e.Graphics.FillRectangle(bg, bx, by, bw, bh);
                     e.Graphics.DrawRectangle(border, bx, by, bw, bh);
                     e.Graphics.DrawString(_hoverOverlayText, font, fg, bx + 6, by + 3);
+                }
+            }
+        }
+
+        private void DrawZoomDetailOverlay(Graphics g, float imgOriginX, float imgOriginY, float scale)
+        {
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Rectangle inner = MapRenderer.GetMapInnerRect();
+            RectangleF clipRect = new RectangleF(
+                imgOriginX + inner.Left * scale,
+                imgOriginY + inner.Top * scale,
+                inner.Width * scale,
+                inner.Height * scale);
+            clipRect.Intersect(new RectangleF(0, 0, Width, Height));
+            if (clipRect.Width < 20 || clipRect.Height < 20)
+                return;
+
+            Region prevClip = g.Clip;
+            g.SetClip(clipRect);
+
+            // Reserve regional capital areas so district labels never collide with them
+            var occupied = new List<RectangleF>();
+            foreach (var r in CzechData.Regions)
+            {
+                if (string.IsNullOrEmpty(r.CapitalCity)) continue;
+                PointF mp = MapRenderer.LatLonToMapPixel(r.Latitude, r.Longitude);
+                float sx = imgOriginX + mp.X * scale;
+                float sy = imgOriginY + mp.Y * scale;
+                occupied.Add(new RectangleF(sx - 36f, sy - 26f, 72f, 44f));
+            }
+
+            // 1) Crisp vector ORP borders at higher zoom (>= 1.6x) for sharper detail
+            if (_zoom >= 1.6f)
+            {
+                using (var orpBorderPen = new Pen(Color.FromArgb(95, 51, 65, 85), 0.75f))
+                {
+                    for (int r = 0; r < CzechGeoData.OrpPolygons.Length; r++)
+                    {
+                        float[] ring = CzechGeoData.OrpPolygons[r];
+                        int n = ring.Length / 2;
+                        if (n < 3) continue;
+                        var pts = new PointF[n];
+                        bool anyVisible = false;
+                        for (int i = 0; i < n; i++)
+                        {
+                            PointF mp = MapRenderer.LatLonToMapPixel(ring[i * 2 + 1], ring[i * 2]);
+                            float sx = imgOriginX + mp.X * scale;
+                            float sy = imgOriginY + mp.Y * scale;
+                            pts[i] = new PointF(sx, sy);
+                            if (!anyVisible && clipRect.Contains(sx, sy))
+                                anyVisible = true;
+                        }
+                        if (anyVisible)
+                            g.DrawPolygon(orpBorderPen, pts);
+                    }
+                }
+            }
+
+            // 2) Okresní města (visible from Zoom >= 1.35x)
+            var districts = OrpCatalog.GetDistrictTowns();
+            using (var distFont = new Font("Segoe UI", _zoom >= 2.2f ? 8.3f : 7.8f, FontStyle.Bold))
+            using (var distDot = new SolidBrush(Color.FromArgb(30, 58, 138)))
+            using (var whiteRim = new Pen(Color.White, 1.4f))
+            using (var pillBg = new SolidBrush(Color.FromArgb(205, 255, 255, 255)))
+            using (var distText = new SolidBrush(Color.FromArgb(15, 23, 42)))
+            {
+                DrawTownLayer(g, districts, imgOriginX, imgOriginY, scale, clipRect, occupied, distFont, distDot, whiteRim, pillBg, distText, 3.0f);
+            }
+
+            // 3) Další ORP města (visible from Zoom >= 2.25x)
+            bool showOrpTowns = (_zoom >= 2.25f);
+            if (showOrpTowns)
+            {
+                var orps = OrpCatalog.GetSecondaryOrpTowns();
+                using (var orpFont = new Font("Segoe UI", 7.5f, FontStyle.Regular))
+                using (var orpDot = new SolidBrush(Color.FromArgb(71, 85, 105)))
+                using (var whiteRim = new Pen(Color.White, 1.1f))
+                using (var pillBg = new SolidBrush(Color.FromArgb(185, 255, 255, 255)))
+                using (var orpText = new SolidBrush(Color.FromArgb(51, 65, 85)))
+                {
+                    DrawTownLayer(g, orps, imgOriginX, imgOriginY, scale, clipRect, occupied, orpFont, orpDot, whiteRim, pillBg, orpText, 2.3f);
+                }
+            }
+
+            g.Clip = prevClip;
+
+            // Subtle top-right zoom LOD indicator pill
+            string lodBadge = string.Format(
+                CultureInfo.GetCultureInfo("cs-CZ"),
+                "{0:0.0}× • {1}",
+                _zoom,
+                showOrpTowns ? "okresní města + ORP" : "okresní města");
+            using (var bFont = new Font("Segoe UI", 7.6f, FontStyle.Bold))
+            using (var bBg = new SolidBrush(Color.FromArgb(205, 15, 23, 42)))
+            using (var bFg = new SolidBrush(Color.White))
+            {
+                SizeF bsz = g.MeasureString(lodBadge, bFont);
+                float bx = Math.Max(6f, Width - bsz.Width - 16f);
+                float by = 6f;
+                g.FillRectangle(bBg, bx, by, bsz.Width + 10f, bsz.Height + 4f);
+                g.DrawString(lodBadge, bFont, bFg, bx + 5f, by + 2f);
+            }
+        }
+
+        private static void DrawTownLayer(
+            Graphics g,
+            List<OrpAreaInfo> towns,
+            float imgOriginX,
+            float imgOriginY,
+            float scale,
+            RectangleF clipRect,
+            List<RectangleF> occupied,
+            Font font,
+            Brush dotBrush,
+            Pen rimPen,
+            Brush pillBg,
+            Brush textBrush,
+            float dotRadius)
+        {
+            for (int i = 0; i < towns.Count; i++)
+            {
+                var town = towns[i];
+                PointF mp = MapRenderer.LatLonToMapPixel(town.CenterLat, town.CenterLon);
+                float sx = imgOriginX + mp.X * scale;
+                float sy = imgOriginY + mp.Y * scale;
+                if (sx < clipRect.Left + 4 || sx > clipRect.Right - 4 || sy < clipRect.Top + 4 || sy > clipRect.Bottom - 4)
+                    continue;
+
+                SizeF sz = g.MeasureString(town.Name, font);
+                RectangleF lblBox = new RectangleF(sx + dotRadius + 2f, sy - sz.Height / 2f, sz.Width + 4f, sz.Height);
+                if (lblBox.Right > clipRect.Right - 2f)
+                    lblBox.X = sx - dotRadius - 2f - lblBox.Width;
+
+                bool collides = false;
+                for (int j = 0; j < occupied.Count; j++)
+                {
+                    if (occupied[j].IntersectsWith(lblBox))
+                    {
+                        collides = true;
+                        break;
+                    }
+                }
+
+                g.FillEllipse(dotBrush, sx - dotRadius, sy - dotRadius, dotRadius * 2f, dotRadius * 2f);
+                g.DrawEllipse(rimPen, sx - dotRadius, sy - dotRadius, dotRadius * 2f, dotRadius * 2f);
+
+                if (!collides)
+                {
+                    occupied.Add(lblBox);
+                    g.FillRectangle(pillBg, lblBox);
+                    g.DrawString(town.Name, font, textBrush, lblBox.X + 2f, lblBox.Y);
                 }
             }
         }

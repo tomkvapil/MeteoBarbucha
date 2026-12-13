@@ -58,15 +58,15 @@ namespace MeteoSrazky
 
         /// <summary>
         /// Fraction [0.0 .. 1.0] of the preceding hour [localEndHour - 1h .. localEndHour] with sun above horizon.
-        /// Matches Open-Meteo hourly sunshine_duration convention.
+        /// 1-minute astronomical integration (~0.01 h accuracy). Matches Open-Meteo & Bright Sky convention.
         /// </summary>
         public static double GetPrecedingHourDaylightFraction(DateTime localEndHour, double latDeg, double lonDeg)
         {
             int up = 0;
-            const int samples = 6;
+            const int samples = 60;
             for (int k = 0; k < samples; k++)
             {
-                DateTime sampleLocal = localEndHour.AddMinutes(-55 + k * 10);
+                DateTime sampleLocal = localEndHour.AddSeconds(-3570 + k * 60);
                 DateTime sampleUtc = PragueLocalToUtc(sampleLocal);
                 if (GetSolarElevationSin(sampleUtc, latDeg, lonDeg) > SunriseHorizonSin)
                     up++;
@@ -76,15 +76,15 @@ namespace MeteoSrazky
 
         /// <summary>
         /// Fraction [0.0 .. 1.0] of the following hour [localStartHour .. localStartHour + 1h] with sun above horizon.
-        /// Matches MET Norway / Bright Sky hourly slot convention.
+        /// 1-minute astronomical integration (~0.01 h accuracy).
         /// </summary>
         public static double GetFollowingHourDaylightFraction(DateTime localStartHour, double latDeg, double lonDeg)
         {
             int up = 0;
-            const int samples = 6;
+            const int samples = 60;
             for (int k = 0; k < samples; k++)
             {
-                DateTime sampleLocal = localStartHour.AddMinutes(5 + k * 10);
+                DateTime sampleLocal = localStartHour.AddSeconds(30 + k * 60);
                 DateTime sampleUtc = PragueLocalToUtc(sampleLocal);
                 if (GetSolarElevationSin(sampleUtc, latDeg, lonDeg) > SunriseHorizonSin)
                     up++;
@@ -152,12 +152,10 @@ namespace MeteoSrazky
             actualSunHours = Math.Round(actualSunHours, 2);
             possibleDaylightHours = Math.Round(possibleDaylightHours, 2);
 
-            if (possibleDaylightHours < 0.15)
+            if (possibleDaylightHours < 0.05)
             {
-                // Nighttime window: 0 % sunshine (unless twilight edge reported positive sunshine)
-                if (actualSunHours <= 0.02)
-                    return 0.0;
-                return Math.Round(Math.Min(100.0, (actualSunHours / Math.Max(actualSunHours, 0.25)) * 100.0), 1);
+                // Pure nighttime window
+                return 0.0;
             }
 
             double pct = (actualSunHours / possibleDaylightHours) * 100.0;

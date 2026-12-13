@@ -41,7 +41,13 @@ namespace MeteoSrazky
         UtciMax,
         UtciMin,
         WinterRoadIndex,
-        SignificantWeather
+        SignificantWeather,
+        UpperAir850hPa,
+        UpperAir700hPa,
+        UpperAir500hPa,
+        UpperAirEurope,
+        SynopticAnalysis,
+        SynopticForecast
     }
 
     public enum ComparisonMode
@@ -147,6 +153,10 @@ namespace MeteoSrazky
         public Dictionary<string, double?[]> ModelSeries { get; set; }
         public Dictionary<string, double?> WindDirectionValues { get; set; }
         public Dictionary<string, double?[]> WindDirectionSeries { get; set; }
+        public Dictionary<string, double?> GeopotentialValues { get; set; }
+        public Dictionary<string, double?[]> GeopotentialSeries { get; set; }
+        public Dictionary<string, double?> UpperWindSpeedValues { get; set; }
+        public Dictionary<string, double?[]> UpperWindSpeedSeries { get; set; }
         public Dictionary<string, double?> PrevRunValues { get; set; }
         public Dictionary<string, double?[]> PrevRunSeries { get; set; }
 
@@ -157,6 +167,10 @@ namespace MeteoSrazky
             ModelSeries = new Dictionary<string, double?[]>();
             WindDirectionValues = new Dictionary<string, double?>();
             WindDirectionSeries = new Dictionary<string, double?[]>();
+            GeopotentialValues = new Dictionary<string, double?>();
+            GeopotentialSeries = new Dictionary<string, double?[]>();
+            UpperWindSpeedValues = new Dictionary<string, double?>();
+            UpperWindSpeedSeries = new Dictionary<string, double?[]>();
             PrevRunValues = new Dictionary<string, double?>();
             PrevRunSeries = new Dictionary<string, double?[]>();
         }
