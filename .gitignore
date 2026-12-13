@@ -1,0 +1,10 @@
+# .NET build artifacts
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+.vs/
+
+# Local private notes (never commit)
+memory.md
