@@ -1,0 +1,52 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:MeteoBarbucha.Desktop.ViewModels"
+             x:Class="MeteoBarbucha.Desktop.Views.WorkspacePlaceholderView"
+             x:DataType="vm:WorkspacePlaceholderViewModel">
+
+  <Grid HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="24">
+    <Border Classes="CockpitCard"
+            MaxWidth="640"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Padding="28,24">
+      <StackPanel Spacing="12">
+        <Border HorizontalAlignment="Left"
+                Background="{DynamicResource AccentSubtleBgBrush}"
+                BorderBrush="{DynamicResource AccentPrimaryBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="10,4">
+          <TextBlock Text="{Binding Badge}"
+                     FontSize="11"
+                     FontWeight="SemiBold"
+                     Foreground="{DynamicResource AccentPrimaryBrush}" />
+        </Border>
+
+        <TextBlock Text="{Binding Title}"
+                   FontSize="20"
+                   FontWeight="Bold"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
+                   TextWrapping="Wrap" />
+
+        <TextBlock Text="{Binding Description}"
+                   FontSize="13.5"
+                   LineHeight="20"
+                   Foreground="{DynamicResource TextSecondaryBrush}"
+                   TextWrapping="Wrap" />
+
+        <Border Margin="0,6,0,0"
+                Background="{DynamicResource SegGroupBgBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12,8">
+          <TextBlock Text="{Binding ShortcutHint}"
+                     FontSize="12"
+                     Foreground="{DynamicResource TextSecondaryBrush}"
+                     TextWrapping="Wrap" />
+        </Border>
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

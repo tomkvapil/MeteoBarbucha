@@ -1,0 +1,399 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:MeteoBarbucha.Desktop.ViewModels"
+        xmlns:views="clr-namespace:MeteoBarbucha.Desktop.Views"
+        xmlns:controls="clr-namespace:MeteoBarbucha.Desktop.Controls"
+        x:Class="MeteoBarbucha.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="MeteoBarbucha ČR 2.0 — Kokpit prognostika ČHMÚ"
+        Width="1360"
+        Height="860"
+        MinWidth="1024"
+        MinHeight="680"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource CockpitBgBrush}">
+
+  <Window.DataTemplates>
+    <DataTemplate DataType="{x:Type vm:WorkspacePlaceholderViewModel}">
+      <views:WorkspacePlaceholderView />
+    </DataTemplate>
+    <DataTemplate DataType="{x:Type vm:FilterDrawerPlaceholderViewModel}">
+      <StackPanel Spacing="10" Margin="14,12">
+        <TextBlock Text="{Binding Title}"
+                   Classes="sectionTitle" />
+        <Border Classes="CockpitCard" Padding="12">
+          <TextBlock Text="{Binding Summary}"
+                     FontSize="12"
+                     LineHeight="18"
+                     Foreground="{DynamicResource TextSecondaryBrush}"
+                     TextWrapping="Wrap" />
+        </Border>
+      </StackPanel>
+    </DataTemplate>
+  </Window.DataTemplates>
+
+  <Grid>
+    <!-- Main 2-column shell: 68px left navigation rail + right cockpit column -->
+    <Grid ColumnDefinitions="68,*">
+
+      <!-- Left 68px Navigation Rail -->
+      <Border Grid.Column="0"
+              Width="68"
+              Background="{DynamicResource RailBgBrush}"
+              BorderBrush="{DynamicResource RailDividerBrush}"
+              BorderThickness="0,0,1,0">
+        <DockPanel LastChildFill="True">
+
+          <!-- Brand Logo MB2 -->
+          <Border DockPanel.Dock="Top"
+                  Margin="12,10,12,8"
+                  Height="34"
+                  CornerRadius="8"
+                  Background="{DynamicResource AccentSubtleBgBrush}"
+                  BorderBrush="{DynamicResource AccentPrimaryBrush}"
+                  BorderThickness="1"
+                  ToolTip.Tip="MeteoBarbucha ČR 2.0">
+            <TextBlock Text="MB2"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       FontSize="13"
+                       FontWeight="Bold"
+                       Foreground="{DynamicResource AccentPrimaryBrush}" />
+          </Border>
+
+          <!-- Bottom pinned system actions -->
+          <StackPanel DockPanel.Dock="Bottom" Spacing="2" Margin="0,6,0,8">
+            <Border Height="1" Margin="12,4,12,6" Background="{DynamicResource RailDividerBrush}" />
+
+            <Button Classes="RailSysBtn"
+                    Command="{Binding ToggleThemeCommand}"
+                    ToolTip.Tip="{Binding ThemeToggleTooltip}">
+              <TextBlock Text="{Binding ThemeGlyph}" FontSize="15" />
+            </Button>
+
+            <Button Classes="RailSysBtn"
+                    Command="{Binding OpenSettingsCommand}"
+                    ToolTip.Tip="Nastavení aplikace">
+              <TextBlock Text="⚙" FontSize="15" />
+            </Button>
+
+            <Button Classes="RailSysBtn"
+                    Command="{Binding OpenHelpCommand}"
+                    ToolTip.Tip="Návod k použití">
+              <TextBlock Text="?" FontSize="14" FontWeight="Bold" />
+            </Button>
+
+            <Button Classes="RailSysBtn"
+                    Command="{Binding OpenUpdateCommand}"
+                    ToolTip.Tip="Aktualizace aplikace">
+              <TextBlock Text="↓" FontSize="15" FontWeight="Bold" />
+            </Button>
+
+            <Button Classes="RailSysBtn"
+                    Command="{Binding OpenFeedbackCommand}"
+                    ToolTip.Tip="Zpětná vazba / Návrh na změnu">
+              <TextBlock Text="✉" FontSize="14" />
+            </Button>
+          </StackPanel>
+
+          <!-- Workspace Modes 1-6 + divider + Operational Modes 7-9 -->
+          <ScrollViewer VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="1" Margin="0,2">
+
+              <!-- Mode 1: Mapy ČR -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsCzechMapsActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.CzechMaps}"
+                      ToolTip.Tip="[1] Mapy ČR (16 parametrů, 14 krajů, 206 ORP)">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="🗺" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Mapy ČR" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Mode 2: Přehled směny -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsShiftOverviewActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.ShiftOverview}"
+                      ToolTip.Tip="[2] Přehled směny (6 klíčových parametrů)">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="▦" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Směna" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Mode 3: Výšková Evropa -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsEuropeUpperAirActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.EuropeUpperAir}"
+                      ToolTip.Tip="[3] Výšková analýza Evropy (850 / 700 / 500 hPa)">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="🌐" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Evropa" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Mode 4: Synoptika -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsSynopticActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.Synoptic}"
+                      ToolTip.Tip="[4] Synoptika Evropy (5 služeb + 6 bulletinů)">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="🌀" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Synopt." FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Mode 5: Sondáže & Profily -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsSoundingsActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.Soundings}"
+                      ToolTip.Tip="[5] Sondáže &amp; Profily (Meteogram, Tw0, Termodiagram)">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="📈" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Sondy" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Mode 6: Stanice & Diagnostika -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsStationsDiagnosticsActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.StationsDiagnostics}"
+                      ToolTip.Tip="[6] Stanice ČHMÚ OpenData &amp; Diagnostika">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="📡" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="ČHMÚ" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Divider separating Core 1-6 from Live Operational 7-9 -->
+              <Border Height="1"
+                      Margin="12,6"
+                      Background="{DynamicResource RailDividerBrush}" />
+
+              <!-- Mode 7: Radar -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsRadarActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.Radar}"
+                      ToolTip.Tip="[7] Radar — Střední Evropa (RainViewer) &amp; ČHMÚ CZRAD">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="📶" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Radar" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Mode 8: Družice -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsSatelliteActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.Satellite}"
+                      ToolTip.Tip="[8] Družice — EUMETSAT MTG-I1 / MSG &amp; ČHMÚ">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="🛰" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Družice" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+              <!-- Mode 9: Výstrahy & Hydro -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsAlertsHydroActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.AlertsHydro}"
+                      ToolTip.Tip="[9] Výstrahy ČHMÚ (SIVS — 206 ORP) &amp; Hydrologie (SPA 1–3)">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="⚠" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Výstrahy" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+
+      <!-- Right Cockpit Area: Global 46px Top Bar + Workspace Body + Timeline Footer -->
+      <Grid Grid.Column="1" RowDefinitions="46,*,Auto">
+
+        <!-- Clean 46px Global Top Bar (NO cramped badges, NO horizontal scrollbar) -->
+        <Border Grid.Row="0"
+                Height="46"
+                Background="{DynamicResource PanelBgBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="14,0">
+          <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+
+            <!-- Left: Contextual Filter Toggle + Workspace Title -->
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <Button Classes="SecondaryBtn"
+                      IsVisible="{Binding SupportsFilterDrawer}"
+                      Command="{Binding ToggleFilterDrawerCommand}"
+                      ToolTip.Tip="Zobrazit / skrýt levý panel filtrů (Ctrl+B)"
+                      Padding="10,5">
+                <TextBlock Text="☰ Filtry" FontSize="12" FontWeight="SemiBold" />
+              </Button>
+
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock Text="{Binding ActiveModeTitle}"
+                           FontSize="15"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           VerticalAlignment="Center" />
+                <TextBlock Text="{Binding ActiveModeSubtitle}"
+                           FontSize="12"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           VerticalAlignment="Center" />
+              </StackPanel>
+            </StackPanel>
+
+            <!-- Right: Live ČHMÚ Status Pill + Refresh Button -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <Border Classes="StatusPill" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Ellipse Width="7" Height="7" Fill="{DynamicResource StatusOkBorderBrush}" VerticalAlignment="Center" />
+                  <TextBlock Classes="tabular"
+                             Text="{Binding ChmiStatusText}"
+                             FontSize="11.5"
+                             FontWeight="SemiBold"
+                             Foreground="{DynamicResource StatusOkTextBrush}"
+                             VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+
+              <Button Classes="PrimaryBtn"
+                      Command="{Binding RefreshCommand}"
+                      IsEnabled="{Binding !IsRefreshing}"
+                      ToolTip.Tip="Načíst / aktualizovat data aktivního režimu (F5)">
+                <TextBlock Text="{Binding RefreshButtonLabel}" FontSize="12.5" FontWeight="SemiBold" />
+              </Button>
+            </StackPanel>
+          </Grid>
+        </Border>
+
+        <!-- Workspace Body: Collapsible Contextual Filter Drawer + Full-Width Workspace Slot -->
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
+
+          <!-- Context-aware left filter drawer (auto-visible ONLY in CzechMaps & ShiftOverview) -->
+          <Border Grid.Column="0"
+                  Width="272"
+                  IsVisible="{Binding IsFilterDrawerVisible}"
+                  Background="{DynamicResource PanelBgBrush}"
+                  BorderBrush="{DynamicResource BorderSubtleBrush}"
+                  BorderThickness="0,0,1,0">
+            <DockPanel LastChildFill="True">
+              <Border DockPanel.Dock="Top"
+                      Padding="14,8"
+                      BorderBrush="{DynamicResource BorderSubtleBrush}"
+                      BorderThickness="0,0,0,1">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Grid.Column="0"
+                             Text="FILTRY A OBDOBÍ"
+                             FontSize="11"
+                             FontWeight="Bold"
+                             LetterSpacing="0.6"
+                             Foreground="{DynamicResource TextSecondaryBrush}"
+                             VerticalAlignment="Center" />
+                  <Button Grid.Column="1"
+                          Classes="GhostBtn"
+                          Content="✕"
+                          Padding="6,2"
+                          Command="{Binding ToggleFilterDrawerCommand}"
+                          ToolTip.Tip="Skrýt panel filtrů (Ctrl+B)" />
+                </Grid>
+              </Border>
+
+              <ScrollViewer VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Disabled">
+                <ContentControl Content="{Binding ActiveFilterDrawerContent}" />
+              </ScrollViewer>
+            </DockPanel>
+          </Border>
+
+          <!-- Main Workspace Canvas Slot (100% width when drawer is hidden) -->
+          <ContentControl Grid.Column="1"
+                          Content="{Binding ActiveWorkspaceContent}"
+                          HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Stretch" />
+        </Grid>
+
+        <!-- Unified Bottom Timeline Footer Bar -->
+        <controls:TimelineFooterBar Grid.Row="2"
+                                    IsVisible="{Binding IsTimelineVisible}"
+                                    IsPlaying="{Binding IsPlaying}"
+                                    CurrentStepIndex="{Binding TimelineStepIndex, Mode=TwoWay}"
+                                    MaxStepIndex="{Binding TimelineMaxStepIndex}"
+                                    CurrentStepLabel="{Binding TimelineCurrentStepLabel}"
+                                    DataSpanText="{Binding TimelineDataSpanText}"
+                                    CursorReadoutText="{Binding CursorReadoutText}"
+                                    RightStatusText="{Binding FooterStatusText}"
+                                    StepBackCommand="{Binding StepBackCommand}"
+                                    TogglePlayCommand="{Binding TogglePlayCommand}"
+                                    StepForwardCommand="{Binding StepForwardCommand}" />
+      </Grid>
+    </Grid>
+
+    <!-- Spacious Floating Modal Host for Point Inspector (940x610, Esc or backdrop click to close) -->
+    <Grid IsVisible="{Binding IsPointInspectorOpen}"
+          ZIndex="100">
+      <Border Background="{DynamicResource ModalBackdropBrush}"
+              PointerPressed="OnModalBackdropPointerPressed" />
+
+      <Border Width="940"
+              Height="610"
+              MaxWidth="1120"
+              MaxHeight="740"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Background="{DynamicResource CardBgBrush}"
+              BorderBrush="{DynamicResource BorderStrongBrush}"
+              BorderThickness="1"
+              CornerRadius="12"
+              BoxShadow="0 20 50 0 #80000000">
+        <DockPanel LastChildFill="True">
+          <Border DockPanel.Dock="Top"
+                  Height="46"
+                  Padding="16,0"
+                  Background="{DynamicResource PanelBgBrush}"
+                  BorderBrush="{DynamicResource BorderSubtleBrush}"
+                  BorderThickness="0,0,0,1"
+                  CornerRadius="12,12,0,0">
+            <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+              <TextBlock Grid.Column="0"
+                         Text="{Binding PointInspectorTitle}"
+                         FontSize="14"
+                         FontWeight="SemiBold"
+                         Foreground="{DynamicResource TextPrimaryBrush}"
+                         VerticalAlignment="Center" />
+
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border Padding="6,2"
+                        CornerRadius="4"
+                        Background="{DynamicResource SegGroupBgBrush}"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        BorderThickness="1">
+                  <TextBlock Text="Esc" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                </Border>
+                <Button Classes="SecondaryBtn"
+                        Content="✕ Zavřít"
+                        Command="{Binding CloseInspectorCommand}"
+                        Padding="10,4" />
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <ContentControl Content="{Binding PointInspectorContent}"
+                          HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Stretch" />
+        </DockPanel>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

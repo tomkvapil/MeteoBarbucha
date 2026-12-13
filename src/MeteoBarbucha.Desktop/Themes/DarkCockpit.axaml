@@ -1,0 +1,99 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- Tmavý noční kokpit (výchozí motiv pro 12h směny ČHMÚ) -->
+  <Color x:Key="CockpitBgColor">#0A101D</Color>
+  <Color x:Key="RailBgColor">#060B14</Color>
+  <Color x:Key="PanelBgColor">#10192B</Color>
+  <Color x:Key="CardBgColor">#142036</Color>
+  <Color x:Key="CardHoverBgColor">#1B2B47</Color>
+  <Color x:Key="InputBgColor">#0C1424</Color>
+
+  <Color x:Key="BorderSubtleColor">#22324F</Color>
+  <Color x:Key="BorderStrongColor">#334A73</Color>
+
+  <Color x:Key="TextPrimaryColor">#EAF0FA</Color>
+  <Color x:Key="TextSecondaryColor">#94A3B8</Color>
+  <Color x:Key="TextMutedColor">#64748B</Color>
+
+  <Color x:Key="AccentPrimaryColor">#38BDF8</Color>
+  <Color x:Key="AccentPrimaryHoverColor">#7DD3FC</Color>
+  <Color x:Key="AccentSubtleBgColor">#152B44</Color>
+  <Color x:Key="AccentTextOnColor">#06131F</Color>
+
+  <Color x:Key="ShiftBadgeBgColor">#2E1F06</Color>
+  <Color x:Key="ShiftBadgeBorderColor">#F59E0B</Color>
+  <Color x:Key="ShiftBadgeTextColor">#FBBF24</Color>
+
+  <Color x:Key="StatusOkBgColor">#0A2820</Color>
+  <Color x:Key="StatusOkBorderColor">#10B981</Color>
+  <Color x:Key="StatusOkTextColor">#34D399</Color>
+  <Color x:Key="StatusWarnTextColor">#F59E0B</Color>
+  <Color x:Key="StatusErrorTextColor">#F87171</Color>
+
+  <Color x:Key="RailItemFgColor">#94A3B8</Color>
+  <Color x:Key="RailItemHoverBgColor">#0E1A2E</Color>
+  <Color x:Key="RailItemActiveBgColor">#132640</Color>
+  <Color x:Key="RailItemActiveFgColor">#38BDF8</Color>
+  <Color x:Key="RailDividerColor">#1C2B45</Color>
+
+  <Color x:Key="SegGroupBgColor">#0B1323</Color>
+  <Color x:Key="SegBtnActiveBgColor">#1D3554</Color>
+  <Color x:Key="SegBtnActiveFgColor">#EAF0FA</Color>
+  <Color x:Key="SegBtnHoverBgColor">#14243D</Color>
+
+  <Color x:Key="SliderTrackBgColor">#1F314F</Color>
+  <Color x:Key="SliderTrackFillColor">#38BDF8</Color>
+  <Color x:Key="SliderThumbFillColor">#EAF0FA</Color>
+  <Color x:Key="SliderThumbBorderColor">#38BDF8</Color>
+
+  <Color x:Key="ModalBackdropColor">#B8040812</Color>
+
+  <!-- Brushes -->
+  <SolidColorBrush x:Key="CockpitBgBrush" Color="{StaticResource CockpitBgColor}" />
+  <SolidColorBrush x:Key="RailBgBrush" Color="{StaticResource RailBgColor}" />
+  <SolidColorBrush x:Key="PanelBgBrush" Color="{StaticResource PanelBgColor}" />
+  <SolidColorBrush x:Key="CardBgBrush" Color="{StaticResource CardBgColor}" />
+  <SolidColorBrush x:Key="CardHoverBgBrush" Color="{StaticResource CardHoverBgColor}" />
+  <SolidColorBrush x:Key="InputBgBrush" Color="{StaticResource InputBgColor}" />
+
+  <SolidColorBrush x:Key="BorderSubtleBrush" Color="{StaticResource BorderSubtleColor}" />
+  <SolidColorBrush x:Key="BorderStrongBrush" Color="{StaticResource BorderStrongColor}" />
+
+  <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}" />
+  <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}" />
+  <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}" />
+
+  <SolidColorBrush x:Key="AccentPrimaryBrush" Color="{StaticResource AccentPrimaryColor}" />
+  <SolidColorBrush x:Key="AccentPrimaryHoverBrush" Color="{StaticResource AccentPrimaryHoverColor}" />
+  <SolidColorBrush x:Key="AccentSubtleBgBrush" Color="{StaticResource AccentSubtleBgColor}" />
+  <SolidColorBrush x:Key="AccentTextOnBrush" Color="{StaticResource AccentTextOnColor}" />
+
+  <SolidColorBrush x:Key="ShiftBadgeBgBrush" Color="{StaticResource ShiftBadgeBgColor}" />
+  <SolidColorBrush x:Key="ShiftBadgeBorderBrush" Color="{StaticResource ShiftBadgeBorderColor}" />
+  <SolidColorBrush x:Key="ShiftBadgeTextBrush" Color="{StaticResource ShiftBadgeTextColor}" />
+
+  <SolidColorBrush x:Key="StatusOkBgBrush" Color="{StaticResource StatusOkBgColor}" />
+  <SolidColorBrush x:Key="StatusOkBorderBrush" Color="{StaticResource StatusOkBorderColor}" />
+  <SolidColorBrush x:Key="StatusOkTextBrush" Color="{StaticResource StatusOkTextColor}" />
+  <SolidColorBrush x:Key="StatusWarnTextBrush" Color="{StaticResource StatusWarnTextColor}" />
+  <SolidColorBrush x:Key="StatusErrorTextBrush" Color="{StaticResource StatusErrorTextColor}" />
+
+  <SolidColorBrush x:Key="RailItemFgBrush" Color="{StaticResource RailItemFgColor}" />
+  <SolidColorBrush x:Key="RailItemHoverBgBrush" Color="{StaticResource RailItemHoverBgColor}" />
+  <SolidColorBrush x:Key="RailItemActiveBgBrush" Color="{StaticResource RailItemActiveBgColor}" />
+  <SolidColorBrush x:Key="RailItemActiveFgBrush" Color="{StaticResource RailItemActiveFgColor}" />
+  <SolidColorBrush x:Key="RailDividerBrush" Color="{StaticResource RailDividerColor}" />
+
+  <SolidColorBrush x:Key="SegGroupBgBrush" Color="{StaticResource SegGroupBgColor}" />
+  <SolidColorBrush x:Key="SegBtnActiveBgBrush" Color="{StaticResource SegBtnActiveBgColor}" />
+  <SolidColorBrush x:Key="SegBtnActiveFgBrush" Color="{StaticResource SegBtnActiveFgColor}" />
+  <SolidColorBrush x:Key="SegBtnHoverBgBrush" Color="{StaticResource SegBtnHoverBgColor}" />
+
+  <SolidColorBrush x:Key="SliderTrackBgBrush" Color="{StaticResource SliderTrackBgColor}" />
+  <SolidColorBrush x:Key="SliderTrackFillBrush" Color="{StaticResource SliderTrackFillColor}" />
+  <SolidColorBrush x:Key="SliderThumbFillBrush" Color="{StaticResource SliderThumbFillColor}" />
+  <SolidColorBrush x:Key="SliderThumbBorderBrush" Color="{StaticResource SliderThumbBorderColor}" />
+
+  <SolidColorBrush x:Key="ModalBackdropBrush" Color="{StaticResource ModalBackdropColor}" />
+</ResourceDictionary>

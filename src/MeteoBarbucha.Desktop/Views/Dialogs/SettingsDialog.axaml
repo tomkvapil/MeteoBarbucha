@@ -1,0 +1,182 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="MeteoBarbucha.Desktop.Views.Dialogs.SettingsDialog"
+        Title="Nastavení aplikace — MeteoBarbucha ČR 2.0"
+        Width="640"
+        Height="740"
+        MinWidth="560"
+        MinHeight="560"
+        CanResize="True"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource CockpitBgBrush}">
+
+  <DockPanel LastChildFill="True">
+    <!-- Footer buttons -->
+    <Border DockPanel.Dock="Bottom"
+            Background="{DynamicResource PanelBgBrush}"
+            BorderBrush="{DynamicResource BorderSubtleBrush}"
+            BorderThickness="0,1,0,0"
+            Padding="18,12">
+      <Grid ColumnDefinitions="*,Auto,Auto">
+        <TextBlock Grid.Column="0"
+                   x:Name="TxtStatus"
+                   VerticalAlignment="Center"
+                   FontSize="12"
+                   Foreground="{DynamicResource StatusOkTextBrush}" />
+        <Button Grid.Column="1"
+                Classes="SecondaryBtn"
+                Content="Zrušit"
+                Margin="0,0,8,0"
+                MinWidth="96"
+                Click="OnCancelClick" />
+        <Button Grid.Column="2"
+                Classes="PrimaryBtn"
+                Content="Uložit nastavení"
+                MinWidth="136"
+                Click="OnSaveClick" />
+      </Grid>
+    </Border>
+
+    <!-- Scrollable settings sections -->
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Spacing="14" Margin="20,18">
+
+        <!-- Section 1: Zdroje dat a API klíče -->
+        <Border Classes="CockpitCard">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="sectionTitle"
+                       Text="1. Zdroje dat a API klíče" />
+            <TextBlock x:Name="TxtSecretsNote"
+                       Classes="muted"
+                       TextWrapping="Wrap" />
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Preferovaný režim zdrojů dat:" FontSize="12.5" />
+              <ComboBox x:Name="CmbDataSource" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="Automaticky (více zdrojů + záloha při 429)" />
+                <ComboBoxItem Content="Alternativní zdroje (MET Norway + Bright Sky)" />
+                <ComboBoxItem Content="Preferovat Meteologix API + Open-Meteo" />
+                <ComboBoxItem Content="Pouze Open-Meteo API" />
+                <ComboBoxItem Content="Pouze Meteologix / Kachelmann API" />
+              </ComboBox>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Open-Meteo klíč nebo vlastní URL (volitelné):" FontSize="12.5" />
+              <TextBox x:Name="TxtOpenMeteoKey"
+                       Watermark="Ponechte prázdné pro veřejné Open-Meteo API" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Meteologix API klíč (X-API-Key, volitelné):" FontSize="12.5" />
+              <TextBox x:Name="TxtMeteologixKey"
+                       PasswordChar="•"
+                       Watermark="Volitelný API klíč Meteologix / Kachelmann" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Section 2: Vzhled a podkladové mapy ČÚZK -->
+        <Border Classes="CockpitCard">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="sectionTitle"
+                       Text="2. Vzhled kokpitu a podkladová mapa ČÚZK" />
+
+            <CheckBox x:Name="ChkDarkTheme"
+                      Content="Tmavý noční kokpit (výchozí pro noční směny — klávesa T)" />
+
+            <CheckBox x:Name="ChkSeasonalAccent"
+                      Content="Jemný sezónní akcent podle ročního období" />
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Výchozí topografický podklad ČR (ČÚZK):" FontSize="12.5" />
+              <ComboBox x:Name="CmbCuzkBasemap" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="ČÚZK Šedá (desaturovaná ZTM — doporučeno)" />
+                <ComboBoxItem Content="ČÚZK ZTM (barevná topografická mapa)" />
+                <ComboBoxItem Content="ČÚZK Ortofoto (letecké snímky)" />
+              </ComboBox>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- Section 3: Modely, jednotky a automatizace -->
+        <Border Classes="CockpitCard">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="sectionTitle"
+                       Text="3. Jednotky, IMGW COSMO (GRIB1) a automatická obnova" />
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="IMGW COSMO 2k8 (Polsko — GRIB1):" FontSize="12.5" />
+              <ComboBox x:Name="CmbImgwStep" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="Řídký krok po 6 h (doporučeno — ~0,6 až 1,2 GB / běh)" />
+                <ComboBoxItem Content="Hodinový krok po 1 h (vysoká datová a CPU náročnost)" />
+              </ComboBox>
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,16,*" RowDefinitions="Auto">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock Text="Jednotka větru a nárazů:" FontSize="12.5" />
+                <ComboBox x:Name="CmbWindUnit" HorizontalAlignment="Stretch">
+                  <ComboBoxItem Content="m/s (výchozí ČHMÚ)" />
+                  <ComboBoxItem Content="km/h" />
+                </ComboBox>
+              </StackPanel>
+
+              <StackPanel Grid.Column="2" Spacing="4">
+                <TextBlock Text="Práh výstrahy UTCI (°C):" FontSize="12.5" />
+                <TextBox x:Name="TxtUtciThreshold" />
+              </StackPanel>
+            </Grid>
+
+            <CheckBox x:Name="ChkAutoRun"
+                      Content="Automaticky obnovovat předpověď v nastaveném intervalu" />
+
+            <Grid ColumnDefinitions="Auto,12,180">
+              <TextBlock Grid.Column="0"
+                         Text="Interval automatické obnovy:"
+                         VerticalAlignment="Center"
+                         FontSize="12.5" />
+              <ComboBox Grid.Column="2" x:Name="CmbAutoHours">
+                <ComboBoxItem Content="Každou 1 hodinu" />
+                <ComboBoxItem Content="Každé 3 hodiny" />
+                <ComboBoxItem Content="Každých 6 hodin" />
+                <ComboBoxItem Content="Každých 12 hodin" />
+              </ComboBox>
+            </Grid>
+
+            <CheckBox x:Name="ChkAutoChmiObs"
+                      Content="Automaticky aktualizovat měření stanic ČHMÚ (každých 10 min)" />
+          </StackPanel>
+        </Border>
+
+        <!-- Section 4: Export a disková mezipaměť -->
+        <Border Classes="CockpitCard">
+          <StackPanel Spacing="10">
+            <TextBlock Classes="sectionTitle"
+                       Text="4. Výstupní složka a disková mezipaměť" />
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Výchozí složka pro exporty (PNG / CSV):" FontSize="12.5" />
+              <TextBox x:Name="TxtOutputDir"
+                       Watermark="Ponechte prázdné pro výchozí složku Dokumenty" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+              <TextBlock Grid.Column="0"
+                         x:Name="TxtCacheStats"
+                         Classes="tabular muted"
+                         VerticalAlignment="Center"
+                         TextWrapping="Wrap" />
+              <Button Grid.Column="1"
+                      Classes="SecondaryBtn"
+                      Content="Vyčistit cache"
+                      Click="OnClearCacheClick" />
+            </Grid>
+          </StackPanel>
+        </Border>
+
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>
