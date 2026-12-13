@@ -1,0 +1,233 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- Base window typography & background -->
+  <Style Selector="Window">
+    <Setter Property="Background" Value="{DynamicResource CockpitBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="FontFamily" Value="Inter, Segoe UI, Noto Sans, Ubuntu, sans-serif" />
+    <Setter Property="FontSize" Value="13" />
+  </Style>
+
+  <!-- Tabular numeric text for meteorological values, coordinates & timestamps -->
+  <Style Selector="TextBlock.tabular">
+    <Setter Property="FontFeatures" Value="tnum" />
+  </Style>
+
+  <Style Selector="TextBlock.muted">
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="FontSize" Value="12" />
+  </Style>
+
+  <Style Selector="TextBlock.sectionTitle">
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="FontSize" Value="13" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
+  <!-- Cards -->
+  <Style Selector="Border.CockpitCard">
+    <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="Padding" Value="14" />
+  </Style>
+
+  <!-- Status & shift pills -->
+  <Style Selector="Border.StatusPill">
+    <Setter Property="Background" Value="{DynamicResource StatusOkBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource StatusOkBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="12" />
+    <Setter Property="Padding" Value="10,4" />
+  </Style>
+
+  <Style Selector="Border.ShiftBadge">
+    <Setter Property="Background" Value="{DynamicResource ShiftBadgeBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource ShiftBadgeBorderBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="8,3" />
+  </Style>
+
+  <!-- Segmented control container (zero horizontal scrollbars) -->
+  <Style Selector="Border.SegGroup">
+    <Setter Property="Background" Value="{DynamicResource SegGroupBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="7" />
+    <Setter Property="Padding" Value="2" />
+  </Style>
+
+  <!-- Segmented control buttons -->
+  <Style Selector="Button.SegBtn">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="5" />
+    <Setter Property="Padding" Value="10,5" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="MinHeight" Value="26" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.SegBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SegBtnHoverBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="Button.SegBtn.active">
+    <Setter Property="Background" Value="{DynamicResource SegBtnActiveBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource SegBtnActiveFgBrush}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.SegBtn.active /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SegBtnActiveBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource SegBtnActiveFgBrush}" />
+  </Style>
+
+  <Style Selector="ToggleButton.SegBtn">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="5" />
+    <Setter Property="Padding" Value="10,5" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="MinHeight" Value="26" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="ToggleButton.SegBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SegBtnHoverBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="ToggleButton.SegBtn:checked /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SegBtnActiveBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource SegBtnActiveFgBrush}" />
+  </Style>
+
+  <!-- Left 68px Navigation Rail buttons -->
+  <Style Selector="Button.RailBtn">
+    <Setter Property="Width" Value="56" />
+    <Setter Property="Height" Value="46" />
+    <Setter Property="Padding" Value="2,4" />
+    <Setter Property="Margin" Value="6,2" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource RailItemFgBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.RailBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RailItemHoverBgBrush}" />
+    <Setter Property="Foreground" Value="#EAF0FA" />
+  </Style>
+  <Style Selector="Button.RailBtn.active">
+    <Setter Property="Background" Value="{DynamicResource RailItemActiveBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource RailItemActiveFgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentPrimaryBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Button.RailBtn.active /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RailItemActiveBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource RailItemActiveFgBrush}" />
+  </Style>
+
+  <!-- Bottom Rail utility buttons -->
+  <Style Selector="Button.RailSysBtn">
+    <Setter Property="Width" Value="48" />
+    <Setter Property="Height" Value="32" />
+    <Setter Property="Margin" Value="10,2" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource RailItemFgBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.RailSysBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource RailItemHoverBgBrush}" />
+    <Setter Property="Foreground" Value="#EAF0FA" />
+  </Style>
+
+  <!-- Action buttons -->
+  <Style Selector="Button.PrimaryBtn">
+    <Setter Property="Background" Value="{DynamicResource AccentPrimaryBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextOnBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="12,6" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.PrimaryBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource AccentPrimaryHoverBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentTextOnBrush}" />
+  </Style>
+
+  <Style Selector="Button.SecondaryBtn">
+    <Setter Property="Background" Value="{DynamicResource CardBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="10,5" />
+    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="FontWeight" Value="Medium" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.SecondaryBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CardHoverBgBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+  </Style>
+
+  <Style Selector="Button.GhostBtn">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="Padding" Value="8,4" />
+    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Button.GhostBtn:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource CardHoverBgBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  </Style>
+
+  <!-- Sleek timeline slider -->
+  <Style Selector="Slider.TimelineSlider">
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="VerticalAlignment" Value="Center" />
+    <Setter Property="Foreground" Value="{DynamicResource SliderTrackFillBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SliderTrackBgBrush}" />
+    <Setter Property="Cursor" Value="Hand" />
+  </Style>
+  <Style Selector="Slider.TimelineSlider /template/ RepeatButton#PART_DecreaseButton">
+    <Setter Property="Height" Value="4" />
+    <Setter Property="CornerRadius" Value="2" />
+    <Setter Property="Background" Value="{DynamicResource SliderTrackFillBrush}" />
+  </Style>
+  <Style Selector="Slider.TimelineSlider /template/ RepeatButton#PART_IncreaseButton">
+    <Setter Property="Height" Value="4" />
+    <Setter Property="CornerRadius" Value="2" />
+    <Setter Property="Background" Value="{DynamicResource SliderTrackBgBrush}" />
+  </Style>
+  <Style Selector="Slider.TimelineSlider /template/ Thumb">
+    <Setter Property="Width" Value="14" />
+    <Setter Property="Height" Value="14" />
+    <Setter Property="Background" Value="{DynamicResource SliderThumbFillBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource SliderThumbBorderBrush}" />
+    <Setter Property="BorderThickness" Value="2" />
+    <Setter Property="CornerRadius" Value="7" />
+  </Style>
+</Styles>

@@ -1,5 +1,6 @@
 using System;
 using Avalonia;
+using MeteoBarbucha.Core.Infrastructure;
 
 namespace MeteoBarbucha.Desktop
 {
@@ -8,7 +9,15 @@ namespace MeteoBarbucha.Desktop
         [STAThread]
         public static void Main(string[] args)
         {
-            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            try
+            {
+                BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("Kritická chyba aplikace: " + ex);
+                throw;
+            }
         }
 
         public static AppBuilder BuildAvaloniaApp()
@@ -17,9 +26,5 @@ namespace MeteoBarbucha.Desktop
                 .UsePlatformDetect()
                 .LogToTrace();
         }
-    }
-
-    public class App : Application
-    {
     }
 }

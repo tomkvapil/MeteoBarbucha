@@ -1,0 +1,110 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:MeteoBarbucha.Desktop.Controls"
+             x:Class="MeteoBarbucha.Desktop.Controls.TimelineFooterBar"
+             x:Name="RootFooter">
+
+  <Border Height="40"
+          Background="{DynamicResource PanelBgBrush}"
+          BorderBrush="{DynamicResource BorderSubtleBrush}"
+          BorderThickness="0,1,0,0"
+          Padding="12,0">
+    <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+
+      <!-- Left playback controls -->
+      <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+        <Button Classes="SecondaryBtn"
+                Content="◀"
+                Width="30"
+                Height="26"
+                Padding="0"
+                HorizontalContentAlignment="Center"
+                VerticalContentAlignment="Center"
+                ToolTip.Tip="Předchozí krok (←)"
+                Command="{Binding StepBackCommand, ElementName=RootFooter}" />
+
+        <Button Classes="SecondaryBtn"
+                MinWidth="96"
+                Height="26"
+                Padding="10,0"
+                HorizontalContentAlignment="Center"
+                VerticalContentAlignment="Center"
+                ToolTip.Tip="Přehrát / pozastavit animaci (Mezerník)"
+                Command="{Binding TogglePlayCommand, ElementName=RootFooter}">
+          <TextBlock Text="{Binding PlayButtonLabel, ElementName=RootFooter}"
+                     FontSize="12"
+                     FontWeight="SemiBold"
+                     VerticalAlignment="Center" />
+        </Button>
+
+        <Button Classes="SecondaryBtn"
+                Content="▶"
+                Width="30"
+                Height="26"
+                Padding="0"
+                HorizontalContentAlignment="Center"
+                VerticalContentAlignment="Center"
+                ToolTip.Tip="Následující krok (→)"
+                Command="{Binding StepForwardCommand, ElementName=RootFooter}" />
+
+        <Border Margin="4,0,0,0"
+                Padding="8,2"
+                CornerRadius="4"
+                Background="{DynamicResource SegGroupBgBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                BorderThickness="1"
+                IsVisible="{Binding HasStepLabel, ElementName=RootFooter}">
+          <TextBlock Classes="tabular"
+                     Text="{Binding CurrentStepLabel, ElementName=RootFooter}"
+                     FontSize="11.5"
+                     FontWeight="SemiBold"
+                     Foreground="{DynamicResource AccentPrimaryBrush}"
+                     VerticalAlignment="Center" />
+        </Border>
+      </StackPanel>
+
+      <!-- Center sleek slider + data span -->
+      <Grid Grid.Column="1" ColumnDefinitions="*,Auto" Margin="14,0" VerticalAlignment="Center">
+        <Slider Grid.Column="0"
+                Classes="TimelineSlider"
+                Minimum="0"
+                Maximum="{Binding MaxStepIndex, ElementName=RootFooter}"
+                Value="{Binding CurrentStepIndex, ElementName=RootFooter, Mode=TwoWay}"
+                IsSnapToTickEnabled="True"
+                TickFrequency="1"
+                IsEnabled="{Binding HasMultipleSteps, ElementName=RootFooter}"
+                VerticalAlignment="Center" />
+
+        <TextBlock Grid.Column="1"
+                   Classes="tabular"
+                   Margin="12,0,0,0"
+                   Text="{Binding DataSpanText, ElementName=RootFooter}"
+                   FontSize="12"
+                   Foreground="{DynamicResource TextSecondaryBrush}"
+                   VerticalAlignment="Center" />
+      </Grid>
+
+      <!-- Right cursor readout & live status -->
+      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+        <TextBlock Classes="tabular"
+                   Text="{Binding CursorReadoutText, ElementName=RootFooter}"
+                   FontSize="12"
+                   FontWeight="Medium"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
+                   VerticalAlignment="Center" />
+
+        <Border Width="1"
+                Height="16"
+                Background="{DynamicResource BorderSubtleBrush}"
+                IsVisible="{Binding HasRightStatus, ElementName=RootFooter}" />
+
+        <TextBlock Classes="tabular"
+                   Text="{Binding RightStatusText, ElementName=RootFooter}"
+                   FontSize="11.5"
+                   Foreground="{DynamicResource TextSecondaryBrush}"
+                   VerticalAlignment="Center"
+                   IsVisible="{Binding HasRightStatus, ElementName=RootFooter}" />
+      </StackPanel>
+    </Grid>
+  </Border>
+</UserControl>
