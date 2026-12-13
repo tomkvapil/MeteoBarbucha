@@ -1,0 +1,404 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using MeteoBarbucha.Core.Geo;
+using MeteoBarbucha.Core.Infrastructure;
+using MeteoBarbucha.Core.Models;
+using MeteoBarbucha.Core.Physics;
+
+namespace MeteoBarbucha.Core.Services
+{
+    public class ForecastOverviewBundle
+    {
+        public string PeriodDescription { get; set; }
+        public DateTime FetchedAt { get; set; }
+        public bool WindInMs { get; set; }
+        public List<WeatherModelInfo> Models { get; set; }
+        public Dictionary<string, string> ModelRunTimes { get; set; }
+        public Dictionary<string, DateTime> ModelRunUtcTimes { get; set; }
+
+        public ForecastResult Tmin { get; set; }
+        public ForecastResult Tmax { get; set; }
+        public ForecastResult Precip { get; set; }
+        public ForecastResult Snow { get; set; }
+        public ForecastResult Wind { get; set; }
+        public ForecastResult WindGusts { get; set; }
+        public ForecastResult Weather { get; set; }
+
+        public ForecastOverviewBundle()
+        {
+            Models = new List<WeatherModelInfo>();
+            ModelRunTimes = new Dictionary<string, string>();
+            ModelRunUtcTimes = new Dictionary<string, DateTime>();
+        }
+    }
+
+    public static class ForecastOverviewService
+    {
+        private static readonly HttpClient _http = HttpNetworkHelper.CreateHttpClient(TimeSpan.FromSeconds(45));
+
+        public static async Task<ForecastOverviewBundle> FetchOverviewAsync(
+            List<WeatherModelInfo> selectedModels,
+            DateTime startHour,
+            DateTime endHour,
+            bool windInMs,
+            string openMeteoCustomKeyOrUrl = null,
+            Action<string> log = null,
+            CancellationToken ct = default)
+        {
+            var omModels = new List<WeatherModelInfo>();
+            if (selectedModels != null)
+            {
+                foreach (var m in selectedModels)
+                {
+                    if (CzechData.IsOpenMeteoModel(m.Id))
+                        omModels.Add(m);
+                }
+            }
+            if (omModels.Count == 0)
+            {
+                foreach (var m in CzechData.AvailableModels)
+                {
+                    if (m.Id == ModelIds.AladinCz || m.Id == ModelIds.IconD2 || m.Id == ModelIds.EcmwfIfs)
+                        omModels.Add(m);
+                }
+            }
+
+            DateTime cleanStart = new DateTime(startHour.Year, startHour.Month, startHour.Day, startHour.Hour, 0, 0);
+            DateTime exclusiveEnd = new DateTime(endHour.Year, endHour.Month, endHour.Day, endHour.Hour, 0, 0);
+            if (exclusiveEnd <= cleanStart)
+                exclusiveEnd = cleanStart.AddHours(24);
+            DateTime cleanEnd = exclusiveEnd.AddHours(-1);
+
+            var latList = new List<string>();
+            var lonList = new List<string>();
+            foreach (var r in CzechData.Regions)
+            {
+                latList.Add(r.Latitude.ToString("0.0000", CultureInfo.InvariantCulture));
+                lonList.Add(r.Longitude.ToString("0.0000", CultureInfo.InvariantCulture));
+            }
+
+            bool hasIconD2 = omModels.Any(m => m.Id == ModelIds.IconD2 || m.Id == ModelIds.IconD2Ruc);
+            double maxGridLon = hasIconD2 ? 18.50 : 18.85;
+
+            var gridCoords = new List<Tuple<double, double, string>>();
+            for (double lat = 48.55; lat <= 51.06; lat += 0.30)
+            {
+                for (double lon = 12.10; lon <= maxGridLon; lon += 0.42)
+                {
+                    double rLat = Math.Round(lat, 2);
+                    double rLon = Math.Round(lon, 2);
+                    if (!CzechData.IsNearOrInsideCzechia(rLat, rLon, 0.28))
+                        continue;
+                    latList.Add(rLat.ToString("0.00", CultureInfo.InvariantCulture));
+                    lonList.Add(rLon.ToString("0.00", CultureInfo.InvariantCulture));
+                    gridCoords.Add(Tuple.Create(rLat, rLon, CzechData.FindRegionCode(rLat, rLon)));
+                }
+            }
+
+            string sParam = cleanStart.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
+            string eParam = cleanEnd.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
+            const string vars = "temperature_2m,precipitation,snowfall,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code";
+
+            string query = string.Format(
+                CultureInfo.InvariantCulture,
+                "latitude={0}&longitude={1}&hourly={2}&models={3}&timezone=Europe%2FPrague&start_hour={4}&end_hour={5}",
+                string.Join(",", latList),
+                string.Join(",", lonList),
+                vars,
+                string.Join(",", omModels.Select(m => m.Id)),
+                Uri.EscapeDataString(sParam),
+                Uri.EscapeDataString(eParam));
+
+            string url = WeatherService.BuildOpenMeteoForecastUrl(query, openMeteoCustomKeyOrUrl);
+            string json = DiskCache.TryGet(url);
+            if (!string.IsNullOrEmpty(json))
+            {
+                log?.Invoke("Přehled 6 parametrů načten z 12h diskové mezipaměti (0 síťových dotazů).");
+            }
+            else
+            {
+                log?.Invoke("Stahuji přehled 6 parametrů (Tmin, Tmax, Srážky, Sníh, Vítr, Počasí) pro " + omModels.Count + " modelů v 1 dotazu...");
+                try
+                {
+                    using (var resp = await _http.GetAsync(url, ct).ConfigureAwait(false))
+                    {
+                        resp.EnsureSuccessStatusCode();
+                        json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    }
+                    DiskCache.Put(url, json);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    json = DiskCache.TryGetStale(url, out _);
+                    if (string.IsNullOrEmpty(json))
+                        throw new Exception("Přehled 6 parametrů nelze načíst: " + HttpNetworkHelper.FormatDetailedError(ex), ex);
+                }
+            }
+
+            string periodDesc = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0:dd.MM.yyyy HH:00} – {1:dd.MM.yyyy HH:00} ({2:0} h)",
+                cleanStart, exclusiveEnd, (exclusiveEnd - cleanStart).TotalHours);
+
+            int days = Math.Max(1, (int)Math.Ceiling((exclusiveEnd - cleanStart).TotalDays));
+            var bundle = new ForecastOverviewBundle
+            {
+                PeriodDescription = periodDesc,
+                FetchedAt = DateTime.Now,
+                WindInMs = windInMs,
+                Models = new List<WeatherModelInfo>(omModels)
+            };
+
+            bundle.Tmin = CreateSubResult(CzechWeatherParameter.Temperature2mMin, "°C", windInMs, days, periodDesc, omModels);
+            bundle.Tmax = CreateSubResult(CzechWeatherParameter.Temperature2mMax, "°C", windInMs, days, periodDesc, omModels);
+            bundle.Precip = CreateSubResult(CzechWeatherParameter.TotalPrecipitation, "mm", windInMs, days, periodDesc, omModels);
+            bundle.Snow = CreateSubResult(CzechWeatherParameter.Snowfall, "cm", windInMs, days, periodDesc, omModels);
+            bundle.Wind = CreateSubResult(CzechWeatherParameter.WindSpeed10m, windInMs ? "m/s" : "km/h", windInMs, days, periodDesc, omModels);
+            bundle.WindGusts = CreateSubResult(CzechWeatherParameter.WindGusts10m, windInMs ? "m/s" : "km/h", windInMs, days, periodDesc, omModels);
+            bundle.Weather = CreateSubResult(CzechWeatherParameter.SignificantWeather, "WMO", windInMs, days, periodDesc, omModels);
+
+            using var doc = JsonDocument.Parse(json);
+            var items = new List<JsonElement>();
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement el in doc.RootElement.EnumerateArray())
+                    items.Add(el);
+            }
+            else
+            {
+                items.Add(doc.RootElement);
+            }
+
+            int regionCount = CzechData.Regions.Count;
+            bool singleModel = omModels.Count == 1;
+            double windScale = windInMs ? (1.0 / 3.6) : 1.0;
+
+            var allSubs = new[] { bundle.Tmin, bundle.Tmax, bundle.Precip, bundle.Snow, bundle.Wind, bundle.WindGusts, bundle.Weather };
+
+            for (int i = 0; i < Math.Min(items.Count, regionCount); i++)
+            {
+                var r = CzechData.Regions[i];
+                if (!HttpNetworkHelper.TryGetProperty(items[i], "hourly", out JsonElement hourly)) continue;
+
+                if (i == 0 && HttpNetworkHelper.TryGetProperty(hourly, "time", out JsonElement tArr) && tArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement t in tArr.EnumerateArray())
+                    {
+                        string ts = t.GetString();
+                        foreach (var sub in allSubs)
+                        {
+                            sub.Dates.Add(ts);
+                            sub.TimeSteps.Add(ts);
+                        }
+                    }
+                }
+
+                foreach (var m in omModels)
+                {
+                    double?[] tSer = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_2m", m.Id, singleModel, 1.0);
+                    double?[] pSer = HttpNetworkHelper.ReadDoubleArray(hourly, "precipitation", m.Id, singleModel, 1.0);
+                    double?[] sSer = HttpNetworkHelper.ReadDoubleArray(hourly, "snowfall", m.Id, singleModel, 1.0);
+                    double?[] wSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_10m", m.Id, singleModel, windScale);
+                    double?[] gSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_gusts_10m", m.Id, singleModel, windScale);
+                    double?[] wxSer = HttpNetworkHelper.ReadDoubleArray(hourly, "weather_code", m.Id, singleModel, 1.0);
+
+                    SetRegionData(bundle.Tmin, r.Code, m.Id, tSer, Aggregate(tSer, TimeAggregation.Min));
+                    SetRegionData(bundle.Tmax, r.Code, m.Id, tSer, Aggregate(tSer, TimeAggregation.Max));
+                    SetRegionData(bundle.Precip, r.Code, m.Id, pSer, Aggregate(pSer, TimeAggregation.Sum));
+                    SetRegionData(bundle.Snow, r.Code, m.Id, sSer, Aggregate(sSer, TimeAggregation.Sum));
+                    SetRegionData(bundle.Wind, r.Code, m.Id, wSer, Aggregate(wSer, TimeAggregation.Max));
+                    SetRegionData(bundle.WindGusts, r.Code, m.Id, gSer, Aggregate(gSer, TimeAggregation.Max));
+                    SetRegionData(bundle.Weather, r.Code, m.Id, wxSer, ComputePrevailingWeatherCode(wxSer));
+                }
+            }
+
+            for (int gi = 0; gi < gridCoords.Count && (regionCount + gi) < items.Count; gi++)
+            {
+                if (!HttpNetworkHelper.TryGetProperty(items[regionCount + gi], "hourly", out JsonElement hourly)) continue;
+
+                double lat = gridCoords[gi].Item1;
+                double lon = gridCoords[gi].Item2;
+                string rc = gridCoords[gi].Item3;
+
+                var gpTmin = new GeoGridPoint { Latitude = lat, Longitude = lon, RegionCode = rc };
+                var gpTmax = new GeoGridPoint { Latitude = lat, Longitude = lon, RegionCode = rc };
+                var gpPrec = new GeoGridPoint { Latitude = lat, Longitude = lon, RegionCode = rc };
+                var gpSnow = new GeoGridPoint { Latitude = lat, Longitude = lon, RegionCode = rc };
+                var gpWind = new GeoGridPoint { Latitude = lat, Longitude = lon, RegionCode = rc };
+                var gpGust = new GeoGridPoint { Latitude = lat, Longitude = lon, RegionCode = rc };
+                var gpWx = new GeoGridPoint { Latitude = lat, Longitude = lon, RegionCode = rc };
+
+                foreach (var m in omModels)
+                {
+                    double?[] tSer = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_2m", m.Id, singleModel, 1.0);
+                    double?[] pSer = HttpNetworkHelper.ReadDoubleArray(hourly, "precipitation", m.Id, singleModel, 1.0);
+                    double?[] sSer = HttpNetworkHelper.ReadDoubleArray(hourly, "snowfall", m.Id, singleModel, 1.0);
+                    double?[] wSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_10m", m.Id, singleModel, windScale);
+                    double?[] gSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_gusts_10m", m.Id, singleModel, windScale);
+                    double?[] dSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_direction_10m", m.Id, singleModel, 1.0);
+                    double?[] wxSer = HttpNetworkHelper.ReadDoubleArray(hourly, "weather_code", m.Id, singleModel, 1.0);
+
+                    gpTmin.ModelSeries[m.Id] = tSer;
+                    gpTmin.ModelValues[m.Id] = Aggregate(tSer, TimeAggregation.Min);
+
+                    gpTmax.ModelSeries[m.Id] = tSer;
+                    gpTmax.ModelValues[m.Id] = Aggregate(tSer, TimeAggregation.Max);
+
+                    gpPrec.ModelSeries[m.Id] = pSer;
+                    gpPrec.ModelValues[m.Id] = Aggregate(pSer, TimeAggregation.Sum);
+
+                    gpSnow.ModelSeries[m.Id] = sSer;
+                    gpSnow.ModelValues[m.Id] = Aggregate(sSer, TimeAggregation.Sum);
+
+                    gpWind.ModelSeries[m.Id] = wSer;
+                    gpWind.ModelValues[m.Id] = Aggregate(wSer, TimeAggregation.Max);
+                    gpWind.WindDirectionSeries[m.Id] = dSer;
+                    gpWind.WindDirectionValues[m.Id] = DominantWindDir(wSer, dSer);
+
+                    gpGust.ModelSeries[m.Id] = gSer;
+                    gpGust.ModelValues[m.Id] = Aggregate(gSer, TimeAggregation.Max);
+                    gpGust.WindDirectionSeries[m.Id] = dSer;
+                    gpGust.WindDirectionValues[m.Id] = DominantWindDir(gSer, dSer);
+
+                    gpWx.ModelSeries[m.Id] = wxSer;
+                    gpWx.ModelValues[m.Id] = ComputePrevailingWeatherCode(wxSer);
+                }
+
+                bundle.Tmin.GridPoints.Add(gpTmin);
+                bundle.Tmax.GridPoints.Add(gpTmax);
+                bundle.Precip.GridPoints.Add(gpPrec);
+                bundle.Snow.GridPoints.Add(gpSnow);
+                bundle.Wind.GridPoints.Add(gpWind);
+                bundle.WindGusts.GridPoints.Add(gpGust);
+                bundle.Weather.GridPoints.Add(gpWx);
+            }
+
+            foreach (var sub in allSubs)
+                EnsembleStats.SnapshotBaseValues(sub);
+
+            return bundle;
+        }
+
+        private static ForecastResult CreateSubResult(
+            CzechWeatherParameter param,
+            string unit,
+            bool windInMs,
+            int days,
+            string periodDesc,
+            List<WeatherModelInfo> models)
+        {
+            var r = new ForecastResult
+            {
+                FetchedAt = DateTime.Now,
+                ForecastDays = days,
+                Parameter = param,
+                Unit = unit,
+                WindInMs = windInMs,
+                PeriodDescription = periodDesc,
+                DataSourceLabel = "Open-Meteo (přehled)",
+                Models = new List<WeatherModelInfo>(models)
+            };
+            foreach (var reg in CzechData.Regions)
+            {
+                r.RegionModelSums[reg.Code] = new Dictionary<string, double?>();
+                r.RegionModelSeries[reg.Code] = new Dictionary<string, double?[]>();
+            }
+            return r;
+        }
+
+        private static void SetRegionData(ForecastResult res, string regCode, string modelId, double?[] series, double? val)
+        {
+            res.RegionModelSeries[regCode][modelId] = series;
+            res.RegionModelSums[regCode][modelId] = val;
+        }
+
+        private static double? Aggregate(double?[] ser, TimeAggregation agg)
+        {
+            if (ser == null || ser.Length == 0) return null;
+            double sum = 0, min = double.MaxValue, max = double.MinValue;
+            int cnt = 0;
+            for (int i = 0; i < ser.Length; i++)
+            {
+                if (!ser[i].HasValue) continue;
+                double v = ser[i].Value;
+                sum += v;
+                if (v < min) min = v;
+                if (v > max) max = v;
+                cnt++;
+            }
+            if (cnt == 0) return null;
+            if (agg == TimeAggregation.Min) return Math.Round(min, 2);
+            if (agg == TimeAggregation.Max) return Math.Round(max, 2);
+            if (agg == TimeAggregation.Mean) return Math.Round(sum / cnt, 2);
+            return Math.Round(sum, 2);
+        }
+
+        private static double? DominantWindDir(double?[] spd, double?[] dir)
+        {
+            if (spd == null || dir == null) return null;
+            int n = Math.Min(spd.Length, dir.Length);
+            double maxSpd = double.MinValue;
+            double? best = null;
+            for (int i = 0; i < n; i++)
+            {
+                if (spd[i].HasValue && dir[i].HasValue && spd[i].Value >= maxSpd)
+                {
+                    maxSpd = spd[i].Value;
+                    best = dir[i].Value;
+                }
+            }
+            return best;
+        }
+
+        public static double? ComputePrevailingWeatherCode(double?[] ser)
+        {
+            if (ser == null || ser.Length == 0) return null;
+            double maxSig = -1;
+            int sigCount = 0;
+            var skyFreq = new Dictionary<int, int>();
+            int valid = 0;
+
+            for (int i = 0; i < ser.Length; i++)
+            {
+                if (!ser[i].HasValue) continue;
+                int c = (int)Math.Round(ser[i].Value);
+                valid++;
+                if (c >= 45)
+                {
+                    sigCount++;
+                    if (c > maxSig) maxSig = c;
+                }
+                else
+                {
+                    skyFreq.TryGetValue(c, out int cur);
+                    skyFreq[c] = cur + 1;
+                }
+            }
+            if (valid == 0) return null;
+            if (maxSig >= 95 || (sigCount >= Math.Max(1, valid / 5) && maxSig >= 45))
+                return maxSig;
+
+            int bestSky = 0;
+            int bestFreq = -1;
+            foreach (var kv in skyFreq)
+            {
+                if (kv.Value > bestFreq || (kv.Value == bestFreq && kv.Key > bestSky))
+                {
+                    bestFreq = kv.Value;
+                    bestSky = kv.Key;
+                }
+            }
+            return bestFreq >= 0 ? (double?)bestSky : maxSig;
+        }
+    }
+}
