@@ -1,0 +1,407 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using MeteoBarbucha.Core.Geo;
+using MeteoBarbucha.Core.Infrastructure;
+using MeteoBarbucha.Core.Models;
+using MeteoBarbucha.Core.Physics;
+using MeteoBarbucha.Core.Services;
+using MeteoBarbucha.Desktop.Infrastructure;
+using MeteoBarbucha.Rendering;
+
+namespace MeteoBarbucha.Desktop.ViewModels
+{
+    public enum CzechSubViewMode
+    {
+        MultiView = 0,
+        Detail = 1,
+        Area = 2,
+        KrajeTable = 3,
+        OrpTable = 4
+    }
+
+    public partial class SelectableModelItem : ObservableObject
+    {
+        public WeatherModelInfo Info { get; }
+        public string Id => Info.Id;
+        public string DisplayName => Info.DisplayName;
+        public string CategoryTag => CzechData.IsHighResModel(Info.Id) ? "Hi-Res"
+            : CzechData.IsNeighborCountryModel(Info.Id) ? "Okolní"
+            : CzechData.IsGlobalModel(Info.Id) ? "Globální" : "Alt";
+
+        [ObservableProperty] private bool _isSelected;
+        [ObservableProperty] private string _runBadge = "";
+
+        public SelectableModelItem(WeatherModelInfo info, bool isSelected)
+        {
+            Info = info;
+            _isSelected = isSelected;
+        }
+    }
+
+    public sealed class RegionTableRow
+    {
+        public string RegionName { get; set; }
+        public string RegionCode { get; set; }
+        public List<string> ModelCells { get; set; } = new();
+        public string MedianText { get; set; }
+        public string MeanText { get; set; }
+        public string SpreadText { get; set; }
+        public bool IsVerificationRow { get; set; }
+    }
+
+    public partial class CzechMapsViewModel : ObservableObject
+    {
+        private readonly WeatherService _weatherService = new();
+        private readonly CuzkTileCacheManager _tileCache;
+        private readonly AppSettingsV2 _settings;
+
+        public PeriodSelectorViewModel Period { get; }
+        public ObservableCollection<WeatherParameterInfo> Parameters { get; } = new();
+        public ObservableCollection<SelectableModelItem> Models { get; } = new();
+        public ObservableCollection<RegionTableRow> KrajeRows { get; } = new();
+        public ObservableCollection<RegionTableRow> OrpRows { get; } = new();
+        public ObservableCollection<string> TableColumns { get; } = new();
+
+        public event Action DataUpdated;
+        public event Action<double, double, string, string> PointClicked;
+        public event Action<string> StatusReported;
+        public event Action<int, string, string> TimelineUpdated;
+        public event Action<string, bool> ChmiStatusUpdated;
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(IsMultiView))]
+        [NotifyPropertyChangedFor(nameof(IsDetailView))]
+        [NotifyPropertyChangedFor(nameof(IsAreaView))]
+        [NotifyPropertyChangedFor(nameof(IsKrajeTableView))]
+        [NotifyPropertyChangedFor(nameof(IsOrpTableView))]
+        private CzechSubViewMode _subView = CzechSubViewMode.MultiView;
+
+        [ObservableProperty] private CzechWeatherParameter _selectedParameter = CzechWeatherParameter.TotalPrecipitation;
+        [ObservableProperty] private CuzkMapStyle _basemapStyle = CuzkMapStyle.GrayDesaturated;
+        [ObservableProperty] private ComparisonMode _comparisonMode = ComparisonMode.StandardValues;
+        [ObservableProperty] private bool _showChmiStations = true;
+        [ObservableProperty] private double _zoomLevel = 1.0;
+        [ObservableProperty] private string _selectedDetailModelKey = EnsembleStats.KeyMedian;
+        [ObservableProperty] private string _orpSearchFilter = "";
+        [ObservableProperty] private string _verificationSummaryText = "Verifikace ČHMÚ: čeká na data";
+        [ObservableProperty] private int _activeTimelineStep = -1;
+
+        public ForecastResult CurrentForecast { get; private set; }
+        public ChmiVerificationSummary LastVerification { get; private set; }
+        public CuzkTileCacheManager TileCache => _tileCache;
+
+        public bool IsMultiView => SubView == CzechSubViewMode.MultiView;
+        public bool IsDetailView => SubView == CzechSubViewMode.Detail;
+        public bool IsAreaView => SubView == CzechSubViewMode.Area;
+        public bool IsKrajeTableView => SubView == CzechSubViewMode.KrajeTable;
+        public bool IsOrpTableView => SubView == CzechSubViewMode.OrpTable;
+
+        public CzechMapsViewModel(AppSettingsV2 settings, CuzkTileCacheManager tileCache, PeriodSelectorViewModel sharedPeriod = null)
+        {
+            _settings = settings ?? new AppSettingsV2();
+            _tileCache = tileCache ?? new CuzkTileCacheManager();
+            Period = sharedPeriod ?? new PeriodSelectorViewModel();
+
+            foreach (var p in CzechData.Parameters)
+                Parameters.Add(p);
+
+            var defaultSelected = new HashSet<string>(_settings.SelectedModelIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            if (defaultSelected.Count == 0)
+            {
+                defaultSelected.Add(ModelIds.AladinCz);
+                defaultSelected.Add(ModelIds.IconD2);
+                defaultSelected.Add(ModelIds.IconEu);
+                defaultSelected.Add(ModelIds.EcmwfIfs);
+            }
+
+            foreach (var m in CzechData.AvailableModels)
+                Models.Add(new SelectableModelItem(m, defaultSelected.Contains(m.Id)));
+
+            Period.RollingWindowChanged += OnRollingWindowChanged;
+        }
+
+        [RelayCommand]
+        public void SetSubView(CzechSubViewMode mode)
+        {
+            SubView = mode;
+            DataUpdated?.Invoke();
+        }
+
+        [RelayCommand]
+        public void SetBasemapStyle(CuzkMapStyle style)
+        {
+            BasemapStyle = style;
+            _ = _tileCache.EnsureCzechiaTilesAsync(style, 8).ContinueWith(_ => DataUpdated?.Invoke());
+            DataUpdated?.Invoke();
+        }
+
+        [RelayCommand]
+        public void SelectModelPreset(string preset)
+        {
+            foreach (var m in Models)
+            {
+                m.IsSelected = preset switch
+                {
+                    "hires" => CzechData.IsHighResModel(m.Id),
+                    "neighbor" => CzechData.IsNeighborCountryModel(m.Id),
+                    "global" => CzechData.IsGlobalModel(m.Id),
+                    "alt" => !CzechData.IsOpenMeteoModel(m.Id),
+                    _ => m.IsSelected
+                };
+            }
+        }
+
+        [RelayCommand]
+        public void AdjustZoom(double delta)
+        {
+            ZoomLevel = Math.Clamp(Math.Round(ZoomLevel + delta, 2), 1.0, 4.0);
+            DataUpdated?.Invoke();
+        }
+
+        public List<WeatherModelInfo> GetSelectedModels()
+        {
+            var list = Models.Where(m => m.IsSelected).Select(m => m.Info).ToList();
+            if (list.Count == 0 && Models.Count > 0)
+                list.Add(Models[0].Info);
+            return list;
+        }
+
+        public async Task FetchAsync(CancellationToken ct = default)
+        {
+            var selected = GetSelectedModels();
+            var (startLocal, endLocal) = Period.ResolveRangeLocal();
+            int days = Period.ResolveForecastDays();
+
+            DateTime? startArg = Period.Mode == PeriodSelectionMode.Days ? null : startLocal;
+            DateTime? endArg = Period.Mode == PeriodSelectionMode.Days ? null : endLocal;
+
+            StatusReported?.Invoke("Stahuji modely ČR a dlaždice ČÚZK...");
+            var tileTask = _tileCache.EnsureCzechiaTilesAsync(BasemapStyle, 8, ct);
+
+            var result = await _weatherService.FetchPrecipitationAsync(
+                selected,
+                days,
+                startArg,
+                endArg,
+                SelectedParameter,
+                _settings.MeteologixApiKey,
+                msg => AppLogger.Info("[Mapy ČR] " + msg),
+                ct,
+                DataSourcePreference.AutoMultiSource,
+                _settings.OpenMeteoCustomKeyOrUrl,
+                null,
+                !_settings.WindUseKmh,
+                _settings.ImgwSparse6hStep,
+                forceRefresh: false).ConfigureAwait(false);
+
+            result.ActiveComparisonMode = ComparisonMode;
+            result.RollingWindowHours = Period.RollingWindowHours;
+            result.ShowChmiStations = ShowChmiStations;
+
+            if (ShowChmiStations && CzechData.IsChmiStationSupported(SelectedParameter))
+            {
+                try
+                {
+                    var stations = await ChmiOpenDataService.FetchObservationsAsync(
+                        SelectedParameter,
+                        msg => AppLogger.Info("[ČHMÚ] " + msg),
+                        ct).ConfigureAwait(false);
+                    result.ChmiStations = stations ?? new List<ChmiStationObservation>();
+                    bool online = result.ChmiStations.Count > 0;
+                    string transport = ChmiOpenDataService.LastTransportUsed ?? "přímé";
+                    ChmiStatusUpdated?.Invoke(
+                        online ? string.Format(ColorRamps.CzCulture, "ČHMÚ Live ({0} st. • {1})", result.ChmiStations.Count, transport) : "ČHMÚ nedostupné (viz Log)",
+                        online);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("ChmiOpenDataService selhalo: " + HttpNetworkHelper.FormatDetailedError(ex));
+                    ChmiStatusUpdated?.Invoke("ČHMÚ nedostupné (viz Log)", false);
+                }
+            }
+
+            EnsembleStats.SnapshotBaseValues(result);
+            if (result.RollingWindowHours > 0)
+                EnsembleStats.ApplyRollingWindow(result, result.RollingWindowHours);
+
+            CurrentForecast = result;
+            ActiveTimelineStep = -1;
+            result.SelectedTimeStepIndex = -1;
+
+            // Update model run badges
+            foreach (var m in Models)
+            {
+                m.RunBadge = EnsembleStats.FormatShortModelRun(result, m.Id, false) ?? "";
+            }
+
+            if (result.Models.Count > 0 && string.IsNullOrEmpty(SelectedDetailModelKey))
+                SelectedDetailModelKey = result.Models[0].Id;
+
+            RebuildTables();
+            await tileTask.ConfigureAwait(false);
+
+            int steps = result.TimeSteps != null ? result.TimeSteps.Count + 1 : 1;
+            string span = FormatDataSpan(result);
+            TimelineUpdated?.Invoke(steps, span, "Souhrn");
+            StatusReported?.Invoke(string.Format(ColorRamps.CzCulture, "Načteno {0} modelů • {1}", result.Models.Count, span));
+            DataUpdated?.Invoke();
+        }
+
+        public void SetTimelineStep(int sliderIndex)
+        {
+            if (CurrentForecast == null) return;
+            // Index 0 = Summary (-1), Index 1..N = hourly step 0..N-1
+            int stepIdx = sliderIndex <= 0 ? -1 : Math.Min(sliderIndex - 1, (CurrentForecast.TimeSteps?.Count ?? 1) - 1);
+            ActiveTimelineStep = stepIdx;
+            CurrentForecast.SelectedTimeStepIndex = stepIdx;
+            RebuildTables();
+            DataUpdated?.Invoke();
+        }
+
+        public void NotifyPointClicked(double lat, double lon, string modelKey)
+        {
+            string title = string.Format(ColorRamps.CzCulture, "Bod ({0:0.00}°N, {1:0.00}°E)", lat, lon);
+            if (CurrentForecast?.ChmiStations != null && CurrentForecast.ChmiStations.Count > 0)
+            {
+                var nearest = ChmiOpenDataService.FindNearestStation(CurrentForecast.ChmiStations, lat, lon, 35.0, out double km);
+                if (nearest != null)
+                    title = string.Format(ColorRamps.CzCulture, "{0} ({1:0.00}°N, {2:0.00}°E • ČHMÚ {3:0.0} km)", nearest.Name, lat, lon, km);
+            }
+            PointClicked?.Invoke(lat, lon, title, modelKey);
+        }
+
+        public string ExportKrajeCsv(string path)
+        {
+            if (CurrentForecast == null) return null;
+            return CsvExporter.ExportToCsv(path, CurrentForecast, RegionAggregationMode.RegionAverage);
+        }
+
+        private void OnRollingWindowChanged()
+        {
+            if (CurrentForecast == null) return;
+            CurrentForecast.RollingWindowHours = Period.RollingWindowHours;
+            ActiveTimelineStep = -1;
+            CurrentForecast.SelectedTimeStepIndex = -1;
+            EnsembleStats.ApplyRollingWindow(CurrentForecast, Period.RollingWindowHours);
+            RebuildTables();
+            int steps = CurrentForecast.TimeSteps != null ? CurrentForecast.TimeSteps.Count + 1 : 1;
+            TimelineUpdated?.Invoke(steps, FormatDataSpan(CurrentForecast), "Souhrn");
+            DataUpdated?.Invoke();
+        }
+
+        private void RebuildTables()
+        {
+            KrajeRows.Clear();
+            OrpRows.Clear();
+            TableColumns.Clear();
+            if (CurrentForecast == null) return;
+
+            var f = CurrentForecast;
+            foreach (var m in f.Models)
+            {
+                string run = EnsembleStats.FormatShortModelRun(f, m.Id, false) ?? "";
+                TableColumns.Add(string.IsNullOrEmpty(run) ? m.DisplayName : m.DisplayName + " [" + run + "]");
+            }
+
+            foreach (var reg in CzechData.Regions)
+            {
+                var row = new RegionTableRow { RegionName = reg.Name, RegionCode = reg.Code };
+                var vals = new List<double>();
+                foreach (var m in f.Models)
+                {
+                    double? v = GetRegionEffectiveValue(f, reg.Code, m.Id);
+                    row.ModelCells.Add(v.HasValue ? ColorRamps.FormatCz(v.Value, "0.0") : "—");
+                    if (v.HasValue) vals.Add(v.Value);
+                }
+                if (vals.Count > 0)
+                {
+                    vals.Sort();
+                    double med = vals.Count % 2 == 1 ? vals[vals.Count / 2] : 0.5 * (vals[vals.Count / 2 - 1] + vals[vals.Count / 2]);
+                    row.MedianText = ColorRamps.FormatCz(med, "0.0");
+                    row.MeanText = ColorRamps.FormatCz(vals.Average(), "0.0");
+                    row.SpreadText = ColorRamps.FormatCz(vals[vals.Count - 1] - vals[0], "0.0");
+                }
+                else { row.MedianText = row.MeanText = row.SpreadText = "—"; }
+                KrajeRows.Add(row);
+            }
+
+            // Live ČHMÚ Bias/MAE/RMSE Verification rows
+            LastVerification = EnsembleStats.ComputeChmiVerification(f);
+            if (LastVerification != null && LastVerification.ByModel.Count > 0)
+            {
+                var biasRow = new RegionTableRow { RegionName = "Bias vs. ČHMÚ (M − O)", IsVerificationRow = true };
+                var maeRow = new RegionTableRow { RegionName = "MAE vs. ČHMÚ (přesnost)", IsVerificationRow = true };
+                foreach (var m in f.Models)
+                {
+                    if (LastVerification.ByModel.TryGetValue(m.Id, out var st) && st.SampleCount > 0)
+                    {
+                        biasRow.ModelCells.Add((st.Bias >= 0 ? "+" : "") + ColorRamps.FormatCz(st.Bias, "0.0"));
+                        maeRow.ModelCells.Add(ColorRamps.FormatCz(st.Mae, "0.0") + (st.IsBestMae ? " ★" : ""));
+                    }
+                    else { biasRow.ModelCells.Add("—"); maeRow.ModelCells.Add("—"); }
+                }
+                if (LastVerification.EnsembleMedian != null && LastVerification.EnsembleMedian.SampleCount > 0)
+                {
+                    biasRow.MedianText = (LastVerification.EnsembleMedian.Bias >= 0 ? "+" : "") + ColorRamps.FormatCz(LastVerification.EnsembleMedian.Bias, "0.0");
+                    maeRow.MedianText = ColorRamps.FormatCz(LastVerification.EnsembleMedian.Mae, "0.0");
+                }
+                KrajeRows.Add(biasRow);
+                KrajeRows.Add(maeRow);
+                VerificationSummaryText = string.Format(ColorRamps.CzCulture, "Verifikace ČHMÚ: {0} stanic • nejlepší: {1}", LastVerification.MatchedStations, LastVerification.BestModelName ?? "—");
+            }
+
+            // ORP 206 table
+            var orpData = OrpCatalog.ComputeOrpTable(f, RegionAggregationMode.RegionAverage);
+            string filter = (OrpSearchFilter ?? "").Trim();
+            foreach (var orp in OrpCatalog.GetAllOrps())
+            {
+                if (!string.IsNullOrEmpty(filter) && !orp.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
+                var row = new RegionTableRow { RegionName = orp.Name, RegionCode = orp.RegionCode };
+                if (orpData.TryGetValue(orp.Name, out var byKey))
+                {
+                    foreach (var m in f.Models)
+                        row.ModelCells.Add(byKey.TryGetValue(m.Id, out double? v) && v.HasValue ? ColorRamps.FormatCz(v.Value, "0.0") : "—");
+                    row.MedianText = byKey.TryGetValue(EnsembleStats.KeyMedian, out double? mv) && mv.HasValue ? ColorRamps.FormatCz(mv.Value, "0.0") : "—";
+                    row.MeanText = byKey.TryGetValue(EnsembleStats.KeyMean, out double? av) && av.HasValue ? ColorRamps.FormatCz(av.Value, "0.0") : "—";
+                    row.SpreadText = byKey.TryGetValue(EnsembleStats.KeySpread, out double? sv) && sv.HasValue ? ColorRamps.FormatCz(sv.Value, "0.0") : "—";
+                }
+                OrpRows.Add(row);
+            }
+        }
+
+        public static double? GetRegionEffectiveValue(ForecastResult f, string regionCode, string modelKey)
+        {
+            if (f == null) return null;
+            if (f.SelectedTimeStepIndex < 0 && f.RegionModelSums != null && f.RegionModelSums.TryGetValue(regionCode, out var byM) && byM.TryGetValue(modelKey, out double? direct))
+                return direct;
+
+            double sum = 0; int cnt = 0;
+            foreach (var gp in f.GridPoints)
+            {
+                if (gp.RegionCode != regionCode) continue;
+                double? v = WeatherService.GetEffectiveGridPointValue(f, gp, modelKey, f.SelectedTimeStepIndex);
+                if (v.HasValue) { sum += v.Value; cnt++; }
+            }
+            return cnt > 0 ? sum / cnt : (double?)null;
+        }
+
+        public static string FormatDataSpan(ForecastResult f)
+        {
+            if (f?.TimeSteps == null || f.TimeSteps.Count == 0) return f?.PeriodDescription ?? "";
+            if (DateTime.TryParse(f.TimeSteps[0], CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime s) &&
+                DateTime.TryParse(f.TimeSteps[f.TimeSteps.Count - 1], CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime eLast))
+            {
+                DateTime eExcl = eLast.AddHours(1);
+                return string.Format(ColorRamps.CzCulture, "Data: {0:dd.MM. HH:mm} – {1:dd.MM. HH:mm} ({2:0} h)", s, eExcl, Math.Max(1, (eExcl - s).TotalHours));
+            }
+            return f.PeriodDescription ?? "";
+        }
+    }
+}
