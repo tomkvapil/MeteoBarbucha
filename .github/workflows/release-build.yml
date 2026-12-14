@@ -1,11 +1,11 @@
-name: "Windows Build & Release"
+name: "Windows Build & Release (.NET 10 Avalonia)"
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
     tags: [ "v*" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "dev" ]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    name: Build MeteoBarbucha.exe (Windows .NET 4.x)
+    name: Build & Test MeteoBarbucha 2.0 (Windows x64)
     runs-on: windows-latest
     permissions:
       contents: read
@@ -22,32 +22,66 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build with build.bat (csc.exe / C# 5)
-        shell: cmd
-        run: build.bat
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
 
-      - name: Verify binary and generate SHA-256 checksum
+      - name: Restore & Build (0 warnings check)
         shell: pwsh
         run: |
-          if (-not (Test-Path "MeteoBarbucha.exe")) {
-            Write-Error "MeteoBarbucha.exe nebyl vygenerován."
-            exit 1
-          }
-          $item = Get-Item "MeteoBarbucha.exe"
-          $vi = $item.VersionInfo
-          $hash = (Get-FileHash "MeteoBarbucha.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  MeteoBarbucha.exe" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
-          Write-Host "File: $($item.Name) ($($item.Length) bytes)"
-          Write-Host "FileVersion: $($vi.FileVersion) | ProductVersion: $($vi.ProductVersion)"
-          Write-Host "SHA256: $hash"
+          dotnet build MeteoBarbucha.sln -c Release /warnaserror
 
-      - name: Upload Windows build artifact
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          dotnet test MeteoBarbucha.sln -c Release --no-build --filter "Category!=Live"
+
+      - name: Publish Single-File EXE & AppLocker-Safe Portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          dotnet publish src/MeteoBarbucha.Desktop/MeteoBarbucha.Desktop.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none -p:DebugSymbols=false `
+            -o publish/win-x64-single
+
+          Copy-Item -Force "publish/win-x64-single/MeteoBarbucha.Desktop.exe" "dist/MeteoBarbucha.exe"
+
+          dotnet publish src/MeteoBarbucha.Desktop/MeteoBarbucha.Desktop.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=false `
+            -p:DebugType=none -p:DebugSymbols=false `
+            -o publish/win-x64-portable
+
+          Compress-Archive -Path "publish/win-x64-portable/*" -DestinationPath "dist/MeteoBarbucha-win-x64-portable.zip" -Force
+
+      - name: Verify binaries and generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $exe = Get-Item "dist/MeteoBarbucha.exe"
+          $zip = Get-Item "dist/MeteoBarbucha-win-x64-portable.zip"
+          $hExe = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hZip = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$hExe  MeteoBarbucha.exe"
+            "$hZip  MeteoBarbucha-win-x64-portable.zip"
+          ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+          Write-Host "EXE: $($exe.Length) bytes | SHA256: $hExe"
+          Write-Host "ZIP: $($zip.Length) bytes | SHA256: $hZip"
+
+      - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MeteoBarbucha-win64
+          name: MeteoBarbucha-v2-win64
           path: |
-            MeteoBarbucha.exe
-            SHA256SUMS.txt
+            dist/MeteoBarbucha.exe
+            dist/MeteoBarbucha-win-x64-portable.zip
+            dist/SHA256SUMS.txt
           retention-days: 30
 
   release:
@@ -65,7 +99,7 @@ jobs:
       - name: Download Windows build artifact
         uses: actions/download-artifact@v4
         with:
-          name: MeteoBarbucha-win64
+          name: MeteoBarbucha-v2-win64
           path: dist
 
       - name: Create or update GitHub Release
@@ -76,9 +110,9 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/MeteoBarbucha.exe dist/SHA256SUMS.txt --clobber
+            gh release upload $tag dist/MeteoBarbucha.exe dist/MeteoBarbucha-win-x64-portable.zip dist/SHA256SUMS.txt --clobber
           } else {
-            gh release create $tag dist/MeteoBarbucha.exe dist/SHA256SUMS.txt `
+            gh release create $tag dist/MeteoBarbucha.exe dist/MeteoBarbucha-win-x64-portable.zip dist/SHA256SUMS.txt `
               --title "MeteoBarbucha ČR $tag" `
               --generate-notes
           }

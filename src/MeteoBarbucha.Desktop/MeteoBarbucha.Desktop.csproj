@@ -3,6 +3,7 @@
     <OutputType>WinExe</OutputType>
     <RootNamespace>MeteoBarbucha.Desktop</RootNamespace>
     <AssemblyName>MeteoBarbucha.Desktop</AssemblyName>
+    <ApplicationIcon>..\..\MeteoBarbucha.ico</ApplicationIcon>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>

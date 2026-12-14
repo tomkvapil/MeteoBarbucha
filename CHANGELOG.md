@@ -2,6 +2,21 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [2.0.0-dev.1] - 2026-12-14 (větev `dev` — „Kokpit prognostika ČHMÚ“)
+### Added / Changed
+- **Přechod na C# `.NET 10` + Avalonia UI 11 + GPU SkiaSharp** (víceprojektová architektura `Core`, `Rendering`, `Desktop`, `Tests` se 100 % zachováním veškeré funkčnosti v1.5.0).
+- **Nová 9režimová levá ikonová navigace (klávesy `1`–`9`)** odstraňující rozkol mezi parametry předpovědí a specializovanými obrazovkami:
+  1. **Mapy ČR** (16 čistě českých parametrů, oficiální dlaždice **ČÚZK ZTM / Šedá / Ortofoto**, vektorové okresní/ORP podrobování při zoomu, 3režimové časové období `Předpovědi / Dny / Vlastní`, živé stanice ČHMÚ + verifikace Bias/MAE/RMSE),
+  2. **Přehled směny (6×)** (`Tmin, Tmax, Srážky, Sníh, Vítr, Převládající počasí` v tabulce i 6mapovém Multi-view),
+  3. **Výšková Evropa (`850 / 700 / 500 hPa`)** přes 100 % šířky obrazovky až pro 5 modelů vedle sebe,
+  4. **Synoptika Evropy** (6 služeb ČHMÚ/DWD/UKMO/KNMI/Met Éireann + sbalitelný panel 6 živých textových rozborů),
+  5. **Sondáže & Profily** (samostatný bodový rozbor: Meteogram, Nulová izoterma `T=0°C / Tw=0°C / CCL`, více-modelový Skew-T Termodiagram + **živé radiosondáže ČHMÚ Praha-Libuš `11520` / Prostějov `11747`**),
+  6. **ČHMÚ & Log** (diagnostika 3stupňové firemní proxy, žebříček verifikace, aktuální stanice a živý filtrovatelný `AppLogger`),
+  7. **Radar** (**Střední Evropa RainViewer** + **Detail ČR ČHMÚ CZRAD** vč. nowcastingu `FCT`),
+  8. **Družice** (**EUMETSAT Evropa MTG-I1/MSG** s přesnými hranicemi + **ČHMÚ 7 GEO kanálů**),
+  9. **Výstrahy & Hydro** (**ČHMÚ SIVS CAP XML** na mapě ČR nad ČÚZK + **Hydrologie ČHMÚ 1.–3. SPA**).
+- **Tmavý noční kokpit + Světlý denní režim (`T`)**, plovoucí i na 2. monitor odpojitelný **Bodový inspektor**, izolované nastavení `settings.v2.json` s nedestruktivním importem v1.5.0 a duální Windows distribuce (`MeteoBarbucha.exe` + AppLocker-safe `MeteoBarbucha-win-x64-portable.zip` + `SHA256SUMS.txt`).
+
 ## [1.5.0] - 2026-12-13
 ### Added
 - **Synoptická analýza a předpověď Evropy + živé textové rozbory (`SynopticChartsControl.cs`, `Models.cs`, `Regions.cs`, `MainForm.cs`)**:

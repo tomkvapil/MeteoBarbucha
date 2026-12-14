@@ -1,71 +1,57 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Linux obdoba build.bat — kompilace MeteoBarbucha ČR přes Mono (mcs)
-# s přísnou kontrolou kompatibility C# 5 (-langversion:5).
+# Build & optional Windows packaging script for MeteoBarbucha 2.0 (.NET 10 + Avalonia UI 11 + SkiaSharp)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-OUT="${1:-MeteoBarbucha.exe}"
-
-if ! command -v mcs >/dev/null 2>&1; then
-    echo "Chyba: kompilátor 'mcs' (Mono) není nainstalovaný." >&2
-    echo "Nainstalujte ho příkazem:" >&2
-    echo "  sudo apt update && sudo apt install -y mono-devel" >&2
+if ! command -v dotnet >/dev/null 2>&1; then
+    echo "Chyba: .NET SDK ('dotnet') není nainstalované." >&2
     exit 1
 fi
 
-echo "Kompiluji $OUT (mcs -langversion:5)..."
+MODE="${1:-build}"
 
-mcs -nologo \
-    -langversion:5 \
-    -target:winexe \
-    -out:"$OUT" \
-    -win32icon:MeteoBarbucha.ico \
-    -warn:4 \
-    -r:System.Net.Http.dll \
-    -r:System.Web.Extensions.dll \
-    -r:System.Drawing.dll \
-    -r:System.Windows.Forms.dll \
-    -r:System.Security.dll \
-    AssemblyInfo.cs \
-    Program.cs \
-    MainForm.cs \
-    SettingsDialog.cs \
-    FeedbackDialog.cs \
-    Models.cs \
-    Regions.cs \
-    CzechGeoData.cs \
-    OrpCatalog.cs \
-    EnsembleStats.cs \
-    AppLogger.cs \
-    ForecastPeriodPresets.cs \
-    WinterRoadCalculator.cs \
-    SunshineCalculator.cs \
-    SeasonalTheme.cs \
-    Grib1Decoder.cs \
-    ImgwCosmoService.cs \
-    RunHistoryStore.cs \
-    ChmiOpenDataService.cs \
-    ChmiStationDetailDialog.cs \
-    WeatherService.cs \
-    AlternativeWeatherProviders.cs \
-    MapRenderer.cs \
-    CsvExporter.cs \
-    ZoomablePictureBox.cs \
-    HelpDialog.cs \
-    SettingsManager.cs \
-    UpdateService.cs \
-    UpdateDialog.cs \
-    UtciCalculator.cs \
-    MeteogramDialog.cs \
-    ZeroIsothermControl.cs \
-    ForecastOverviewControl.cs \
-    EuropeGeoData.cs \
-    EuropeUpperAirControl.cs \
-    SynopticChartsControl.cs \
-    DiskCache.cs \
-    ThermodiagramDialog.cs
+case "$MODE" in
+    build)
+        echo "Sestavuji MeteoBarbucha 2.0 (Release, .NET 10)..."
+        dotnet build MeteoBarbucha.sln -c Release --disable-build-servers
+        ;;
+    --publish-win|publish-win)
+        echo "Publikuji Windows x64 single-file EXE + portable ZIP..."
+        rm -rf publish/win-x64-single publish/win-x64-portable dist
+        mkdir -p dist
 
-echo "Build succeeded: $OUT"
+        dotnet publish src/MeteoBarbucha.Desktop/MeteoBarbucha.Desktop.csproj \
+            -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true \
+            -p:DebugType=none -p:DebugSymbols=false \
+            --disable-build-servers \
+            -o publish/win-x64-single
+
+        cp -f publish/win-x64-single/MeteoBarbucha.Desktop.exe dist/MeteoBarbucha.exe
+
+        dotnet publish src/MeteoBarbucha.Desktop/MeteoBarbucha.Desktop.csproj \
+            -c Release -r win-x64 --self-contained true \
+            -p:PublishSingleFile=false \
+            -p:DebugType=none -p:DebugSymbols=false \
+            --disable-build-servers \
+            -o publish/win-x64-portable
+
+        (cd publish/win-x64-portable && zip -qr "$SCRIPT_DIR/dist/MeteoBarbucha-win-x64-portable.zip" .)
+        (cd dist && sha256sum MeteoBarbucha.exe MeteoBarbucha-win-x64-portable.zip > SHA256SUMS.txt)
+        echo "Hotovo:"
+        ls -lh dist/
+        cat dist/SHA256SUMS.txt
+        ;;
+    --run|run)
+        dotnet run --project src/MeteoBarbucha.Desktop/MeteoBarbucha.Desktop.csproj -c Release
+        ;;
+    *)
+        echo "Použití: $0 [build | --publish-win | --run]" >&2
+        exit 2
+        ;;
+esac

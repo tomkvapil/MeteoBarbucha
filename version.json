@@ -1,5 +1,6 @@
 {
-  "version": "1.5.0",
+  "version": "2.0.0-dev.1",
   "downloadUrl": "https://github.com/tomkvapil/MeteoBarbucha/releases/latest/download/MeteoBarbucha.exe",
-  "notes": "Verze 1.5.0: Synoptická analýza a předpověď Evropy (ČHMÚ, DWD, UK Met Office, KNMI, Met Éireann) včetně 6 živých textových synoptických rozborů, více-modelová Výšková analýza Evropy (850/700/500 hPa, konformní Mercator + hladké kontury), Přehled předpovědi (6 parametrů najednou), Nulová izoterma (T=0 °C, Tw=0 °C, CCL), více-modelový Termodiagram, detailní vrstva 59 okresních měst a ORP při přiblížení, verifikace modelů vs. ČHMÚ (Bias/MAE/RMSE), dynamické předvolby noční směny, bezpečné SHA-256 aktualizace bez falešných antivirových hlášení a opravy výpočtu slunečního svitu i klouzavých oken."
+  "portableZipUrl": "https://github.com/tomkvapil/MeteoBarbucha/releases/latest/download/MeteoBarbucha-win-x64-portable.zip",
+  "notes": "Verze 2.0.0-dev.1 (Kokpit prognostika ČHMÚ — .NET 10 + Avalonia UI 11 + SkiaSharp): 9 čistých provozních režimů s levou navigační lištou (Mapy ČR nad oficiálními dlaždicemi ČÚZK ZTM/Ortofoto, Přehled směny 6×, Výšková Evropa 850/700/500 hPa, Synoptika 6 služeb + 6 textových bulletinů, Sondáže & Profily s živou radiosondáží ČHMÚ Praha-Libuš/Prostějov, ČHMÚ & Log, Radar Střední Evropa RainViewer + ČHMÚ CZRAD/Nowcasting, Družice EUMETSAT Evropa MTG-I1/MSG + ČHMÚ 7 kanálů, Výstrahy SIVS CAP XML + Hydrologie SPA 1–3), plovoucí i na 2. monitor odpojitelný Bodový inspektor, tmavý noční kokpit i světlý denní režim (klávesa T), a bezpečné SHA-256 aktualizace."
 }

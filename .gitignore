@@ -1,6 +1,8 @@
-# .NET build artifacts
+# .NET build & publish artifacts
 bin/
 obj/
+publish/
+dist/
 TestResults/
 *.user
 *.suo
