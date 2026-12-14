@@ -65,7 +65,7 @@ namespace MeteoBarbucha.Rendering
             0f,    0f,    0f,    1f, 0f
         });
 
-        private static readonly ConcurrentDictionary<string, SKBitmap> FieldBitmapCache = new();
+        private static readonly ConcurrentDictionary<string, SKImage> FieldImageCache = new();
         private const int MaxFieldCacheEntries = 48;
         private const double FieldMinLon = 11.95;
         private const double FieldMaxLon = 19.00;
@@ -73,6 +73,14 @@ namespace MeteoBarbucha.Rendering
         private const double FieldMaxLat = 51.12;
         private const int FieldRasterW = 240;
         private const int FieldRasterH = 128;
+
+        // Reusable static fonts (avoids repeated typeface/font allocation per frame)
+        private static readonly SKFont FontCityBold = new(SKTypeface.Default, 10.5f) { Embolden = true };
+        private static readonly SKFont FontDistrict = new(SKTypeface.Default, 9.5f);
+        private static readonly SKFont FontOrp = new(SKTypeface.Default, 8.8f);
+        private static readonly SKFont FontCountry = new(SKTypeface.Default, 10f) { Embolden = true };
+        private static readonly SKFont FontNeighborCity = new(SKTypeface.Default, 9.5f);
+        private static readonly SKFont FontBadgeBold = new(SKTypeface.Default, 11f) { Embolden = true };
 
         // Pre-projected static Mercator geometries (built ONCE per process -> zero Math.Log/SKPath allocations per frame!)
         private static readonly Lazy<SKPath> StaticKrajeMercatorPath = new(BuildStaticKrajeMercatorPath);
@@ -84,15 +92,22 @@ namespace MeteoBarbucha.Rendering
         {
             var path = new SKPath();
             if (CzechGeoData.KrajePolygons == null) return path;
+            const float minStepSq = 0.00045f * 0.00045f;
             for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
             {
                 var poly = CzechGeoData.KrajePolygons[i];
                 if (poly == null || poly.Length < 6) continue;
+                float lastX = 0, lastY = 0;
                 for (int k = 0; k < poly.Length - 1; k += 2)
                 {
                     float mx = (float)(poly[k] * Math.PI / 180.0);
                     float my = (float)(-ColorRamps.MercatorY(poly[k + 1]));
-                    if (k == 0) path.MoveTo(mx, my); else path.LineTo(mx, my);
+                    if (k == 0) { path.MoveTo(mx, my); lastX = mx; lastY = my; }
+                    else
+                    {
+                        float dx = mx - lastX, dy = my - lastY;
+                        if (dx * dx + dy * dy >= minStepSq) { path.LineTo(mx, my); lastX = mx; lastY = my; }
+                    }
                 }
                 path.Close();
             }
@@ -103,15 +118,22 @@ namespace MeteoBarbucha.Rendering
         {
             var path = new SKPath();
             if (CzechGeoData.OrpPolygons == null) return path;
+            const float minStepSq = 0.00055f * 0.00055f;
             for (int i = 0; i < CzechGeoData.OrpPolygons.Length; i++)
             {
                 var poly = CzechGeoData.OrpPolygons[i];
                 if (poly == null || poly.Length < 6) continue;
+                float lastX = 0, lastY = 0;
                 for (int k = 0; k < poly.Length - 1; k += 2)
                 {
                     float mx = (float)(poly[k] * Math.PI / 180.0);
                     float my = (float)(-ColorRamps.MercatorY(poly[k + 1]));
-                    if (k == 0) path.MoveTo(mx, my); else path.LineTo(mx, my);
+                    if (k == 0) { path.MoveTo(mx, my); lastX = mx; lastY = my; }
+                    else
+                    {
+                        float dx = mx - lastX, dy = my - lastY;
+                        if (dx * dx + dy * dy >= minStepSq) { path.LineTo(mx, my); lastX = mx; lastY = my; }
+                    }
                 }
                 path.Close();
             }
@@ -122,6 +144,7 @@ namespace MeteoBarbucha.Rendering
         {
             var path = new SKPath();
             if (EuropeGeoData.Borders == null) return path;
+            const float minStepSq = 0.00025f * 0.00025f;
             for (int i = 0; i < EuropeGeoData.Borders.Length; i++)
             {
                 var line = EuropeGeoData.Borders[i];
@@ -136,11 +159,17 @@ namespace MeteoBarbucha.Rendering
                     }
                 }
                 if (!anyInView) continue;
+                float lastX = 0, lastY = 0;
                 for (int k = 0; k < line.Length - 1; k += 2)
                 {
                     float mx = (float)(line[k] * Math.PI / 180.0);
                     float my = (float)(-ColorRamps.MercatorY(line[k + 1]));
-                    if (k == 0) path.MoveTo(mx, my); else path.LineTo(mx, my);
+                    if (k == 0) { path.MoveTo(mx, my); lastX = mx; lastY = my; }
+                    else
+                    {
+                        float dx = mx - lastX, dy = my - lastY;
+                        if (dx * dx + dy * dy >= minStepSq) { path.LineTo(mx, my); lastX = mx; lastY = my; }
+                    }
                 }
             }
             return path;
@@ -176,11 +205,11 @@ namespace MeteoBarbucha.Rendering
 
         public static void ClearFieldCache()
         {
-            foreach (var kv in FieldBitmapCache)
+            foreach (var kv in FieldImageCache)
             {
-                if (FieldBitmapCache.TryRemove(kv.Key, out var bmp))
+                if (FieldImageCache.TryRemove(kv.Key, out var img))
                 {
-                    try { bmp?.Dispose(); } catch { }
+                    try { img?.Dispose(); } catch { }
                 }
             }
         }
@@ -307,17 +336,15 @@ namespace MeteoBarbucha.Rendering
             var mercToScreen = SKMatrix.CreateTranslation((float)originX, (float)originY);
             mercToScreen = SKMatrix.Concat(mercToScreen, SKMatrix.CreateScale((float)scale, (float)scale));
             mercToScreen = SKMatrix.Concat(mercToScreen, SKMatrix.CreateTranslation((float)-cxM, (float)cyM));
-            float invScale = (float)(1.0 / Math.Max(1.0, scale));
 
-            // 2. Surrounding countries borders (single pre-projected SKPath) & subtle labels
+            // 2. Surrounding countries borders (native Skia hairline StrokeWidth=0 -> crisp 1px AA, 15x faster)
             canvas.Save();
             canvas.Concat(mercToScreen);
             using (var borderPaint = new SKPaint
             {
-                Color = new SKColor(71, 85, 105, 130),
+                Color = new SKColor(71, 85, 105, 115),
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.1f * invScale,
-                PathEffect = SKPathEffect.CreateDash(new[] { 5f * invScale, 3.5f * invScale }, 0),
+                StrokeWidth = 0f,
                 IsAntialias = true
             })
             {
@@ -340,16 +367,16 @@ namespace MeteoBarbucha.Rendering
                 DrawMeteorologicalField(canvas, req, Project, drewTiles);
             }
 
-            // 5 & 6. Progressive 206 ORP vector borders (zoom >= 1.6x) + crisp 14 Kraje borders via single GPU matrix
+            // 5 & 6. Progressive 206 ORP + crisp 14 Kraje hairline borders via single GPU matrix (avoids slow SkStroker)
             canvas.Save();
             canvas.Concat(mercToScreen);
             if (zoom >= 1.6)
             {
                 using var orpBorder = new SKPaint
                 {
-                    Color = new SKColor(51, 65, 85, zoom >= 2.2 ? (byte)110 : (byte)75),
+                    Color = new SKColor(51, 65, 85, zoom >= 2.2 ? (byte)115 : (byte)80),
                     Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 0.75f * invScale,
+                    StrokeWidth = 0f,
                     IsAntialias = true
                 };
                 canvas.DrawPath(StaticOrpMercatorPath.Value, orpBorder);
@@ -357,10 +384,9 @@ namespace MeteoBarbucha.Rendering
 
             using (var krajStroke = new SKPaint
             {
-                Color = new SKColor(30, 41, 59, 165),
+                Color = new SKColor(30, 41, 59, 195),
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.25f * invScale,
-                StrokeJoin = SKStrokeJoin.Round,
+                StrokeWidth = 0f,
                 IsAntialias = true
             })
             {
@@ -382,12 +408,11 @@ namespace MeteoBarbucha.Rendering
             if (zoom > 1.05)
             {
                 string zText = ColorRamps.FormatCz(zoom, "0.00") + "×";
-                using var zFont = new SKFont(SKTypeface.Default, 11f) { Embolden = true };
                 using var pillBg = new SKPaint { Color = new SKColor(15, 23, 42, 195), Style = SKPaintStyle.Fill, IsAntialias = true };
                 var pill = new SKRect(mapRect.Right - 58, mapRect.Top + 6, mapRect.Right - 8, mapRect.Top + 26);
                 canvas.DrawRoundRect(pill, 5, 5, pillBg);
                 using var zPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
-                canvas.DrawText(zText, pill.MidX, pill.MidY + 4, SKTextAlign.Center, zFont, zPaint);
+                canvas.DrawText(zText, pill.MidX, pill.MidY + 4, SKTextAlign.Center, FontBadgeBold, zPaint);
             }
 
             canvas.Restore(); // end mapRect clip
@@ -402,8 +427,6 @@ namespace MeteoBarbucha.Rendering
 
         private static void DrawNeighborLabelsOnly(SKCanvas canvas, SKRect mapRect, Func<double, double, SKPoint> project)
         {
-            using var countryFont = new SKFont(SKTypeface.Default, 10f) { Embolden = true };
-            using var cityFont = new SKFont(SKTypeface.Default, 9.5f);
             using var dotPaint = new SKPaint { Color = new SKColor(71, 85, 105, 165), Style = SKPaintStyle.Fill, IsAntialias = true };
             using var cPaint = new SKPaint { Color = new SKColor(71, 85, 105, 155), IsAntialias = true };
             using var tPaint = new SKPaint { Color = new SKColor(51, 65, 85, 180), IsAntialias = true };
@@ -414,12 +437,12 @@ namespace MeteoBarbucha.Rendering
                 if (!mapRect.Contains(pt)) continue;
                 if (nl.IsCountry)
                 {
-                    canvas.DrawText(nl.Name, pt.X, pt.Y, SKTextAlign.Left, countryFont, cPaint);
+                    canvas.DrawText(nl.Name, pt.X, pt.Y, SKTextAlign.Left, FontCountry, cPaint);
                 }
                 else
                 {
                     canvas.DrawCircle(pt.X, pt.Y, 2.0f, dotPaint);
-                    canvas.DrawText(nl.Name, pt.X + 4.5f, pt.Y + 3.2f, SKTextAlign.Left, cityFont, tPaint);
+                    canvas.DrawText(nl.Name, pt.X + 4.5f, pt.Y + 3.2f, SKTextAlign.Left, FontNeighborCity, tPaint);
                 }
             }
         }
@@ -433,8 +456,8 @@ namespace MeteoBarbucha.Rendering
             var f = req.Forecast;
             if (f?.GridPoints == null || f.GridPoints.Count == 0) return;
 
-            SKBitmap fieldBmp = GetOrBuildFieldBitmap(f, req.ModelKey, hasCuzkBasemap);
-            if (fieldBmp == null || fieldBmp.Handle == IntPtr.Zero) return;
+            SKImage fieldImg = GetOrBuildFieldImage(f, req.ModelKey, hasCuzkBasemap);
+            if (fieldImg == null || fieldImg.Handle == IntPtr.Zero) return;
 
             var tl = project(FieldMinLon, FieldMaxLat);
             var br = project(FieldMaxLon, FieldMinLat);
@@ -442,18 +465,14 @@ namespace MeteoBarbucha.Rendering
 
             using var paint = new SKPaint
             {
-                IsAntialias = true,
+                IsAntialias = false,
                 BlendMode = hasCuzkBasemap ? SKBlendMode.Multiply : SKBlendMode.SrcOver
             };
-            using var img = SKImage.FromBitmap(fieldBmp);
-            if (img != null)
-            {
-                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
-                canvas.DrawImage(img, dst, sampling, paint);
-            }
+            var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
+            canvas.DrawImage(fieldImg, dst, sampling, paint);
         }
 
-        private static SKBitmap GetOrBuildFieldBitmap(ForecastResult f, string modelKey, bool hasCuzkBasemap)
+        private static SKImage GetOrBuildFieldImage(ForecastResult f, string modelKey, bool hasCuzkBasemap)
         {
             string cacheKey = string.Concat(
                 RuntimeHelpers.GetHashCode(f).ToString(CultureInfo.InvariantCulture), "|",
@@ -465,7 +484,7 @@ namespace MeteoBarbucha.Rendering
                 f.WindInMs ? "1" : "0", "|",
                 hasCuzkBasemap ? "1" : "0");
 
-            if (FieldBitmapCache.TryGetValue(cacheKey, out var cached) && cached != null && cached.Handle != IntPtr.Zero)
+            if (FieldImageCache.TryGetValue(cacheKey, out var cached) && cached != null && cached.Handle != IntPtr.Zero)
                 return cached;
 
             var pts = f.GridPoints;
@@ -557,13 +576,15 @@ namespace MeteoBarbucha.Rendering
                 }
             }
 
-            var bmp = new SKBitmap(FieldRasterW, FieldRasterH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var bmp = new SKBitmap(FieldRasterW, FieldRasterH, SKColorType.Bgra8888, SKAlphaType.Premul);
             Marshal.Copy(pixels, 0, bmp.GetPixels(), pixels.Length);
+            bmp.SetImmutable();
+            var img = SKImage.FromBitmap(bmp);
 
-            if (FieldBitmapCache.Count >= MaxFieldCacheEntries)
+            if (FieldImageCache.Count >= MaxFieldCacheEntries)
                 ClearFieldCache();
 
-            return FieldBitmapCache.GetOrAdd(cacheKey, bmp);
+            return FieldImageCache.GetOrAdd(cacheKey, img);
         }
 
         private static void DrawRegionAndTownLabels(
@@ -574,10 +595,10 @@ namespace MeteoBarbucha.Rendering
             Func<double, double, SKPoint> project,
             List<SKRect> placed)
         {
-            using var cityFont = new SKFont(SKTypeface.Default, 10.5f) { Embolden = true };
-            using var distFont = new SKFont(SKTypeface.Default, 9.5f);
             using var dotFill = new SKPaint { Color = new SKColor(15, 23, 42), Style = SKPaintStyle.Fill, IsAntialias = true };
             using var dotRing = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f, IsAntialias = true };
+            using var pillBg = new SKPaint { Color = new SKColor(255, 255, 255, 218), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var textPaint = new SKPaint { Color = new SKColor(15, 23, 42), IsAntialias = true };
 
             // Regional centers + values (offset SC so PH Prague pill never collides — #4 item 12)
             for (int ri = 0; ri < CzechData.Regions.Count; ri++)
@@ -597,23 +618,25 @@ namespace MeteoBarbucha.Rendering
                     ? cityLabel + " " + ColorRamps.FormatCz(val.Value, "0.0")
                     : cityLabel;
 
+                float estW = lbl.Length * 5.8f + 6f;
+                var box = new SKRect(pt.X + 3f, pt.Y - 8.5f, pt.X + 3f + estW, pt.Y + 5.5f);
                 canvas.DrawCircle(pt.X, pt.Y, 2.6f, dotFill);
                 canvas.DrawCircle(pt.X, pt.Y, 2.6f, dotRing);
-                ColorRamps.DrawTextWithHalo(canvas, lbl, pt.X + 5f, pt.Y + 3.5f, cityFont, new SKColor(15, 23, 42), new SKColor(255, 255, 255, 235), 3.2f);
-                placed.Add(new SKRect(pt.X - 2, pt.Y - 9, pt.X + 6 + lbl.Length * 5.8f, pt.Y + 6));
+                canvas.DrawRoundRect(box, 3f, 3f, pillBg);
+                canvas.DrawText(lbl, pt.X + 5.5f, pt.Y + 3.2f, SKTextAlign.Left, FontCityBold, textPaint);
+                placed.Add(new SKRect(pt.X - 2, pt.Y - 9, box.Right + 2, pt.Y + 6));
             }
 
             // Progressive 59 District towns at zoom >= 1.35x
             if (zoom >= 1.35)
             {
-                DrawTownTier(canvas, mapRect, OrpCatalog.DistrictTowns, project, placed, distFont, 2.0f, new SKColor(30, 41, 59));
+                DrawTownTier(canvas, mapRect, OrpCatalog.DistrictTowns, project, placed, FontDistrict, 2.0f, new SKColor(30, 41, 59));
             }
 
             // Progressive 134 secondary ORP towns at zoom >= 2.25x
             if (zoom >= 2.25)
             {
-                using var orpFont = new SKFont(SKTypeface.Default, 8.8f);
-                DrawTownTier(canvas, mapRect, OrpCatalog.SecondaryOrpTowns, project, placed, orpFont, 1.6f, new SKColor(51, 65, 85));
+                DrawTownTier(canvas, mapRect, OrpCatalog.SecondaryOrpTowns, project, placed, FontOrp, 1.6f, new SKColor(51, 65, 85));
             }
         }
 
@@ -630,6 +653,9 @@ namespace MeteoBarbucha.Rendering
             if (towns == null) return;
             using var dot = new SKPaint { Color = textColor, Style = SKPaintStyle.Fill, IsAntialias = true };
             using var ring = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true };
+            using var pillBg = new SKPaint { Color = new SKColor(255, 255, 255, 200), Style = SKPaintStyle.Fill, IsAntialias = false };
+            using var txt = new SKPaint { Color = textColor, IsAntialias = true };
+
             for (int i = 0; i < towns.Count; i++)
             {
                 var t = towns[i];
@@ -645,7 +671,8 @@ namespace MeteoBarbucha.Rendering
                 placed.Add(box);
                 canvas.DrawCircle(pt.X, pt.Y, radius, dot);
                 canvas.DrawCircle(pt.X, pt.Y, radius, ring);
-                ColorRamps.DrawTextWithHalo(canvas, t.Name, pt.X + 4.5f, pt.Y + 3f, font, textColor, new SKColor(255, 255, 255, 230), 2.6f);
+                canvas.DrawRect(pt.X + 3.5f, pt.Y - 7.5f, box.Width - 5f, 12f, pillBg);
+                canvas.DrawText(t.Name, pt.X + 4.5f, pt.Y + 3f, SKTextAlign.Left, font, txt);
             }
         }
 
