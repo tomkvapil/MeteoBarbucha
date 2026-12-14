@@ -6,6 +6,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Styling;
 using MeteoBarbucha.Core.Infrastructure;
+using MeteoBarbucha.Desktop.Infrastructure;
 using MeteoBarbucha.Desktop.ViewModels;
 using MeteoBarbucha.Desktop.Views;
 
@@ -20,6 +21,7 @@ namespace MeteoBarbucha.Desktop
             new Uri("avares://MeteoBarbucha.Desktop/Themes/LightDaylight.axaml");
 
         private MainWindowViewModel _mainViewModel;
+        private WorkspaceHostCoordinator _coordinator;
 
         public override void Initialize()
         {
@@ -37,6 +39,7 @@ namespace MeteoBarbucha.Desktop
                 _mainViewModel.ThemeChanged += ApplyTheme;
 
                 var mainWindow = new MainWindow(_mainViewModel);
+                _coordinator = new WorkspaceHostCoordinator(_mainViewModel, mainWindow);
                 desktop.MainWindow = mainWindow;
                 desktop.ShutdownRequested += OnShutdownRequested;
             }
@@ -57,6 +60,11 @@ namespace MeteoBarbucha.Desktop
 
         private void OnShutdownRequested(object sender, ShutdownRequestedEventArgs e)
         {
+            if (_coordinator != null)
+            {
+                _coordinator.Dispose();
+                _coordinator = null;
+            }
             if (_mainViewModel != null)
             {
                 _mainViewModel.ThemeChanged -= ApplyTheme;
