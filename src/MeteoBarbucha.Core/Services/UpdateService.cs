@@ -242,7 +242,7 @@ namespace MeteoBarbucha.Core.Services
 
             try
             {
-                string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                string exeDir = AppContext.BaseDirectory;
                 if (!string.IsNullOrWhiteSpace(exeDir) && Directory.Exists(exeDir))
                     return Path.Combine(exeDir, fileName);
             }
