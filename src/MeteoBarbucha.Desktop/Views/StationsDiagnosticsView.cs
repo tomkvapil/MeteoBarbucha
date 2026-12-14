@@ -23,13 +23,41 @@ namespace MeteoBarbucha.Desktop.Views
             _vm = vm ?? throw new ArgumentNullException(nameof(vm));
             var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Margin = new Thickness(12), RowSpacing = 10 };
 
-            // Top health card
+            // Top health card + station parameter selector
+            var healthGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
             var healthStack = new StackPanel { Spacing = 4 };
             _txtTransport = new TextBlock { Text = _vm.TransportSummary, FontSize = 13.5, FontWeight = FontWeight.SemiBold };
             _txtError = new TextBlock { Text = _vm.LastErrorSummary, FontSize = 12, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap };
             healthStack.Children.Add(_txtTransport);
             healthStack.Children.Add(_txtError);
-            root.Children.Add(new Border { Classes = { "CockpitCard" }, Padding = new Thickness(12), Child = healthStack });
+
+            var paramItems = new[]
+            {
+                (MeteoBarbucha.Core.Models.CzechWeatherParameter.Temperature2mMax, "Teplota 2 m (°C)"),
+                (MeteoBarbucha.Core.Models.CzechWeatherParameter.TotalPrecipitation, "Srážky 1 h (mm)"),
+                (MeteoBarbucha.Core.Models.CzechWeatherParameter.WindSpeed10m, "Vítr 10 m (m/s)"),
+                (MeteoBarbucha.Core.Models.CzechWeatherParameter.WindGusts10m, "Nárazy větru (m/s)"),
+                (MeteoBarbucha.Core.Models.CzechWeatherParameter.Snowfall, "Sníh (cm)")
+            };
+            var cmbStatParam = new ComboBox
+            {
+                ItemsSource = Array.ConvertAll(paramItems, x => x.Item2),
+                SelectedIndex = 0,
+                MinWidth = 170,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            cmbStatParam.SelectionChanged += (_, _) =>
+            {
+                if (cmbStatParam.SelectedIndex >= 0 && cmbStatParam.SelectedIndex < paramItems.Length)
+                {
+                    _vm.StationParameter = paramItems[cmbStatParam.SelectedIndex].Item1;
+                    _ = _vm.FetchAsync();
+                }
+            };
+            Grid.SetColumn(cmbStatParam, 1);
+            healthGrid.Children.Add(healthStack);
+            healthGrid.Children.Add(cmbStatParam);
+            root.Children.Add(new Border { Classes = { "CockpitCard" }, Padding = new Thickness(12), Child = healthGrid });
 
             // Split: left = verification leaderboard + stations, right = live filterable AppLogger
             var split = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 10 };

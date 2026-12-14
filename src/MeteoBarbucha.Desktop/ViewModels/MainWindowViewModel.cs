@@ -71,9 +71,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly Dictionary<WorkspaceMode, object> _drawerSlots = new Dictionary<WorkspaceMode, object>();
 
         private CancellationTokenSource _refreshCts;
+        private Timer _playbackTimer;
         private long _refreshGeneration;
         private int _cancelledRefreshCount;
         private bool _disposed;
+
+        /// <summary>
+        /// UI-thread dispatcher hook used by the playback timer (wired to Dispatcher.UIThread.Post in App).
+        /// </summary>
+        public Action<Action> UiThreadInvoker { get; set; } = a => a();
 
         public AppSettingsV2 Settings { get; }
 
@@ -146,6 +152,53 @@ namespace MeteoBarbucha.Desktop.ViewModels
         // Unified Timeline Footer properties
         [ObservableProperty]
         private bool _isPlaying;
+
+        [ObservableProperty]
+        private int _playbackIntervalMs = 650;
+
+        partial void OnIsPlayingChanged(bool value)
+        {
+            if (value && TimelineMaxStepIndex > 0 && !_disposed)
+                StartPlaybackTimer();
+            else
+                StopPlaybackTimer();
+        }
+
+        private void StartPlaybackTimer()
+        {
+            StopPlaybackTimer();
+            int interval = Math.Clamp(PlaybackIntervalMs, 150, 2500);
+            _playbackTimer = new Timer(_ =>
+            {
+                if (_disposed || !IsPlaying) return;
+                UiThreadInvoker?.Invoke(AdvancePlaybackStep);
+            }, null, interval, interval);
+        }
+
+        private void StopPlaybackTimer()
+        {
+            var t = Interlocked.Exchange(ref _playbackTimer, null);
+            if (t != null)
+            {
+                try { t.Dispose(); } catch { }
+            }
+        }
+
+        public void AdvancePlaybackStep()
+        {
+            if (_disposed || !IsPlaying || TimelineMaxStepIndex <= 0)
+            {
+                IsPlaying = false;
+                return;
+            }
+
+            // In CzechMaps mode index 0 is Summary and 1..Max are hourly steps: loop hourly steps smoothly.
+            int minLoop = (ActiveMode == WorkspaceMode.CzechMaps && TimelineMaxStepIndex >= 1) ? 1 : 0;
+            int next = TimelineStepIndex + 1;
+            if (next > TimelineMaxStepIndex || next < minLoop)
+                next = minLoop;
+            TimelineStepIndex = next;
+        }
 
         [ObservableProperty]
         private int _timelineStepIndex;
@@ -591,6 +644,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             if (_disposed) return;
             _disposed = true;
+            StopPlaybackTimer();
             CancelActiveOperations();
         }
     }

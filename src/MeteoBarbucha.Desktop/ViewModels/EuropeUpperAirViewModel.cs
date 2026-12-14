@@ -36,6 +36,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public List<EuropeUpperAirData> LoadedModels { get; } = new();
 
         public event Action DataUpdated;
+        public event Action StepUpdated;
         public event Action<string> StatusReported;
         public event Action<int, string, string> TimelineUpdated;
 
@@ -97,7 +98,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public void SetTimelineStep(int index)
         {
             TimeIndex = Math.Max(0, index);
-            DataUpdated?.Invoke();
+            StepUpdated?.Invoke();
         }
 
         public string GetStepLabel(int index)

@@ -18,6 +18,7 @@ namespace MeteoBarbucha.Desktop.Views
         private readonly Button _btnChmi;
         private readonly ComboBox _cmbEumet;
         private readonly ComboBox _cmbChmi;
+        private readonly ComboBox _cmbDomain;
         private readonly TextBlock _lblTitle;
 
         public SatelliteView(SatelliteViewModel vm)
@@ -73,8 +74,25 @@ namespace MeteoBarbucha.Desktop.Views
                     if (_vm.SourceMode == SatelliteSourceMode.ChmiGeoChannels) _ = _vm.FetchAsync();
                 }
             };
+            _cmbDomain = new ComboBox
+            {
+                ItemsSource = new[] { "ČR (detail)", "Evropa (širší)" },
+                SelectedIndex = _vm.ChmiDomain == "eu" ? 1 : 0,
+                MinWidth = 125,
+                IsVisible = false
+            };
+            _cmbDomain.SelectionChanged += (_, _) =>
+            {
+                string d = _cmbDomain.SelectedIndex == 1 ? "eu" : "cz";
+                if (d != _vm.ChmiDomain)
+                {
+                    _vm.ChmiDomain = d;
+                    if (_vm.SourceMode == SatelliteSourceMode.ChmiGeoChannels) _ = _vm.FetchAsync();
+                }
+            };
             selectors.Children.Add(_cmbEumet);
             selectors.Children.Add(_cmbChmi);
+            selectors.Children.Add(_cmbDomain);
             Grid.SetColumn(selectors, 1);
             barGrid.Children.Add(selectors);
 
@@ -112,6 +130,7 @@ namespace MeteoBarbucha.Desktop.Views
 
             _cmbEumet.IsVisible = isEumet;
             _cmbChmi.IsVisible = !isEumet;
+            _cmbDomain.IsVisible = !isEumet;
             _lblTitle.Text = _vm.CurrentTitle;
             _viewport.InvalidateVisual();
         }

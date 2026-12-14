@@ -20,6 +20,7 @@ namespace MeteoBarbucha.Desktop.Views
     {
         private readonly EuropeUpperAirViewModel _vm;
         private readonly ContentControl _bodyHost;
+        private readonly System.Collections.Generic.List<SkiaViewportControl> _activeViewports = new();
 
         public EuropeUpperAirView(EuropeUpperAirViewModel vm)
         {
@@ -56,11 +57,16 @@ namespace MeteoBarbucha.Desktop.Views
             Content = root;
 
             _vm.DataUpdated += () => Dispatcher.UIThread.Post(Refresh);
+            _vm.StepUpdated += () => Dispatcher.UIThread.Post(() =>
+            {
+                foreach (var vp in _activeViewports) vp.InvalidateVisual();
+            });
             Refresh();
         }
 
         private void Refresh()
         {
+            _activeViewports.Clear();
             if (_vm.LoadedModels.Count == 0)
             {
                 _bodyHost.Content = new Border
@@ -110,6 +116,7 @@ namespace MeteoBarbucha.Desktop.Views
                         canvas.Restore();
                     };
 
+                    _activeViewports.Add(vp);
                     matrix.Children.Add(new Border
                     {
                         Classes = { "CockpitCard" },

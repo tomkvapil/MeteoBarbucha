@@ -155,19 +155,13 @@ namespace MeteoBarbucha.Desktop.Views
                     ShowHeaderAndLegend = true,
                     ShowChmiStations = false
                 };
-                var vp = new SkiaViewportControl
-                {
-                    MinHeight = 220,
-                    WorldBounds = new GeoBounds(CzechMapSkiaRenderer.ViewMinLon, CzechMapSkiaRenderer.ViewMaxLon, CzechMapSkiaRenderer.ViewMinLat, CzechMapSkiaRenderer.ViewMaxLat)
-                };
+                var vp = new SkiaViewportControl { MinHeight = 220 };
                 vp.RenderCallback = (canvas, rect, state) =>
                 {
                     req.ZoomLevel = state.ZoomLevel;
-                    canvas.Save();
-                    canvas.Translate((float)state.PanX, (float)state.PanY);
-                    canvas.Scale((float)state.ZoomLevel, (float)state.ZoomLevel);
+                    req.PanPxX = state.PanX + (rect.Width * (state.ZoomLevel - 1.0)) * 0.5;
+                    req.PanPxY = state.PanY + (rect.Height * (state.ZoomLevel - 1.0)) * 0.5;
                     CzechMapSkiaRenderer.Render(canvas, rect, req);
-                    canvas.Restore();
                 };
                 grid.Children.Add(new Border { Classes = { "CockpitCard" }, Padding = new Thickness(4), Margin = new Thickness(4), Child = vp });
             }

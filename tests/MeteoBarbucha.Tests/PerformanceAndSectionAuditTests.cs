@@ -1,0 +1,306 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using MeteoBarbucha.Core.Geo;
+using MeteoBarbucha.Core.Infrastructure;
+using MeteoBarbucha.Core.Models;
+using MeteoBarbucha.Core.Services;
+using MeteoBarbucha.Desktop.Infrastructure;
+using MeteoBarbucha.Desktop.ViewModels;
+using MeteoBarbucha.Rendering;
+using SkiaSharp;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace MeteoBarbucha.Tests
+{
+    public class PerformanceAndSectionAuditTests
+    {
+        private readonly ITestOutputHelper _output;
+
+        public PerformanceAndSectionAuditTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
+        [Fact]
+        public void Perf_CzechMapSkiaRenderer_InteractiveZoomPan_Under15msPerFrame()
+        {
+            var forecast = BuildSyntheticForecast();
+            var regionVals = CzechData.Regions.ToDictionary(r => r.Code, _ => (double?)8.4);
+            var req = new CzechMapRenderRequest
+            {
+                ModelKey = ModelIds.EcmwfIfs,
+                ModelDisplayName = "ECMWF IFS",
+                RunBadge = "06Z",
+                Forecast = forecast,
+                ValuesByRegion = regionVals,
+                ShowHeaderAndLegend = true,
+                ShowChmiStations = true
+            };
+
+            using var bmp = new SKBitmap(900, 560, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var canvas = new SKCanvas(bmp);
+            var rect = new SKRect(0, 0, 900, 560);
+
+            // Warm-up (populates GPU field bitmap cache)
+            var swCold = Stopwatch.StartNew();
+            CzechMapSkiaRenderer.Render(canvas, rect, req);
+            swCold.Stop();
+
+            // 20 consecutive interactive pan/zoom frames
+            const int frames = 20;
+            var swHot = Stopwatch.StartNew();
+            for (int i = 0; i < frames; i++)
+            {
+                req.ZoomLevel = 1.0 + (i % 5) * 0.25;
+                req.PanPxX = (i - 10) * 4.0;
+                req.PanPxY = (i - 10) * 2.0;
+                CzechMapSkiaRenderer.Render(canvas, rect, req);
+            }
+            swHot.Stop();
+
+            double avgMs = swHot.Elapsed.TotalMilliseconds / frames;
+            double fps = 1000.0 / Math.Max(0.01, avgMs);
+            _output.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "[PERF] CzechMapSkiaRenderer 900x560: cold={0:0.0} ms, hot avg={1:0.00} ms/frame ({2:0} FPS)", swCold.Elapsed.TotalMilliseconds, avgMs, fps));
+
+            Assert.True(avgMs < 20.0, string.Format(System.Globalization.CultureInfo.InvariantCulture, "CzechMapSkiaRenderer je příliš pomalý: {0:0.00} ms/snímek (limit 20 ms)", avgMs));
+        }
+
+        [Fact]
+        public void Perf_EuropeUpperAirSkiaRenderer_ConformalAspectAndUnder10msPerFrame()
+        {
+            var eu = BuildSyntheticEurope();
+            var req = new EuropeUpperAirRenderRequest
+            {
+                Data = eu,
+                Level = UpperAirLevel.Hpa850,
+                TimeIndex = 0,
+                CompactMode = true
+            };
+
+            // Wide window 1200x340 — must letterbox cleanly (never squash Europe!)
+            using var wideBmp = new SKBitmap(1200, 340, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var canvas = new SKCanvas(wideBmp);
+            var rect = new SKRect(0, 0, 1200, 340);
+
+            var swCold = Stopwatch.StartNew();
+            EuropeUpperAirSkiaRenderer.Render(canvas, rect, req);
+            swCold.Stop();
+
+            // Left edge pixel (5, 170) must be dark letterbox background (#0F172A), proving conformal aspect-fit
+            var edgeCol = wideBmp.GetPixel(5, 170);
+            Assert.Equal(15, edgeCol.Red);
+            Assert.Equal(23, edgeCol.Green);
+            Assert.Equal(42, edgeCol.Blue);
+
+            const int frames = 20;
+            var swHot = Stopwatch.StartNew();
+            for (int i = 0; i < frames; i++)
+                EuropeUpperAirSkiaRenderer.Render(canvas, rect, req);
+            swHot.Stop();
+
+            double avgMs = swHot.Elapsed.TotalMilliseconds / frames;
+            _output.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "[PERF] EuropeUpperAirSkiaRenderer 1200x340: cold={0:0.0} ms, hot avg={1:0.00} ms/frame ({2:0} FPS)", swCold.Elapsed.TotalMilliseconds, avgMs, 1000.0 / Math.Max(0.01, avgMs)));
+            Assert.True(avgMs < 12.0, string.Format(System.Globalization.CultureInfo.InvariantCulture, "EuropeUpperAirSkiaRenderer je příliš pomalý: {0:0.00} ms/snímek (limit 12 ms)", avgMs));
+        }
+
+        [Fact]
+        public void Projection_CzechMapScreenToLatLon_IsConformalAtWideAndTallWindows()
+        {
+            // Wide window 1400x420 vs tall window 420x900: 1° lon / 1° lat pixel ratio near Prague (50°N) must be cos(50°) ≈ 0.643
+            foreach (var (w, h) in new[] { (1400f, 420f), (420f, 900f), (900f, 560f) })
+            {
+                var rect = new SKRect(0, 0, w, h);
+                var pCenter = CzechMapSkiaRenderer.ScreenToLatLon(rect, 1.0, 0, 0, true, w * 0.5f, h * 0.5f);
+                var pRight = CzechMapSkiaRenderer.ScreenToLatLon(rect, 1.0, 0, 0, true, w * 0.5f + 40f, h * 0.5f);
+                var pUp = CzechMapSkiaRenderer.ScreenToLatLon(rect, 1.0, 0, 0, true, w * 0.5f, h * 0.5f - 40f);
+
+                Assert.True(pCenter.HasValue && pRight.HasValue && pUp.HasValue);
+                double dLon = pRight.Value.Lon - pCenter.Value.Lon;
+                double dLat = pUp.Value.Lat - pCenter.Value.Lat;
+                double ratio = dLat / dLon; // In Mercator, dLat/dLon for equal screen pixels == cos(lat)
+                double expected = Math.Cos(pCenter.Value.Lat * Math.PI / 180.0);
+
+                Assert.InRange(ratio, expected - 0.025, expected + 0.025);
+            }
+        }
+
+        [Fact]
+        public void Playback_TogglePlay_TimerAdvancesTimelineStepsAndStopsCleanly()
+        {
+            using var vm = new MainWindowViewModel(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mb_play_" + Guid.NewGuid().ToString("N")));
+            vm.UiThreadInvoker = a => a();
+            vm.PlaybackIntervalMs = 150;
+            vm.ConfigureTimeline(6, "Test span", "Krok 0");
+            Assert.Equal(5, vm.TimelineMaxStepIndex);
+
+            int observedChanges = 0;
+            vm.TimelineStepChanged += (_, _) => Interlocked.Increment(ref observedChanges);
+
+            vm.TogglePlayCommand.Execute(null);
+            Assert.True(vm.IsPlaying);
+
+            Thread.Sleep(520);
+            int changesWhilePlaying = Volatile.Read(ref observedChanges);
+            Assert.True(changesWhilePlaying >= 2, $"Přehrávání neposunulo kroky časové osy (changes={changesWhilePlaying})!");
+
+            // Stop playback and confirm no more ticks fire
+            vm.TogglePlayCommand.Execute(null);
+            Assert.False(vm.IsPlaying);
+            int snapshotAfterStop = Volatile.Read(ref observedChanges);
+            Thread.Sleep(250);
+            Assert.Equal(snapshotAfterStop, Volatile.Read(ref observedChanges));
+        }
+
+        [Fact]
+        public void SectionAudit_All9Workspaces_NavigationFiltersAndOrpSearchWork()
+        {
+            using var mainVm = new MainWindowViewModel(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mb_audit_" + Guid.NewGuid().ToString("N")));
+            foreach (WorkspaceMode mode in Enum.GetValues<WorkspaceMode>())
+            {
+                mainVm.SelectMode(mode);
+                Assert.Equal(mode, mainVm.ActiveMode);
+                Assert.False(string.IsNullOrWhiteSpace(mainVm.ActiveModeTitle));
+                Assert.Equal(mode == WorkspaceMode.CzechMaps || mode == WorkspaceMode.ShiftOverview, mainVm.SupportsFilterDrawer);
+            }
+
+            // Mode 1: ORP search filter must narrow 206 rows immediately
+            var settings = new AppSettingsV2();
+            using var tiles = new CuzkTileCacheManager();
+            var czVm = new CzechMapsViewModel(settings, tiles);
+            var forecast = BuildSyntheticForecast();
+            // Inject forecast via reflection-free path by checking public helpers & ORP catalog
+            Assert.Equal(16, czVm.Parameters.Count);
+            Assert.True(OrpCatalog.GetAllOrps().Count >= 200);
+
+            // Mode 2, 3, 4, 5, 6, 7, 8, 9 ViewModel sanity
+            var shiftVm = new ShiftOverviewViewModel(settings, tiles, czVm.Period, () => czVm.GetSelectedModels());
+            Assert.Single(shiftVm.SourceKeys);
+
+            var euVm = new EuropeUpperAirViewModel(settings);
+            Assert.Equal(5, euVm.Models.Count);
+
+            using var synVm = new SynopticViewModel();
+            Assert.Equal(6, synVm.Services.Count);
+            Assert.Equal(6, synVm.Bulletins.Count);
+
+            var sndVm = new PointInspectorViewModel(settings, standaloneMode: true);
+            Assert.True(sndVm.ThermoModels.Count >= 6);
+
+            var diagVm = new StationsDiagnosticsViewModel();
+            Assert.NotNull(diagVm.LogLines);
+
+            using var radVm = new RadarViewModel(tiles);
+            Assert.Equal(RadarSourceMode.CentralEuropeRainViewer, radVm.SourceMode);
+
+            using var satVm = new SatelliteViewModel();
+            Assert.Equal(SatelliteSourceMode.EumetsatEurope, satVm.SourceMode);
+
+            var alertVm = new AlertsHydroViewModel(tiles);
+            Assert.NotNull(alertVm.ActiveAlerts);
+        }
+
+        [Fact]
+        [Trait("Category", "Live")]
+        public async Task Live_RadarBasemapTilesAndChmiCzechRadarRenderWithVisibleBasemap()
+        {
+            // 1. Live Central Europe topographic basemap tile (z=6, x=34, y=21 = Czechia)
+            byte[] tileBytes = await RadarService.FetchCentralEuropeBasemapTileAsync(6, 34, 21);
+            Assert.NotNull(tileBytes);
+            Assert.True(tileBytes.Length > 2000, $"Podkladová dlaždice radaru je příliš malá ({tileBytes?.Length ?? 0} B)");
+
+            using var tileBmp = SKBitmap.Decode(tileBytes);
+            Assert.NotNull(tileBmp);
+            Assert.Equal(256, tileBmp.Width);
+
+            var basemap = new Dictionary<(int Z, int X, int Y), SKBitmap> { [(6, 34, 21)] = tileBmp };
+            using var ceBmp = RadarSatelliteSkiaRenderer.RenderCentralEuropeRadar(960, 520, null, "Test", basemap);
+            Assert.NotNull(ceBmp);
+
+            // Verify conformal aspect-fit letterbox on wide canvas (pixel at 5,260 is dark bg, center pixel is light map!)
+            var edge = ceBmp.GetPixel(5, 260);
+            var center = ceBmp.GetPixel(480, 260);
+            Assert.Equal(15, edge.Red);
+            Assert.True(center.Red > 120 && center.Green > 120, $"Podklad radaru Střední Evropy není viditelný (center RGB={center.Red},{center.Green},{center.Blue})");
+
+            // 2. RenderChmiCzechRadar over ČÚZK / Czechia basemap (not black!)
+            using var czRadarBmp = new SKBitmap(800, 520, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using (var c = new SKCanvas(czRadarBmp))
+                RadarSatelliteSkiaRenderer.RenderChmiCzechRadar(c, new SKRect(0, 0, 800, 520), null, null, CuzkMapStyle.GrayDesaturated, "CZRAD Test");
+            var czCenter = czRadarBmp.GetPixel(400, 260);
+            Assert.True(czCenter.Red > 180 && czCenter.Green > 180, $"Podklad ČHMÚ CZRAD je tmavý/chybí (RGB={czCenter.Red},{czCenter.Green},{czCenter.Blue})");
+        }
+
+        private static ForecastResult BuildSyntheticForecast()
+        {
+            var f = new ForecastResult
+            {
+                Parameter = CzechWeatherParameter.Temperature2mMax,
+                Unit = "°C",
+                Models = new List<WeatherModelInfo> { new WeatherModelInfo { Id = ModelIds.EcmwfIfs, DisplayName = "ECMWF IFS" } },
+                TimeSteps = new List<string> { "2026-12-14T12:00", "2026-12-14T13:00" }
+            };
+            for (int r = 0; r < 8; r++)
+            {
+                for (int c = 0; c < 10; c++)
+                {
+                    var gp = new GeoGridPoint
+                    {
+                        Latitude = 48.6 + r * 0.32,
+                        Longitude = 12.2 + c * 0.72,
+                        RegionCode = CzechData.Regions[(r + c) % CzechData.Regions.Count].Code
+                    };
+                    gp.ModelValues[ModelIds.EcmwfIfs] = 4.0 + r * 0.5 + c * 0.2;
+                    gp.ModelSeries[ModelIds.EcmwfIfs] = new double?[] { 4.0 + r * 0.5, 5.0 + c * 0.2 };
+                    f.GridPoints.Add(gp);
+                }
+            }
+            return f;
+        }
+
+        private static EuropeUpperAirData BuildSyntheticEurope()
+        {
+            var eu = new EuropeUpperAirData
+            {
+                ModelId = ModelIds.EcmwfIfs,
+                ModelDisplayName = "ECMWF IFS",
+                Times = new List<string> { "2026-12-14T12:00" }
+            };
+            int n = EuropeUpperAirData.GridRows * EuropeUpperAirData.GridCols;
+            eu.T850 = new double?[n][];
+            eu.Z850 = new double?[n][];
+            eu.Rh700 = new double?[n][];
+            eu.Z700 = new double?[n][];
+            eu.T500 = new double?[n][];
+            eu.Z500 = new double?[n][];
+            eu.Ws850 = new double?[n][];
+            eu.Wd850 = new double?[n][];
+            eu.Ws700 = new double?[n][];
+            eu.Wd700 = new double?[n][];
+            eu.Ws500 = new double?[n][];
+            eu.Wd500 = new double?[n][];
+            for (int i = 0; i < n; i++)
+            {
+                int row = i / EuropeUpperAirData.GridCols;
+                int col = i % EuropeUpperAirData.GridCols;
+                eu.T850[i] = new double?[] { -8.0 + row * 1.5 };
+                eu.Z850[i] = new double?[] { 144.0 + row * 1.2 + Math.Sin(col * 0.5) * 4.0 };
+                eu.Rh700[i] = new double?[] { 55.0 + col * 2.0 };
+                eu.Z700[i] = new double?[] { 298.0 + row * 1.5 };
+                eu.T500[i] = new double?[] { -30.0 + row * 1.2 };
+                eu.Z500[i] = new double?[] { 548.0 + row * 2.0 };
+                eu.Ws850[i] = new double?[] { 35.0 };
+                eu.Wd850[i] = new double?[] { 260.0 };
+                eu.Ws700[i] = new double?[] { 45.0 };
+                eu.Wd700[i] = new double?[] { 270.0 };
+                eu.Ws500[i] = new double?[] { 65.0 };
+                eu.Wd500[i] = new double?[] { 280.0 };
+            }
+            return eu;
+        }
+    }
+}

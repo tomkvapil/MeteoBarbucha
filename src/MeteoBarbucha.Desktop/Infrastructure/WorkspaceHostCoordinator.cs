@@ -45,9 +45,16 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             Soundings = new PointInspectorViewModel(settings, () => CzechMaps.CurrentForecast, () => _sharedPeriod, () => _mainVm.IsDarkTheme, standaloneMode: true);
             ModalInspector = new PointInspectorViewModel(settings, () => CzechMaps.CurrentForecast, () => _sharedPeriod, () => _mainVm.IsDarkTheme, standaloneMode: false);
             StationsDiagnostics = new StationsDiagnosticsViewModel(() => CzechMaps.LastVerification);
-            Radar = new RadarViewModel();
+            Radar = new RadarViewModel(_tileCache);
             Satellite = new SatelliteViewModel();
             AlertsHydro = new AlertsHydroViewModel(_tileCache);
+
+            // Wire UI-thread dispatcher for live Timeline playback timer
+            _mainVm.UiThreadInvoker = a => Dispatcher.UIThread.Post(a);
+
+            // Background prefetch of official ČÚZK basemap tiles so Mode 1 & Mode 7 show real maps immediately
+            _ = _tileCache.EnsureCzechiaTilesAsync(CzechMaps.BasemapStyle, 8)
+                .ContinueWith(_ => Dispatcher.UIThread.Post(() => CzechMaps.SetSubView(CzechMaps.SubView)));
 
             // Register all 9 workspace views & contextual drawers (Modes 1 & 2 only)
             _mainVm.RegisterWorkspaceContent(WorkspaceMode.CzechMaps, new CzechMapsView(CzechMaps));
@@ -108,11 +115,18 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             void PostStatus(string s) => Dispatcher.UIThread.Post(() => _mainVm.RefreshStatusText = s);
             void PostChmi(string s, bool online) => Dispatcher.UIThread.Post(() => { _mainVm.ChmiStatusText = s; _mainVm.IsChmiOnline = online; });
             void PostTimeline(int steps, string span, string label) => Dispatcher.UIThread.Post(() =>
-                _mainVm.ConfigureTimeline(Math.Max(0, steps - 1), span, label));
+                _mainVm.ConfigureTimeline(Math.Max(1, steps), span, label));
 
             CzechMaps.StatusReported += PostStatus;
             CzechMaps.ChmiStatusUpdated += PostChmi;
             CzechMaps.TimelineUpdated += PostTimeline;
+            CzechMaps.CursorHoverReported += txt => Dispatcher.UIThread.Post(() => _mainVm.CursorReadoutText = txt);
+
+            _mainVm.ThemeChanged += _ =>
+            {
+                Soundings.RebuildIndicesTable();
+                ModalInspector.RebuildIndicesTable();
+            };
 
             ShiftOverview.StatusReported += PostStatus;
             EuropeUpperAir.StatusReported += PostStatus;

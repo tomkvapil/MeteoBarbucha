@@ -277,6 +277,54 @@ namespace MeteoBarbucha.Core.Services
             return list;
         }
 
+        public static async Task<byte[]> FetchCentralEuropeBasemapTileAsync(
+            int z,
+            int x,
+            int y,
+            CancellationToken ct = default,
+            string cacheDirOverride = null,
+            HttpClient httpClientOverride = null)
+        {
+            string cacheDir = Path.Combine(GetRadarCacheDirectory(cacheDirOverride), "basemap_ce");
+            string filePath = Path.Combine(cacheDir, string.Format(CultureInfo.InvariantCulture, "topo_{0}_{1}_{2}.img", z, x, y));
+
+            try
+            {
+                if (File.Exists(filePath))
+                {
+                    var fi = new FileInfo(filePath);
+                    if (fi.Length > 400 && (DateTime.UtcNow - fi.LastWriteTimeUtc) < TimeSpan.FromDays(30))
+                        return File.ReadAllBytes(filePath);
+                }
+            }
+            catch { }
+
+            string[] candidateUrls =
+            {
+                string.Format(CultureInfo.InvariantCulture, "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{0}/{1}/{2}", z, y, x),
+                string.Format(CultureInfo.InvariantCulture, "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{0}/{1}/{2}", z, y, x),
+                string.Format(CultureInfo.InvariantCulture, "https://tile.openstreetmap.org/{0}/{1}/{2}.png", z, x, y)
+            };
+
+            HttpClient client = httpClientOverride ?? OperationalHttp.GetSharedClient();
+            foreach (string url in candidateUrls)
+            {
+                var resp = await OperationalHttp.SendBytesCoreAsync(client, url, ct).ConfigureAwait(false);
+                if (resp.Bytes != null && resp.Bytes.Length > 400)
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(cacheDir);
+                        File.WriteAllBytes(filePath, resp.Bytes);
+                    }
+                    catch { }
+                    return resp.Bytes;
+                }
+            }
+
+            return null;
+        }
+
         public static async Task<byte[]> FetchRainViewerTileAsync(
             RainViewerFrame frame,
             int z,

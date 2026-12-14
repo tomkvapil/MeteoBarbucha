@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Physics;
@@ -20,6 +23,8 @@ namespace MeteoBarbucha.Rendering
         public IReadOnlyDictionary<(int Z, int X, int Y), SKBitmap> BasemapTiles { get; set; }
         public int TileZoom { get; set; } = 8;
         public double ZoomLevel { get; set; } = 1.0;
+        public double PanPxX { get; set; }
+        public double PanPxY { get; set; }
         public double PanOffsetLon { get; set; }
         public double PanOffsetLat { get; set; }
         public bool ShowChmiStations { get; set; } = true;
@@ -60,6 +65,157 @@ namespace MeteoBarbucha.Rendering
             0f,    0f,    0f,    1f, 0f
         });
 
+        private static readonly ConcurrentDictionary<string, SKBitmap> FieldBitmapCache = new();
+        private const int MaxFieldCacheEntries = 48;
+        private const double FieldMinLon = 11.95;
+        private const double FieldMaxLon = 19.00;
+        private const double FieldMinLat = 48.45;
+        private const double FieldMaxLat = 51.12;
+        private const int FieldRasterW = 240;
+        private const int FieldRasterH = 128;
+
+        // Pre-projected static Mercator geometries (built ONCE per process -> zero Math.Log/SKPath allocations per frame!)
+        private static readonly Lazy<SKPath> StaticKrajeMercatorPath = new(BuildStaticKrajeMercatorPath);
+        private static readonly Lazy<SKPath> StaticOrpMercatorPath = new(BuildStaticOrpMercatorPath);
+        private static readonly Lazy<SKPath> StaticNeighborBordersMercatorPath = new(BuildStaticNeighborBordersMercatorPath);
+        private static readonly Lazy<byte[]> StaticCzechiaRasterMask = new(BuildStaticCzechiaRasterMask);
+
+        private static SKPath BuildStaticKrajeMercatorPath()
+        {
+            var path = new SKPath();
+            if (CzechGeoData.KrajePolygons == null) return path;
+            for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
+            {
+                var poly = CzechGeoData.KrajePolygons[i];
+                if (poly == null || poly.Length < 6) continue;
+                for (int k = 0; k < poly.Length - 1; k += 2)
+                {
+                    float mx = (float)(poly[k] * Math.PI / 180.0);
+                    float my = (float)(-ColorRamps.MercatorY(poly[k + 1]));
+                    if (k == 0) path.MoveTo(mx, my); else path.LineTo(mx, my);
+                }
+                path.Close();
+            }
+            return path;
+        }
+
+        private static SKPath BuildStaticOrpMercatorPath()
+        {
+            var path = new SKPath();
+            if (CzechGeoData.OrpPolygons == null) return path;
+            for (int i = 0; i < CzechGeoData.OrpPolygons.Length; i++)
+            {
+                var poly = CzechGeoData.OrpPolygons[i];
+                if (poly == null || poly.Length < 6) continue;
+                for (int k = 0; k < poly.Length - 1; k += 2)
+                {
+                    float mx = (float)(poly[k] * Math.PI / 180.0);
+                    float my = (float)(-ColorRamps.MercatorY(poly[k + 1]));
+                    if (k == 0) path.MoveTo(mx, my); else path.LineTo(mx, my);
+                }
+                path.Close();
+            }
+            return path;
+        }
+
+        private static SKPath BuildStaticNeighborBordersMercatorPath()
+        {
+            var path = new SKPath();
+            if (EuropeGeoData.Borders == null) return path;
+            for (int i = 0; i < EuropeGeoData.Borders.Length; i++)
+            {
+                var line = EuropeGeoData.Borders[i];
+                if (line == null || line.Length < 4) continue;
+                bool anyInView = false;
+                for (int k = 0; k < line.Length - 1; k += 2)
+                {
+                    if (line[k] >= 9.5 && line[k] <= 21.5 && line[k + 1] >= 46.8 && line[k + 1] <= 52.8)
+                    {
+                        anyInView = true;
+                        break;
+                    }
+                }
+                if (!anyInView) continue;
+                for (int k = 0; k < line.Length - 1; k += 2)
+                {
+                    float mx = (float)(line[k] * Math.PI / 180.0);
+                    float my = (float)(-ColorRamps.MercatorY(line[k + 1]));
+                    if (k == 0) path.MoveTo(mx, my); else path.LineTo(mx, my);
+                }
+            }
+            return path;
+        }
+
+        private static byte[] BuildStaticCzechiaRasterMask()
+        {
+            var mask = new byte[FieldRasterW * FieldRasterH];
+            double xMinM = FieldMinLon * Math.PI / 180.0;
+            double xMaxM = FieldMaxLon * Math.PI / 180.0;
+            double yMinM = ColorRamps.MercatorY(FieldMinLat);
+            double yMaxM = ColorRamps.MercatorY(FieldMaxLat);
+
+            using var bmp = new SKBitmap(FieldRasterW, FieldRasterH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using (var c = new SKCanvas(bmp))
+            {
+                c.Clear(SKColors.Transparent);
+                float sx = (float)(FieldRasterW / (xMaxM - xMinM));
+                float sy = (float)(FieldRasterH / (yMaxM - yMinM));
+                var mat = SKMatrix.CreateScale(sx, sy);
+                mat = SKMatrix.Concat(mat, SKMatrix.CreateTranslation((float)-xMinM, (float)yMaxM));
+                c.Concat(mat);
+                using var fill = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Fill, IsAntialias = true };
+                c.DrawPath(StaticKrajeMercatorPath.Value, fill);
+            }
+
+            var raw = new int[FieldRasterW * FieldRasterH];
+            Marshal.Copy(bmp.GetPixels(), raw, 0, raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+                mask[i] = (byte)((raw[i] >> 24) & 0xFF);
+            return mask;
+        }
+
+        public static void ClearFieldCache()
+        {
+            foreach (var kv in FieldBitmapCache)
+            {
+                if (FieldBitmapCache.TryRemove(kv.Key, out var bmp))
+                {
+                    try { bmp?.Dispose(); } catch { }
+                }
+            }
+        }
+
+        public static GeoPoint? ScreenToLatLon(
+            SKRect bounds,
+            double zoomLevel,
+            double panPxX,
+            double panPxY,
+            bool showHeaderAndLegend,
+            float screenX,
+            float screenY)
+        {
+            float headerH = showHeaderAndLegend ? 32f : 0f;
+            float legendH = showHeaderAndLegend ? 30f : 0f;
+            var mapRect = new SKRect(bounds.Left, bounds.Top + headerH, bounds.Right, bounds.Bottom - legendH);
+            if (mapRect.Height < 16) mapRect = bounds;
+            if (!mapRect.Contains(screenX, screenY)) return null;
+
+            double xMinM = ViewMinLon * Math.PI / 180.0;
+            double xMaxM = ViewMaxLon * Math.PI / 180.0;
+            double yMinM = ColorRamps.MercatorY(ViewMinLat);
+            double yMaxM = ColorRamps.MercatorY(ViewMaxLat);
+            double zoom = Math.Max(1.0, Math.Min(8.0, zoomLevel));
+            double scale = Math.Min((mapRect.Width - 6.0) / (xMaxM - xMinM), (mapRect.Height - 6.0) / (yMaxM - yMinM)) * zoom;
+            double cxM = ((ViewMinLon + ViewMaxLon) * 0.5) * Math.PI / 180.0;
+            double cyM = ColorRamps.MercatorY((ViewMinLat + ViewMaxLat) * 0.5);
+
+            double lon = ((screenX - (mapRect.MidX + panPxX)) / scale + cxM) * 180.0 / Math.PI;
+            double my = cyM - (screenY - (mapRect.MidY + panPxY)) / scale;
+            double lat = ColorRamps.InverseMercatorY(my);
+            if (lon < 10.5 || lon > 20.5 || lat < 47.5 || lat > 52.0) return null;
+            return new GeoPoint((float)lon, (float)lat);
+        }
+
         public static SKBitmap RenderToBitmap(int width, int height, CzechMapRenderRequest req)
         {
             int w = Math.Max(64, width);
@@ -95,20 +251,14 @@ namespace MeteoBarbucha.Rendering
             double scale = Math.Min((mapRect.Width - 6.0) / spanX, (mapRect.Height - 6.0) / spanY) * zoom;
             double cxM = ((ViewMinLon + ViewMaxLon) * 0.5 + req.PanOffsetLon) * Math.PI / 180.0;
             double cyM = ColorRamps.MercatorY((ViewMinLat + ViewMaxLat) * 0.5 + req.PanOffsetLat);
+            double originX = mapRect.MidX + req.PanPxX;
+            double originY = mapRect.MidY + req.PanPxY;
 
             SKPoint Project(double lon, double lat)
             {
-                float px = (float)(mapRect.MidX + (lon * Math.PI / 180.0 - cxM) * scale);
-                float py = (float)(mapRect.MidY - (ColorRamps.MercatorY(lat) - cyM) * scale);
+                float px = (float)(originX + (lon * Math.PI / 180.0 - cxM) * scale);
+                float py = (float)(originY - (ColorRamps.MercatorY(lat) - cyM) * scale);
                 return new SKPoint(px, py);
-            }
-
-            (double Lon, double Lat) Unproject(float px, float py)
-            {
-                double lon = ((px - mapRect.MidX) / scale + cxM) * 180.0 / Math.PI;
-                double my = cyM - (py - mapRect.MidY) / scale;
-                double lat = ColorRamps.InverseMercatorY(my);
-                return (lon, lat);
             }
 
             canvas.Save();
@@ -153,62 +303,70 @@ namespace MeteoBarbucha.Rendering
                 }
             }
 
-            // 2. Surrounding countries borders & subtle labels (Natural Earth 1:50m)
-            DrawSurroundingCountries(canvas, mapRect, Project);
+            // Build single affine transform from Mercator (xM, -yM) to screen pixels
+            var mercToScreen = SKMatrix.CreateTranslation((float)originX, (float)originY);
+            mercToScreen = SKMatrix.Concat(mercToScreen, SKMatrix.CreateScale((float)scale, (float)scale));
+            mercToScreen = SKMatrix.Concat(mercToScreen, SKMatrix.CreateTranslation((float)-cxM, (float)cyM));
+            float invScale = (float)(1.0 / Math.Max(1.0, scale));
 
-            // 3. Build Czechia 14 Kraje paths
-            var krajePaths = BuildKrajePaths(Project);
+            // 2. Surrounding countries borders (single pre-projected SKPath) & subtle labels
+            canvas.Save();
+            canvas.Concat(mercToScreen);
+            using (var borderPaint = new SKPaint
+            {
+                Color = new SKColor(71, 85, 105, 130),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.1f * invScale,
+                PathEffect = SKPathEffect.CreateDash(new[] { 5f * invScale, 3.5f * invScale }, 0),
+                IsAntialias = true
+            })
+            {
+                canvas.DrawPath(StaticNeighborBordersMercatorPath.Value, borderPaint);
+            }
 
-            // Soft white under-fill if offline (no ČÚZK tiles)
+            // 3. Soft white under-fill if offline (no ČÚZK tiles)
             if (!drewTiles)
             {
                 using var czBase = new SKPaint { Color = new SKColor(250, 252, 254), Style = SKPaintStyle.Fill, IsAntialias = true };
-                foreach (var p in krajePaths) canvas.DrawPath(p, czBase);
+                canvas.DrawPath(StaticKrajeMercatorPath.Value, czBase);
             }
+            canvas.Restore();
 
-            // 4. Translucent smooth IDW meteorological field clipped inside Czechia
+            DrawNeighborLabelsOnly(canvas, mapRect, Project);
+
+            // 4. Pre-masked translucent smooth IDW meteorological field (single GPU DrawImage, zero ClipPath!)
             if (req.Forecast != null && !string.IsNullOrEmpty(req.ModelKey))
             {
-                DrawMeteorologicalField(canvas, mapRect, krajePaths, req, Unproject, drewTiles);
+                DrawMeteorologicalField(canvas, req, Project, drewTiles);
             }
 
-            // 5. Progressive ORP vector borders when zoomed >= 1.6x
-            if (zoom >= 1.6 && CzechGeoData.OrpPolygons != null)
+            // 5 & 6. Progressive 206 ORP vector borders (zoom >= 1.6x) + crisp 14 Kraje borders via single GPU matrix
+            canvas.Save();
+            canvas.Concat(mercToScreen);
+            if (zoom >= 1.6)
             {
                 using var orpBorder = new SKPaint
                 {
                     Color = new SKColor(51, 65, 85, zoom >= 2.2 ? (byte)110 : (byte)75),
                     Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 0.75f,
+                    StrokeWidth = 0.75f * invScale,
                     IsAntialias = true
                 };
-                for (int i = 0; i < CzechGeoData.OrpPolygons.Length; i++)
-                {
-                    var poly = CzechGeoData.OrpPolygons[i];
-                    if (poly == null || poly.Length < 6) continue;
-                    using var path = new SKPath();
-                    for (int k = 0; k < poly.Length - 1; k += 2)
-                    {
-                        var pt = Project(poly[k], poly[k + 1]);
-                        if (k == 0) path.MoveTo(pt); else path.LineTo(pt);
-                    }
-                    path.Close();
-                    canvas.DrawPath(path, orpBorder);
-                }
+                canvas.DrawPath(StaticOrpMercatorPath.Value, orpBorder);
             }
 
-            // 6. Crisp 14 Kraje borders
             using (var krajStroke = new SKPaint
             {
                 Color = new SKColor(30, 41, 59, 165),
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.25f,
+                StrokeWidth = 1.25f * invScale,
                 StrokeJoin = SKStrokeJoin.Round,
                 IsAntialias = true
             })
             {
-                foreach (var p in krajePaths) canvas.DrawPath(p, krajStroke);
+                canvas.DrawPath(StaticKrajeMercatorPath.Value, krajStroke);
             }
+            canvas.Restore();
 
             // 7. Regional value badges (Prague ri==0 -> PH, SC pill offset per #4 item 12) & progressive towns
             var placedRects = new List<SKRect>();
@@ -233,7 +391,6 @@ namespace MeteoBarbucha.Rendering
             }
 
             canvas.Restore(); // end mapRect clip
-            foreach (var p in krajePaths) p.Dispose();
 
             // 9. Optional header & calibrated colorbar legend
             if (req.ShowHeaderAndLegend)
@@ -243,58 +400,8 @@ namespace MeteoBarbucha.Rendering
             }
         }
 
-        private static List<SKPath> BuildKrajePaths(Func<double, double, SKPoint> project)
+        private static void DrawNeighborLabelsOnly(SKCanvas canvas, SKRect mapRect, Func<double, double, SKPoint> project)
         {
-            var list = new List<SKPath>(CzechGeoData.KrajePolygons.Length);
-            for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
-            {
-                var poly = CzechGeoData.KrajePolygons[i];
-                var path = new SKPath();
-                if (poly != null && poly.Length >= 6)
-                {
-                    for (int k = 0; k < poly.Length - 1; k += 2)
-                    {
-                        var pt = project(poly[k], poly[k + 1]);
-                        if (k == 0) path.MoveTo(pt); else path.LineTo(pt);
-                    }
-                    path.Close();
-                }
-                list.Add(path);
-            }
-            return list;
-        }
-
-        private static void DrawSurroundingCountries(SKCanvas canvas, SKRect mapRect, Func<double, double, SKPoint> project)
-        {
-            using var borderPaint = new SKPaint
-            {
-                Color = new SKColor(71, 85, 105, 130),
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 1.1f,
-                PathEffect = SKPathEffect.CreateDash(new[] { 5f, 3.5f }, 0),
-                IsAntialias = true
-            };
-
-            if (EuropeGeoData.Borders != null)
-            {
-                for (int i = 0; i < EuropeGeoData.Borders.Length; i++)
-                {
-                    var line = EuropeGeoData.Borders[i];
-                    if (line == null || line.Length < 4) continue;
-                    using var path = new SKPath();
-                    bool anyInView = false;
-                    for (int k = 0; k < line.Length - 1; k += 2)
-                    {
-                        double lon = line[k];
-                        double lat = line[k + 1];
-                        if (lon >= 9.5 && lon <= 21.5 && lat >= 46.8 && lat <= 52.8) anyInView = true;
-                        var pt = project(lon, lat);
-                        if (k == 0) path.MoveTo(pt); else path.LineTo(pt);
-                    }
-                    if (anyInView) canvas.DrawPath(path, borderPaint);
-                }
-            }
-
             using var countryFont = new SKFont(SKTypeface.Default, 10f) { Embolden = true };
             using var cityFont = new SKFont(SKTypeface.Default, 9.5f);
             using var dotPaint = new SKPaint { Color = new SKColor(71, 85, 105, 165), Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -319,67 +426,118 @@ namespace MeteoBarbucha.Rendering
 
         private static void DrawMeteorologicalField(
             SKCanvas canvas,
-            SKRect mapRect,
-            List<SKPath> krajePaths,
             CzechMapRenderRequest req,
-            Func<float, float, (double Lon, double Lat)> unproject,
+            Func<double, double, SKPoint> project,
             bool hasCuzkBasemap)
         {
             var f = req.Forecast;
+            if (f?.GridPoints == null || f.GridPoints.Count == 0) return;
+
+            SKBitmap fieldBmp = GetOrBuildFieldBitmap(f, req.ModelKey, hasCuzkBasemap);
+            if (fieldBmp == null || fieldBmp.Handle == IntPtr.Zero) return;
+
+            var tl = project(FieldMinLon, FieldMaxLat);
+            var br = project(FieldMaxLon, FieldMinLat);
+            var dst = new SKRect(tl.X, tl.Y, br.X, br.Y);
+
+            using var paint = new SKPaint
+            {
+                IsAntialias = true,
+                BlendMode = hasCuzkBasemap ? SKBlendMode.Multiply : SKBlendMode.SrcOver
+            };
+            using var img = SKImage.FromBitmap(fieldBmp);
+            if (img != null)
+            {
+                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
+                canvas.DrawImage(img, dst, sampling, paint);
+            }
+        }
+
+        private static SKBitmap GetOrBuildFieldBitmap(ForecastResult f, string modelKey, bool hasCuzkBasemap)
+        {
+            string cacheKey = string.Concat(
+                RuntimeHelpers.GetHashCode(f).ToString(CultureInfo.InvariantCulture), "|",
+                modelKey, "|",
+                f.SelectedTimeStepIndex.ToString(CultureInfo.InvariantCulture), "|",
+                ((int)f.ActiveComparisonMode).ToString(CultureInfo.InvariantCulture), "|",
+                f.ReferenceModelId ?? "", "|",
+                f.RollingWindowHours.ToString(CultureInfo.InvariantCulture), "|",
+                f.WindInMs ? "1" : "0", "|",
+                hasCuzkBasemap ? "1" : "0");
+
+            if (FieldBitmapCache.TryGetValue(cacheKey, out var cached) && cached != null && cached.Handle != IntPtr.Zero)
+                return cached;
+
             var pts = f.GridPoints;
-            if (pts == null || pts.Count == 0) return;
-
-            bool isAgreement = req.ModelKey == EnsembleStats.KeyAgreement;
-            bool isDelta = f.ActiveComparisonMode != ComparisonMode.StandardValues &&
-                           !isAgreement &&
-                           req.ModelKey != EnsembleStats.KeySpread;
-
-            // Pre-extract valid (lon, lat, val) points
             var samples = new List<(double Lon, double Lat, double Val)>(pts.Count);
             for (int i = 0; i < pts.Count; i++)
             {
-                double? v = WeatherService.GetEffectiveGridPointValue(f, pts[i], req.ModelKey, f.SelectedTimeStepIndex);
+                double? v = WeatherService.GetEffectiveGridPointValue(f, pts[i], modelKey, f.SelectedTimeStepIndex);
                 if (v.HasValue && !double.IsNaN(v.Value))
                     samples.Add((pts[i].Longitude, pts[i].Latitude, v.Value));
             }
-            if (samples.Count == 0) return;
+            if (samples.Count == 0) return null;
 
-            using var clipPath = new SKPath();
-            foreach (var p in krajePaths) clipPath.AddPath(p);
-
-            canvas.Save();
-            canvas.ClipPath(clipPath, antialias: true);
-
-            int step = Math.Max(3, (int)Math.Round(Math.Min(mapRect.Width, mapRect.Height) / 140.0));
-            byte alpha = hasCuzkBasemap ? (byte)155 : (byte)228;
-            using var cellPaint = new SKPaint
-            {
-                Style = SKPaintStyle.Fill,
-                BlendMode = hasCuzkBasemap ? SKBlendMode.Multiply : SKBlendMode.SrcOver
-            };
-
+            bool isAgreement = modelKey == EnsembleStats.KeyAgreement;
+            bool isDelta = f.ActiveComparisonMode != ComparisonMode.StandardValues &&
+                           !isAgreement &&
+                           modelKey != EnsembleStats.KeySpread;
             bool isCategorical = f.Parameter == CzechWeatherParameter.SignificantWeather ||
                                  f.Parameter == CzechWeatherParameter.WinterRoadIndex;
+            byte alpha = hasCuzkBasemap ? (byte)162 : (byte)230;
 
-            for (float py = mapRect.Top; py < mapRect.Bottom; py += step)
+            double xMinM = FieldMinLon * Math.PI / 180.0;
+            double xMaxM = FieldMaxLon * Math.PI / 180.0;
+            double yMinM = ColorRamps.MercatorY(FieldMinLat);
+            double yMaxM = ColorRamps.MercatorY(FieldMaxLat);
+
+            // Precompute Mercator-aligned lon/lat lookup tables (zero trig in inner loop!)
+            var lons = new double[FieldRasterW];
+            for (int x = 0; x < FieldRasterW; x++)
+                lons[x] = (xMinM + (x + 0.5) / FieldRasterW * (xMaxM - xMinM)) * 180.0 / Math.PI;
+
+            var lats = new double[FieldRasterH];
+            for (int y = 0; y < FieldRasterH; y++)
             {
-                for (float px = mapRect.Left; px < mapRect.Right; px += step)
-                {
-                    var (lon, lat) = unproject(px + step * 0.5f, py + step * 0.5f);
-                    if (lon < 11.95 || lon > 19.00 || lat < 48.45 || lat > 51.12) continue;
+                double my = yMaxM - (y + 0.5) / FieldRasterH * (yMaxM - yMinM);
+                lats[y] = ColorRamps.InverseMercatorY(my);
+            }
 
+            int nSamples = samples.Count;
+            var sLon = new double[nSamples];
+            var sLat = new double[nSamples];
+            var sVal = new double[nSamples];
+            for (int i = 0; i < nSamples; i++)
+            {
+                sLon[i] = samples[i].Lon;
+                sLat[i] = samples[i].Lat;
+                sVal[i] = samples[i].Val;
+            }
+
+            byte[] mask = StaticCzechiaRasterMask.Value;
+            var pixels = new int[FieldRasterW * FieldRasterH];
+            for (int y = 0; y < FieldRasterH; y++)
+            {
+                double lat = lats[y];
+                int rowOff = y * FieldRasterW;
+                for (int x = 0; x < FieldRasterW; x++)
+                {
+                    byte mAlpha = mask[rowOff + x];
+                    if (mAlpha == 0) continue;
+
+                    double lon = lons[x];
                     double num = 0, den = 0;
                     double bestD2 = double.MaxValue;
                     double nearestVal = 0;
-                    for (int i = 0; i < samples.Count; i++)
+                    for (int i = 0; i < nSamples; i++)
                     {
-                        double dLon = (lon - samples[i].Lon) * 0.646;
-                        double dLat = lat - samples[i].Lat;
+                        double dLon = (lon - sLon[i]) * 0.646;
+                        double dLat = lat - sLat[i];
                         double d2 = dLon * dLon + dLat * dLat;
-                        if (d2 < bestD2) { bestD2 = d2; nearestVal = samples[i].Val; }
-                        if (d2 < 1e-6) { num = samples[i].Val; den = 1.0; break; }
+                        if (d2 < bestD2) { bestD2 = d2; nearestVal = sVal[i]; }
+                        if (d2 < 1e-6) { num = sVal[i]; den = 1.0; break; }
                         double w = 1.0 / (d2 * d2);
-                        num += w * samples[i].Val;
+                        num += w * sVal[i];
                         den += w;
                     }
                     double val = (isCategorical || den <= 0) ? nearestVal : num / den;
@@ -390,12 +548,22 @@ namespace MeteoBarbucha.Rendering
                             ? ColorRamps.SampleDeltaColor(val)
                             : ColorRamps.SampleParameterColor(f.Parameter, val, f.WindInMs);
 
-                    cellPaint.Color = c.WithAlpha(alpha);
-                    canvas.DrawRect(px, py, step + 0.6f, step + 0.6f, cellPaint);
+                    // Premultiplied BGRA8888 modulated by antialiased Czechia border mask
+                    int a = (alpha * mAlpha + 127) / 255;
+                    int r = (c.Red * a + 127) / 255;
+                    int g = (c.Green * a + 127) / 255;
+                    int b = (c.Blue * a + 127) / 255;
+                    pixels[rowOff + x] = (a << 24) | (r << 16) | (g << 8) | b;
                 }
             }
 
-            canvas.Restore();
+            var bmp = new SKBitmap(FieldRasterW, FieldRasterH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            Marshal.Copy(pixels, 0, bmp.GetPixels(), pixels.Length);
+
+            if (FieldBitmapCache.Count >= MaxFieldCacheEntries)
+                ClearFieldCache();
+
+            return FieldBitmapCache.GetOrAdd(cacheKey, bmp);
         }
 
         private static void DrawRegionAndTownLabels(

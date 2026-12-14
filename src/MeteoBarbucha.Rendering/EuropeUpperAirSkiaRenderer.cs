@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Services;
 using SkiaSharp;
@@ -31,16 +35,79 @@ namespace MeteoBarbucha.Rendering
     {
         private const int ContourRows = 88;
         private const int ContourCols = 124;
+        private static readonly ConcurrentDictionary<string, SKBitmap> RenderedFrameCache = new();
+        private const int MaxCachedFrames = 36;
+
+        public static void ClearCache()
+        {
+            foreach (var kv in RenderedFrameCache)
+            {
+                if (RenderedFrameCache.TryRemove(kv.Key, out var bmp))
+                {
+                    try { bmp?.Dispose(); } catch { }
+                }
+            }
+        }
 
         public static SKBitmap RenderToBitmap(int width, int height, EuropeUpperAirRenderRequest req)
         {
             var bmp = new SKBitmap(Math.Max(64, width), Math.Max(64, height), SKColorType.Bgra8888, SKAlphaType.Premul);
             using var canvas = new SKCanvas(bmp);
-            Render(canvas, new SKRect(0, 0, bmp.Width, bmp.Height), req);
+            RenderInternal(canvas, new SKRect(0, 0, bmp.Width, bmp.Height), req);
             return bmp;
         }
 
+        /// <summary>
+        /// High-performance cached entry point: renders each (model, level, timeIndex) once at conformal
+        /// Web Mercator resolution into an SKBitmap cache and blits via GPU in <1 ms on pan/zoom/scroll.
+        /// </summary>
         public static void Render(SKCanvas canvas, SKRect bounds, EuropeUpperAirRenderRequest req)
+        {
+            if (canvas == null || bounds.Width < 24 || bounds.Height < 24) return;
+            using (var bg = new SKPaint { Color = new SKColor(15, 23, 42), Style = SKPaintStyle.Fill })
+                canvas.DrawRect(bounds, bg);
+
+            if (req?.Data == null || req.Data.Times == null || req.Data.Times.Count == 0)
+                return;
+
+            int ti = Math.Max(0, Math.Min(req.Data.Times.Count - 1, req.TimeIndex));
+            string cacheKey = string.Concat(
+                RuntimeHelpers.GetHashCode(req.Data).ToString(CultureInfo.InvariantCulture), "|",
+                ((int)req.Level).ToString(CultureInfo.InvariantCulture), "|",
+                ti.ToString(CultureInfo.InvariantCulture), "|",
+                req.CompactMode ? "C" : "F");
+
+            if (!RenderedFrameCache.TryGetValue(cacheKey, out var cached) || cached == null || cached.Handle == IntPtr.Zero)
+            {
+                int cw = req.CompactMode ? 620 : 960;
+                int ch = req.CompactMode ? 454 : 684; // Matches exact conformal Mercator aspect + header/legend
+                var fresh = RenderToBitmap(cw, ch, req);
+                if (RenderedFrameCache.Count >= MaxCachedFrames)
+                    ClearCache();
+                cached = RenderedFrameCache.GetOrAdd(cacheKey, fresh);
+                if (!ReferenceEquals(cached, fresh))
+                    fresh.Dispose();
+            }
+
+            // Strict aspect-fit so Europe is NEVER stretched or squashed!
+            float scale = Math.Min(bounds.Width / cached.Width, bounds.Height / cached.Height);
+            float dw = cached.Width * scale;
+            float dh = cached.Height * scale;
+            var dst = new SKRect(
+                bounds.Left + (bounds.Width - dw) * 0.5f,
+                bounds.Top + (bounds.Height - dh) * 0.5f,
+                bounds.Left + (bounds.Width + dw) * 0.5f,
+                bounds.Top + (bounds.Height + dh) * 0.5f);
+
+            using var img = SKImage.FromBitmap(cached);
+            if (img != null)
+            {
+                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+                canvas.DrawImage(img, dst, sampling);
+            }
+        }
+
+        private static void RenderInternal(SKCanvas canvas, SKRect bounds, EuropeUpperAirRenderRequest req)
         {
             if (canvas == null || bounds.Width < 24 || bounds.Height < 24) return;
             using (var bg = new SKPaint { Color = new SKColor(15, 23, 42), Style = SKPaintStyle.Fill })
@@ -52,25 +119,33 @@ namespace MeteoBarbucha.Rendering
             int ti = Math.Max(0, Math.Min(req.Data.Times.Count - 1, req.TimeIndex));
             float headerH = req.CompactMode ? 24f : 30f;
             float legendH = req.CompactMode ? 24f : 28f;
-            var mapRect = new SKRect(bounds.Left, bounds.Top + headerH, bounds.Right, bounds.Bottom - legendH);
+            var availRect = new SKRect(bounds.Left, bounds.Top + headerH, bounds.Right, bounds.Bottom - legendH);
 
             double xMin = EuropeUpperAirData.MinLon * Math.PI / 180.0;
             double xMax = EuropeUpperAirData.MaxLon * Math.PI / 180.0;
             double yMin = ColorRamps.MercatorY(EuropeUpperAirData.MinLat);
             double yMax = ColorRamps.MercatorY(EuropeUpperAirData.MaxLat);
 
+            // Conformal Web Mercator aspect-fit rectangle (1:1 scale in Mercator meters — never squashed!)
+            double conformalAspect = (xMax - xMin) / (yMax - yMin);
+            float fitW = availRect.Width;
+            float fitH = (float)(fitW / conformalAspect);
+            if (fitH > availRect.Height)
+            {
+                fitH = availRect.Height;
+                fitW = (float)(fitH * conformalAspect);
+            }
+            var mapRect = new SKRect(
+                availRect.Left + (availRect.Width - fitW) * 0.5f,
+                availRect.Top + (availRect.Height - fitH) * 0.5f,
+                availRect.Left + (availRect.Width + fitW) * 0.5f,
+                availRect.Top + (availRect.Height + fitH) * 0.5f);
+
             SKPoint Project(double lon, double lat)
             {
                 float px = (float)(mapRect.Left + (lon * Math.PI / 180.0 - xMin) / (xMax - xMin) * mapRect.Width);
                 float py = (float)(mapRect.Top + (yMax - ColorRamps.MercatorY(lat)) / (yMax - yMin) * mapRect.Height);
                 return new SKPoint(px, py);
-            }
-
-            (double Lon, double Lat) Unproject(float px, float py)
-            {
-                double lon = (xMin + (px - mapRect.Left) / mapRect.Width * (xMax - xMin)) * 180.0 / Math.PI;
-                double my = yMax - (py - mapRect.Top) / mapRect.Height * (yMax - yMin);
-                return (lon, ColorRamps.InverseMercatorY(my));
             }
 
             double?[][] scalarSrc = req.Level == UpperAirLevel.Hpa850 ? req.Data.T850
@@ -88,28 +163,41 @@ namespace MeteoBarbucha.Rendering
             canvas.Save();
             canvas.ClipRect(mapRect);
 
-            // 1. Smooth Catmull-Rom 2D bicubic scalar field (RH700 strictly clamped [0, 100])
-            int step = req.CompactMode ? 4 : 3;
-            using (var cellPaint = new SKPaint { Style = SKPaintStyle.Fill })
-            {
-                for (float py = mapRect.Top; py < mapRect.Bottom; py += step)
-                {
-                    for (float px = mapRect.Left; px < mapRect.Right; px += step)
-                    {
-                        var (lon, lat) = Unproject(px + step * 0.5f, py + step * 0.5f);
-                        double v = SampleBicubic(scalarSlice, lat, lon);
-                        if (double.IsNaN(v)) continue;
-                        if (req.Level == UpperAirLevel.Hpa700)
-                            v = Math.Max(0.0, Math.Min(100.0, v));
+            // 1. Fast pixel-buffer Catmull-Rom 2D bicubic scalar field (RH700 strictly clamped [0, 100])
+            int fw = 220, fh = 155;
+            var pxBuf = new int[fw * fh];
+            var lons = new double[fw];
+            for (int x = 0; x < fw; x++)
+                lons[x] = (xMin + (x + 0.5) / fw * (xMax - xMin)) * 180.0 / Math.PI;
+            var lats = new double[fh];
+            for (int y = 0; y < fh; y++)
+                lats[y] = ColorRamps.InverseMercatorY(yMax - (y + 0.5) / fh * (yMax - yMin));
 
-                        cellPaint.Color = req.Level == UpperAirLevel.Hpa850
-                            ? ColorRamps.SampleEuropeTemp850(v)
-                            : req.Level == UpperAirLevel.Hpa700
-                                ? ColorRamps.SampleEuropeRh700(v)
-                                : ColorRamps.SampleEuropeTemp500(v);
-                        canvas.DrawRect(px, py, step + 0.6f, step + 0.6f, cellPaint);
-                    }
+            for (int y = 0; y < fh; y++)
+            {
+                double lat = lats[y];
+                int rowOff = y * fw;
+                for (int x = 0; x < fw; x++)
+                {
+                    double v = SampleBicubic(scalarSlice, lat, lons[x]);
+                    if (double.IsNaN(v)) { pxBuf[rowOff + x] = unchecked((int)0xFF0F172A); continue; }
+                    if (req.Level == UpperAirLevel.Hpa700)
+                        v = Math.Max(0.0, Math.Min(100.0, v));
+
+                    SKColor c = req.Level == UpperAirLevel.Hpa850
+                        ? ColorRamps.SampleEuropeTemp850(v)
+                        : req.Level == UpperAirLevel.Hpa700
+                            ? ColorRamps.SampleEuropeRh700(v)
+                            : ColorRamps.SampleEuropeTemp500(v);
+                    pxBuf[rowOff + x] = (255 << 24) | (c.Red << 16) | (c.Green << 8) | c.Blue;
                 }
+            }
+            using (var fieldBmp = new SKBitmap(fw, fh, SKColorType.Bgra8888, SKAlphaType.Premul))
+            {
+                Marshal.Copy(pxBuf, 0, fieldBmp.GetPixels(), pxBuf.Length);
+                using var fieldImg = SKImage.FromBitmap(fieldBmp);
+                if (fieldImg != null)
+                    canvas.DrawImage(fieldImg, mapRect, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None));
             }
 
             // 2. Natural Earth 1:50m European coastlines, international borders & red Czechia

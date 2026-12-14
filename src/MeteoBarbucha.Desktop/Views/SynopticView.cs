@@ -66,6 +66,7 @@ namespace MeteoBarbucha.Desktop.Views
 
             // Collapsible right panel with 6 live text bulletins
             var bStack = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*"), RowSpacing = 6 };
+            var bHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 6 };
             var cmbBul = new ComboBox
             {
                 ItemsSource = _vm.Bulletins,
@@ -80,6 +81,20 @@ namespace MeteoBarbucha.Desktop.Views
                     _ = _vm.LoadSelectedBulletinAsync();
                 }
             };
+            var btnCopy = new Button { Content = "📋 Kopírovat", Padding = new Thickness(8, 4), FontSize = 11, Classes = { "SegBtn" } };
+            btnCopy.Click += async (_, _) =>
+            {
+                var top = TopLevel.GetTopLevel(this);
+                if (top?.Clipboard != null && !string.IsNullOrEmpty(_vm.BulletinBody))
+                {
+                    await top.Clipboard.SetTextAsync(_vm.BulletinBody);
+                    btnCopy.Content = "✓ Zkopírováno";
+                }
+            };
+            Grid.SetColumn(btnCopy, 1);
+            bHeader.Children.Add(cmbBul);
+            bHeader.Children.Add(btnCopy);
+
             _txtBulletinTitle = new TextBlock { Text = _vm.BulletinTitle, FontSize = 13, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
             _txtBulletinMeta = new TextBlock { Text = _vm.BulletinMeta, FontSize = 11, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap };
             _txtBulletinBody = new TextBox
@@ -93,7 +108,7 @@ namespace MeteoBarbucha.Desktop.Views
             Grid.SetRow(_txtBulletinTitle, 1);
             Grid.SetRow(_txtBulletinMeta, 2);
             Grid.SetRow(_txtBulletinBody, 3);
-            bStack.Children.Add(cmbBul);
+            bStack.Children.Add(bHeader);
             bStack.Children.Add(_txtBulletinTitle);
             bStack.Children.Add(_txtBulletinMeta);
             bStack.Children.Add(_txtBulletinBody);

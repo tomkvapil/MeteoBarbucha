@@ -103,6 +103,7 @@ namespace MeteoBarbucha.Desktop.Views
         private readonly TextBlock _zoomLabel;
         private readonly Dictionary<CzechSubViewMode, Button> _subButtons = new();
         private readonly Dictionary<CuzkMapStyle, Button> _styleButtons = new();
+        private readonly List<(SkiaViewportControl Viewport, CzechMapRenderRequest Request)> _activeMapCards = new();
 
         public CzechMapsView(CzechMapsViewModel vm)
         {
@@ -184,10 +185,36 @@ namespace MeteoBarbucha.Desktop.Views
             Content = root;
 
             _vm.DataUpdated += () => Dispatcher.UIThread.Post(RefreshVisuals);
+            _vm.VisualStepUpdated += () => Dispatcher.UIThread.Post(RefreshActiveCardsInPlace);
             _vm.Period.PeriodChanged += () => Dispatcher.UIThread.Post(UpdateBadges);
             _vm.PropertyChanged += (_, _) => Dispatcher.UIThread.Post(UpdateBadges);
 
             RefreshVisuals();
+        }
+
+        private void RefreshActiveCardsInPlace()
+        {
+            if (_activeMapCards.Count == 0)
+            {
+                RefreshVisuals();
+                return;
+            }
+            var forecast = _vm.CurrentForecast;
+            var tiles = _vm.TileCache.GetSnapshot(_vm.BasemapStyle, 8);
+            foreach (var (vp, req) in _activeMapCards)
+            {
+                req.Forecast = forecast;
+                req.BasemapTiles = tiles;
+                req.BasemapStyle = _vm.BasemapStyle;
+                req.ShowChmiStations = _vm.ShowChmiStations;
+                if (forecast != null)
+                {
+                    req.ValuesByRegion ??= new Dictionary<string, double?>();
+                    foreach (var reg in CzechData.Regions)
+                        req.ValuesByRegion[reg.Code] = CzechMapsViewModel.GetRegionEffectiveValue(forecast, reg.Code, req.ModelKey);
+                }
+                vp.InvalidateVisual();
+            }
         }
 
         private void UpdateBadges()
@@ -209,6 +236,7 @@ namespace MeteoBarbucha.Desktop.Views
         private void RefreshVisuals()
         {
             UpdateBadges();
+            _activeMapCards.Clear();
             if (_vm.IsKrajeTableView) { _bodyHost.Content = BuildTable(isOrp: false); return; }
             if (_vm.IsOrpTableView) { _bodyHost.Content = BuildTable(isOrp: true); return; }
 
@@ -217,9 +245,44 @@ namespace MeteoBarbucha.Desktop.Views
 
             if (_vm.IsDetailView || _vm.IsAreaView)
             {
-                string key = forecast != null && forecast.Models.Count > 0 ? forecast.Models[0].Id : EnsembleStats.KeyMedian;
-                string name = forecast != null && forecast.Models.Count > 0 ? forecast.Models[0].DisplayName : "Mapa ČR (ČÚZK)";
-                _bodyHost.Content = CreateMapViewportCard(key, name, forecast, tiles, minHeight: 480);
+                var detailRoot = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 6 };
+                var modelEntries = new List<(string Key, string Label)>();
+                if (forecast != null && forecast.Models.Count > 0)
+                {
+                    foreach (var m in forecast.Models)
+                        modelEntries.Add((m.Id, m.DisplayName));
+                    if (forecast.Models.Count >= 2)
+                        modelEntries.Add((EnsembleStats.KeyMedian, "Ansámbl — Medián"));
+                }
+                else
+                {
+                    modelEntries.Add((EnsembleStats.KeyMedian, "Mapa ČR (ČÚZK)"));
+                }
+
+                string selKey = _vm.SelectedDetailModelKey;
+                int selIdx = modelEntries.FindIndex(x => x.Key == selKey);
+                if (selIdx < 0) selIdx = 0;
+
+                var selectorRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                selectorRow.Children.Add(new TextBlock { Text = "Zobrazený model:", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } });
+                var cmbModel = new ComboBox
+                {
+                    ItemsSource = modelEntries.ConvertAll(x => x.Label),
+                    SelectedIndex = selIdx,
+                    MinWidth = 220
+                };
+                cmbModel.SelectionChanged += (_, _) =>
+                {
+                    if (cmbModel.SelectedIndex >= 0 && cmbModel.SelectedIndex < modelEntries.Count)
+                        _vm.SelectedDetailModelKey = modelEntries[cmbModel.SelectedIndex].Key;
+                };
+                selectorRow.Children.Add(cmbModel);
+                detailRoot.Children.Add(selectorRow);
+
+                var card = CreateMapViewportCard(modelEntries[selIdx].Key, modelEntries[selIdx].Label, forecast, tiles, minHeight: 480);
+                Grid.SetRow(card, 1);
+                detailRoot.Children.Add(card);
+                _bodyHost.Content = detailRoot;
                 return;
             }
 
@@ -276,23 +339,34 @@ namespace MeteoBarbucha.Desktop.Views
             var vp = new SkiaViewportControl
             {
                 MinHeight = minHeight,
-                WorldBounds = new GeoBounds(CzechMapSkiaRenderer.ViewMinLon, CzechMapSkiaRenderer.ViewMaxLon, CzechMapSkiaRenderer.ViewMinLat, CzechMapSkiaRenderer.ViewMaxLat),
                 ZoomLevel = _vm.ZoomLevel
+            };
+            vp.ScreenToWorldConverter = (screenPt, size, state) =>
+            {
+                var skRect = new SkiaSharp.SKRect(0, 0, (float)size.Width, (float)size.Height);
+                double panCenterX = state.PanX + (size.Width * (state.ZoomLevel - 1.0)) * 0.5;
+                double panCenterY = state.PanY + (size.Height * (state.ZoomLevel - 1.0)) * 0.5;
+                return CzechMapSkiaRenderer.ScreenToLatLon(
+                    skRect, state.ZoomLevel, panCenterX, panCenterY, req.ShowHeaderAndLegend,
+                    (float)screenPt.X, (float)screenPt.Y);
             };
             vp.RenderCallback = (canvas, rect, state) =>
             {
                 req.ZoomLevel = state.ZoomLevel;
-                canvas.Save();
-                canvas.Translate((float)state.PanX, (float)state.PanY);
-                canvas.Scale((float)state.ZoomLevel, (float)state.ZoomLevel);
+                req.PanPxX = state.PanX + (rect.Width * (state.ZoomLevel - 1.0)) * 0.5;
+                req.PanPxY = state.PanY + (rect.Height * (state.ZoomLevel - 1.0)) * 0.5;
                 CzechMapSkiaRenderer.Render(canvas, rect, req);
-                canvas.Restore();
+            };
+            vp.ViewportHoverChanged += (_, args) =>
+            {
+                _vm.ReportCursorHover(args.WorldCoordinate.HasValue ? SkiaViewportControl.FormatCoordinateCzech(args.WorldCoordinate) : "");
             };
             vp.ViewportClicked += (_, args) =>
             {
                 if (args.WorldCoordinate.HasValue)
                     _vm.NotifyPointClicked(args.WorldCoordinate.Value.Lat, args.WorldCoordinate.Value.Lon, modelKey);
             };
+            _activeMapCards.Add((vp, req));
 
             return new Border
             {

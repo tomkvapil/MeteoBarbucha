@@ -70,7 +70,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public ObservableCollection<string> TableColumns { get; } = new();
 
         public event Action DataUpdated;
+        public event Action VisualStepUpdated;
         public event Action<double, double, string, string> PointClicked;
+        public event Action<string> CursorHoverReported;
         public event Action<string> StatusReported;
         public event Action<int, string, string> TimelineUpdated;
         public event Action<string, bool> ChmiStatusUpdated;
@@ -261,8 +263,34 @@ namespace MeteoBarbucha.Desktop.ViewModels
             int stepIdx = sliderIndex <= 0 ? -1 : Math.Min(sliderIndex - 1, (CurrentForecast.TimeSteps?.Count ?? 1) - 1);
             ActiveTimelineStep = stepIdx;
             CurrentForecast.SelectedTimeStepIndex = stepIdx;
-            RebuildTables();
-            DataUpdated?.Invoke();
+            if (IsKrajeTableView || IsOrpTableView)
+            {
+                RebuildTables();
+                DataUpdated?.Invoke();
+            }
+            else
+            {
+                VisualStepUpdated?.Invoke();
+            }
+        }
+
+        partial void OnOrpSearchFilterChanged(string value)
+        {
+            if (CurrentForecast == null) return;
+            RebuildOrpRowsOnly();
+            if (IsOrpTableView)
+                DataUpdated?.Invoke();
+        }
+
+        partial void OnSelectedDetailModelKeyChanged(string value)
+        {
+            if (IsDetailView || IsAreaView)
+                DataUpdated?.Invoke();
+        }
+
+        public void ReportCursorHover(string text)
+        {
+            CursorHoverReported?.Invoke(text ?? "");
         }
 
         public void NotifyPointClicked(double lat, double lon, string modelKey)
@@ -357,7 +385,14 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 VerificationSummaryText = string.Format(ColorRamps.CzCulture, "Verifikace ČHMÚ: {0} stanic • nejlepší: {1}", LastVerification.MatchedStations, LastVerification.BestModelName ?? "—");
             }
 
-            // ORP 206 table
+            RebuildOrpRowsOnly();
+        }
+
+        private void RebuildOrpRowsOnly()
+        {
+            OrpRows.Clear();
+            var f = CurrentForecast;
+            if (f == null) return;
             var orpData = OrpCatalog.ComputeOrpTable(f, RegionAggregationMode.RegionAverage);
             string filter = (OrpSearchFilter ?? "").Trim();
             foreach (var orp in OrpCatalog.GetAllOrps())

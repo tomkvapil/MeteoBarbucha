@@ -79,11 +79,14 @@ if [ "$VJSON_VER" != "$CORE_VER" ] || [ "$VJSON_VER" != "$PROPS_VER" ]; then
 fi
 echo "[OK] Všechny verze jsou sjednocené na $VJSON_VER."
 
-echo "=== 5. Spouštím xUnit sadu (unit + živé provozní testy) ==="
+echo "=== 5. Spouštím xUnit sadu (unit + živé provozní testy + audit všech 9 sekcí) ==="
 if [ "$RUN_LIVE" -eq 1 ]; then
     dotnet test MeteoBarbucha.sln -c Release --no-build --logger "console;verbosity=normal"
 else
     dotnet test MeteoBarbucha.sln -c Release --no-build --filter "Category!=Live" --logger "console;verbosity=normal"
 fi
+
+echo "=== 6. Výkonový benchmark map (FPS / ms) a konformních projekcí ==="
+dotnet test MeteoBarbucha.sln -c Release --no-build --filter "FullyQualifiedName~PerformanceAndSectionAuditTests" --logger "console;verbosity=detailed" | grep -E "\[PERF\]|Úspěšné|Neúspěšné|Celkový počet" || true
 
 echo "=== VŠECHNY KONTROLY METEOBARBUCHA 2.0 ÚSPĚŠNĚ PROŠLY ==="
