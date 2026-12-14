@@ -8,5 +8,6 @@ TestResults/
 *.suo
 .vs/
 
-# Local private notes (never commit)
+# Local private notes & agent rules (never commit)
 memory.md
+GEMINI.md

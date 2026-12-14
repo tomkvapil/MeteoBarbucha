@@ -61,12 +61,12 @@ if grep -rnE --include='*.cs' --include='*.axaml' --exclude-dir=bin --exclude-di
 fi
 echo "[OK] Žádné dropper vzory, TLS 1.0/1.1 ani chybný formát '0.1'."
 
-echo "=== 3. Kontrola vyloučení lokálního memory.md z Gitu ==="
-if [ -n "$(git ls-files memory.md)" ]; then
-    echo "CHYBA: Soubor memory.md nesmí být sledován v Gitu!" >&2
+echo "=== 3. Kontrola vyloučení lokálních souborů memory.md a GEMINI.md z Gitu ==="
+if [ -n "$(git ls-files memory.md GEMINI.md)" ]; then
+    echo "CHYBA: Soubory memory.md ani GEMINI.md nesmí být sledovány v Gitu!" >&2
     exit 1
 fi
-echo "[OK] memory.md je výhradně lokální (mimo Git)."
+echo "[OK] memory.md i GEMINI.md jsou výhradně lokální (mimo Git)."
 
 echo "=== 4. Kontrola sjednocení verzí ==="
 VJSON_VER="$(python3 -c "import json; d=json.load(open('version.json', encoding='utf-8')); print(d['version'])")"
