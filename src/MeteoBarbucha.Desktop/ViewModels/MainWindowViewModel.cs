@@ -10,7 +10,7 @@ using MeteoBarbucha.Core.Models;
 namespace MeteoBarbucha.Desktop.ViewModels
 {
     /// <summary>
-    /// All 9 operational workspaces of MeteoBarbucha 2.0 ("Kokpit prognostika ČHMÚ").
+    /// All 9 operational workspaces of MeteoBarbucha 2.0.
     /// Keyboard shortcuts 1–9 map directly to these enum values.
     /// </summary>
     public enum WorkspaceMode
@@ -403,7 +403,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 var handler = WorkspaceRefreshHandler;
                 if (handler != null)
                 {
-                    await handler(ActiveMode, myCts.Token).ConfigureAwait(false);
+                    await handler(ActiveMode, myCts.Token);
                 }
 
                 myCts.Token.ThrowIfCancellationRequested();
@@ -525,7 +525,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 WorkspaceMode.CzechMaps,
                 "REŽIM 1 • MAPY ČR",
                 "Mapy ČR (16 parametrů • 14 krajů • 206 ORP)",
-                "GPU-akcelerované mapy ČR nad topografickým podkladem ČÚZK (Šedá / ZTM / Ortofoto), 16 čistých českých parametrů, Multi-view / Detail / Oblast / Tabulky krajů & ORP a živá verifikace stanic ČHMÚ.",
+                "GPU-akcelerované mapy ČR v čistém vektorovém stylu ČHMÚ, 16 čistých českých parametrů, synchronizované Multi-view, Tabulky krajů & ORP a živá verifikace stanic ČHMÚ.",
                 "Zkratky: 1 • Ctrl+B (filtry) • F5 (načíst) • Space (přehrát) • ←/→ (kroky)");
 
             _workspaceSlots[WorkspaceMode.ShiftOverview] = new WorkspacePlaceholderViewModel(
@@ -627,7 +627,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             switch (mode)
             {
-                case WorkspaceMode.CzechMaps: return "16 parametrů • ČÚZK • 14 krajů / 206 ORP";
+                case WorkspaceMode.CzechMaps: return "16 parametrů • 14 krajů / 206 ORP";
                 case WorkspaceMode.ShiftOverview: return "Dávkový přehled pro předpovědní směnu";
                 case WorkspaceMode.EuropeUpperAir: return "850 / 700 / 500 hPa • Web Mercator";
                 case WorkspaceMode.Synoptic: return "5 služeb • 6 textových bulletinů";

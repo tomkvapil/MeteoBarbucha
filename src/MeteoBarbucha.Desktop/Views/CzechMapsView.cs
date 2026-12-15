@@ -31,8 +31,11 @@ namespace MeteoBarbucha.Desktop.Views
             };
             cmbParam.SelectionChanged += (_, _) =>
             {
-                if (cmbParam.SelectedItem is WeatherParameterInfo pi)
+                if (cmbParam.SelectedItem is WeatherParameterInfo pi && pi.Parameter != vm.SelectedParameter)
+                {
                     vm.SelectedParameter = pi.Parameter;
+                    vm.RequestAutoRefreshForParameterChange();
+                }
             };
             stack.Children.Add(cmbParam);
 
@@ -102,8 +105,11 @@ namespace MeteoBarbucha.Desktop.Views
         private readonly TextBlock _periodPillText;
         private readonly TextBlock _zoomLabel;
         private readonly Dictionary<CzechSubViewMode, Button> _subButtons = new();
-        private readonly Dictionary<CuzkMapStyle, Button> _styleButtons = new();
         private readonly List<(SkiaViewportControl Viewport, CzechMapRenderRequest Request)> _activeMapCards = new();
+        private bool _isSyncingViewports;
+        private double _syncedZoom = 1.0;
+        private double _syncedNormPanX;
+        private double _syncedNormPanY;
 
         public CzechMapsView(CzechMapsViewModel vm)
         {
@@ -127,8 +133,6 @@ namespace MeteoBarbucha.Desktop.Views
             foreach (var (mode, lbl) in new[]
             {
                 (CzechSubViewMode.MultiView,  "⊞ Multi-view"),
-                (CzechSubViewMode.Detail,     "🔍 Detail"),
-                (CzechSubViewMode.Area,       "🎯 Oblast"),
                 (CzechSubViewMode.KrajeTable, "📊 Kraje (14)"),
                 (CzechSubViewMode.OrpTable,   "🏘️ ORP (206)")
             })
@@ -142,35 +146,25 @@ namespace MeteoBarbucha.Desktop.Views
             segGroup.Child = segStack;
             barGrid.Children.Add(segGroup);
 
-            // Right side: clear shift/period badge + ČÚZK basemap toggle + zoom controls
+            // Right side: clear shift/period badge + synchronized zoom controls (single unified ČHMÚ vector basemap)
             var rightStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             _periodPillText = new TextBlock { Text = "📅 " + _vm.Period.PeriodSummaryBadge, FontSize = 11.5, FontWeight = FontWeight.Medium, Classes = { "tabular" } };
             _periodPill = new Border { Classes = { "ShiftBadge" }, Child = _periodPillText };
             rightStack.Children.Add(_periodPill);
 
-            var cuzkGroup = new Border { Classes = { "SegGroup" } };
-            var cuzkStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-            foreach (var (st, lbl) in new[] { (CuzkMapStyle.GrayDesaturated, "ČÚZK Šedá"), (CuzkMapStyle.ColorTopographic, "ČÚZK ZTM"), (CuzkMapStyle.Ortofoto, "Ortofoto") })
-            {
-                var s = st;
-                var b = new Button { Content = lbl, Padding = new Thickness(7, 3), FontSize = 11, Classes = { "SegBtn" } };
-                b.Click += (_, _) => _vm.SetBasemapStyle(s);
-                _styleButtons[s] = b;
-                cuzkStack.Children.Add(b);
-            }
-            cuzkGroup.Child = cuzkStack;
-            rightStack.Children.Add(cuzkGroup);
-
             var zoomGroup = new Border { Classes = { "SegGroup" } };
             var zoomStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             var btnZMinus = new Button { Content = "−", Padding = new Thickness(7, 2), Classes = { "SegBtn" } };
-            btnZMinus.Click += (_, _) => _vm.AdjustZoom(-0.35);
+            btnZMinus.Click += (_, _) => ApplyToolbarZoomDelta(-0.35);
             _zoomLabel = new TextBlock { Text = "1,00×", FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0), Classes = { "tabular" } };
             var btnZPlus = new Button { Content = "+", Padding = new Thickness(7, 2), Classes = { "SegBtn" } };
-            btnZPlus.Click += (_, _) => _vm.AdjustZoom(0.35);
+            btnZPlus.Click += (_, _) => ApplyToolbarZoomDelta(0.35);
+            var btnZReset = new Button { Content = "1:1", Padding = new Thickness(6, 2), FontSize = 10.5, Classes = { "SegBtn" } };
+            btnZReset.Click += (_, _) => SyncAllViewports(null, 1.0, 0.0, 0.0);
             zoomStack.Children.Add(btnZMinus);
             zoomStack.Children.Add(_zoomLabel);
             zoomStack.Children.Add(btnZPlus);
+            zoomStack.Children.Add(btnZReset);
             zoomGroup.Child = zoomStack;
             rightStack.Children.Add(zoomGroup);
 
@@ -192,6 +186,45 @@ namespace MeteoBarbucha.Desktop.Views
             RefreshVisuals();
         }
 
+        private void ApplyToolbarZoomDelta(double delta)
+        {
+            double newZoom = Math.Clamp(Math.Round(_syncedZoom + delta, 2), 1.0, 6.0);
+            if (_activeMapCards.Count > 0)
+            {
+                var first = _activeMapCards[0].Viewport;
+                var center = new Point(first.Bounds.Width * 0.5, first.Bounds.Height * 0.5);
+                first.SetZoomAroundPoint(newZoom, center);
+            }
+            else
+            {
+                SyncAllViewports(null, newZoom, _syncedNormPanX, _syncedNormPanY);
+            }
+        }
+
+        private void SyncAllViewports(SkiaViewportControl source, double zoom, double normPanX, double normPanY)
+        {
+            if (_isSyncingViewports) return;
+            _isSyncingViewports = true;
+            try
+            {
+                _syncedZoom = zoom;
+                _syncedNormPanX = normPanX;
+                _syncedNormPanY = normPanY;
+                _vm.ZoomLevel = zoom;
+                _zoomLabel.Text = ColorRamps.FormatCz(zoom, "0.00") + "×";
+
+                foreach (var (vp, _) in _activeMapCards)
+                {
+                    if (!ReferenceEquals(vp, source))
+                        vp.ApplySyncedTransform(zoom, normPanX, normPanY);
+                }
+            }
+            finally
+            {
+                _isSyncingViewports = false;
+            }
+        }
+
         private void RefreshActiveCardsInPlace()
         {
             if (_activeMapCards.Count == 0)
@@ -200,12 +233,9 @@ namespace MeteoBarbucha.Desktop.Views
                 return;
             }
             var forecast = _vm.CurrentForecast;
-            var tiles = _vm.TileCache.GetSnapshot(_vm.BasemapStyle, 8);
             foreach (var (vp, req) in _activeMapCards)
             {
                 req.Forecast = forecast;
-                req.BasemapTiles = tiles;
-                req.BasemapStyle = _vm.BasemapStyle;
                 req.ShowChmiStations = _vm.ShowChmiStations;
                 if (forecast != null)
                 {
@@ -226,11 +256,6 @@ namespace MeteoBarbucha.Desktop.Views
                 if (kv.Key == _vm.SubView) { if (!kv.Value.Classes.Contains("active")) kv.Value.Classes.Add("active"); }
                 else kv.Value.Classes.Remove("active");
             }
-            foreach (var kv in _styleButtons)
-            {
-                if (kv.Key == _vm.BasemapStyle) { if (!kv.Value.Classes.Contains("active")) kv.Value.Classes.Add("active"); }
-                else kv.Value.Classes.Remove("active");
-            }
         }
 
         private void RefreshVisuals()
@@ -240,68 +265,24 @@ namespace MeteoBarbucha.Desktop.Views
             if (_vm.IsKrajeTableView) { _bodyHost.Content = BuildTable(isOrp: false); return; }
             if (_vm.IsOrpTableView) { _bodyHost.Content = BuildTable(isOrp: true); return; }
 
-            var tiles = _vm.TileCache.GetSnapshot(_vm.BasemapStyle, 8);
             var forecast = _vm.CurrentForecast;
 
-            if (_vm.IsDetailView || _vm.IsAreaView)
-            {
-                var detailRoot = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 6 };
-                var modelEntries = new List<(string Key, string Label)>();
-                if (forecast != null && forecast.Models.Count > 0)
-                {
-                    foreach (var m in forecast.Models)
-                        modelEntries.Add((m.Id, m.DisplayName));
-                    if (forecast.Models.Count >= 2)
-                        modelEntries.Add((EnsembleStats.KeyMedian, "Ansámbl — Medián"));
-                }
-                else
-                {
-                    modelEntries.Add((EnsembleStats.KeyMedian, "Mapa ČR (ČÚZK)"));
-                }
-
-                string selKey = _vm.SelectedDetailModelKey;
-                int selIdx = modelEntries.FindIndex(x => x.Key == selKey);
-                if (selIdx < 0) selIdx = 0;
-
-                var selectorRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-                selectorRow.Children.Add(new TextBlock { Text = "Zobrazený model:", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Classes = { "muted" } });
-                var cmbModel = new ComboBox
-                {
-                    ItemsSource = modelEntries.ConvertAll(x => x.Label),
-                    SelectedIndex = selIdx,
-                    MinWidth = 220
-                };
-                cmbModel.SelectionChanged += (_, _) =>
-                {
-                    if (cmbModel.SelectedIndex >= 0 && cmbModel.SelectedIndex < modelEntries.Count)
-                        _vm.SelectedDetailModelKey = modelEntries[cmbModel.SelectedIndex].Key;
-                };
-                selectorRow.Children.Add(cmbModel);
-                detailRoot.Children.Add(selectorRow);
-
-                var card = CreateMapViewportCard(modelEntries[selIdx].Key, modelEntries[selIdx].Label, forecast, tiles, minHeight: 480);
-                Grid.SetRow(card, 1);
-                detailRoot.Children.Add(card);
-                _bodyHost.Content = detailRoot;
-                return;
-            }
-
-            // Multi-view 2-column grid of GPU SkiaViewportControls
+            // Multi-view 2-column grid of GPU SkiaViewportControls with synchronized zoom & pan
             var grid = new UniformGrid { Columns = 2 };
             if (forecast == null || forecast.Models.Count == 0)
             {
-                grid.Children.Add(CreateMapViewportCard("aladin", "ALADIN CZ 2 km — stiskněte Načíst (F5)", null, tiles, minHeight: 280));
-                grid.Children.Add(CreateMapViewportCard("ecmwf", "ECMWF IFS — stiskněte Načíst (F5)", null, tiles, minHeight: 280));
+                grid.Children.Add(CreateMapViewportCard("aladin", "ALADIN CZ — stiskněte Načíst (F5)", null, minHeight: 280));
+                grid.Children.Add(CreateMapViewportCard("ecmwf", "ECMWF IFS — stiskněte Načíst (F5)", null, minHeight: 280));
             }
             else
             {
                 foreach (var m in forecast.Models)
                 {
-                    grid.Children.Add(CreateMapViewportCard(m.Id, m.DisplayName, forecast, tiles, minHeight: 290));
+                    grid.Children.Add(CreateMapViewportCard(m.Id, m.DisplayName, forecast, minHeight: 290));
                 }
                 if (forecast.Models.Count >= 2)
                 {
-                    grid.Children.Add(CreateMapViewportCard(EnsembleStats.KeyMedian, "Ansámbl — Medián", forecast, tiles, minHeight: 290));
+                    grid.Children.Add(CreateMapViewportCard(EnsembleStats.KeyMedian, "Ansámbl — Medián", forecast, minHeight: 290));
                 }
             }
             _bodyHost.Content = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = grid };
@@ -311,7 +292,6 @@ namespace MeteoBarbucha.Desktop.Views
             string modelKey,
             string displayName,
             ForecastResult forecast,
-            IReadOnlyDictionary<(int Z, int X, int Y), SkiaSharp.SKBitmap> tiles,
             double minHeight)
         {
             string run = EnsembleStats.FormatShortModelRun(forecast, modelKey, false) ?? "";
@@ -329,9 +309,7 @@ namespace MeteoBarbucha.Desktop.Views
                 RunBadge = run,
                 Forecast = forecast,
                 ValuesByRegion = regionVals,
-                BasemapStyle = _vm.BasemapStyle,
-                BasemapTiles = tiles,
-                ZoomLevel = _vm.ZoomLevel,
+                ZoomLevel = _syncedZoom,
                 ShowChmiStations = _vm.ShowChmiStations,
                 ShowHeaderAndLegend = true
             };
@@ -339,8 +317,14 @@ namespace MeteoBarbucha.Desktop.Views
             var vp = new SkiaViewportControl
             {
                 MinHeight = minHeight,
-                ZoomLevel = _vm.ZoomLevel
+                ZoomLevel = _syncedZoom
             };
+            vp.LayoutUpdated += (_, _) =>
+            {
+                if (_syncedZoom > 1.001 && Math.Abs(vp.ZoomLevel - _syncedZoom) < 1e-3 && vp.Bounds.Width > 1 && Math.Abs(vp.PanX) < 0.01 && Math.Abs(_syncedNormPanX) > 1e-4)
+                    vp.ApplySyncedTransform(_syncedZoom, _syncedNormPanX, _syncedNormPanY);
+            };
+            vp.ViewTransformChanged += (_, t) => SyncAllViewports(vp, t.Zoom, t.NormPanX, t.NormPanY);
             vp.ScreenToWorldConverter = (screenPt, size, state) =>
             {
                 var skRect = new SkiaSharp.SKRect(0, 0, (float)size.Width, (float)size.Height);

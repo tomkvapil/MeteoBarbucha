@@ -57,13 +57,7 @@ namespace MeteoBarbucha.Rendering
             ("Linec", 14.29, 48.31, false)
         };
 
-        private static readonly SKColorFilter DesaturateFilter = SKColorFilter.CreateColorMatrix(new float[]
-        {
-            0.34f, 0.56f, 0.10f, 0f, 0.04f,
-            0.24f, 0.66f, 0.10f, 0f, 0.04f,
-            0.24f, 0.56f, 0.20f, 0f, 0.04f,
-            0f,    0f,    0f,    1f, 0f
-        });
+        // Static pre-rendered field image cache (LRU)
 
         private static readonly ConcurrentDictionary<string, SKImage> FieldImageCache = new();
         private const int MaxFieldCacheEntries = 48;
@@ -84,9 +78,70 @@ namespace MeteoBarbucha.Rendering
 
         // Pre-projected static Mercator geometries (built ONCE per process -> zero Math.Log/SKPath allocations per frame!)
         private static readonly Lazy<SKPath> StaticKrajeMercatorPath = new(BuildStaticKrajeMercatorPath);
+        private static readonly Lazy<SKPath> StaticCzechOuterBorderMercatorPath = new(BuildStaticCzechOuterBorderMercatorPath);
+        private static readonly Lazy<SKPath> StaticCzechRiversMercatorPath = new(BuildStaticCzechRiversMercatorPath);
         private static readonly Lazy<SKPath> StaticOrpMercatorPath = new(BuildStaticOrpMercatorPath);
         private static readonly Lazy<SKPath> StaticNeighborBordersMercatorPath = new(BuildStaticNeighborBordersMercatorPath);
         private static readonly Lazy<byte[]> StaticCzechiaRasterMask = new(BuildStaticCzechiaRasterMask);
+
+        private static SKPath BuildStaticCzechOuterBorderMercatorPath()
+        {
+            var union = new SKPath();
+            if (CzechGeoData.KrajePolygons == null) return union;
+            const float minStepSq = 0.00055f * 0.00055f;
+            for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
+            {
+                var poly = CzechGeoData.KrajePolygons[i];
+                if (poly == null || poly.Length < 6) continue;
+                using var p = new SKPath();
+                float lastX = 0, lastY = 0;
+                for (int k = 0; k < poly.Length - 1; k += 2)
+                {
+                    float mx = (float)(poly[k] * Math.PI / 180.0);
+                    float my = (float)(-ColorRamps.MercatorY(poly[k + 1]));
+                    if (k == 0) { p.MoveTo(mx, my); lastX = mx; lastY = my; }
+                    else
+                    {
+                        float dx = mx - lastX, dy = my - lastY;
+                        if (dx * dx + dy * dy >= minStepSq) { p.LineTo(mx, my); lastX = mx; lastY = my; }
+                    }
+                }
+                p.Close();
+                if (i == 0)
+                {
+                    union.AddPath(p);
+                }
+                else
+                {
+                    var next = union.Op(p, SKPathOp.Union);
+                    if (next != null)
+                    {
+                        union.Dispose();
+                        union = next;
+                    }
+                }
+            }
+            return union;
+        }
+
+        private static SKPath BuildStaticCzechRiversMercatorPath()
+        {
+            var path = new SKPath();
+            if (CzechRiversGeoData.MajorRivers == null) return path;
+            for (int i = 0; i < CzechRiversGeoData.MajorRivers.Length; i++)
+            {
+                var river = CzechRiversGeoData.MajorRivers[i];
+                if (river == null || river.Length < 4) continue;
+                for (int k = 0; k < river.Length - 1; k += 2)
+                {
+                    float mx = (float)(river[k] * Math.PI / 180.0);
+                    float my = (float)(-ColorRamps.MercatorY(river[k + 1]));
+                    if (k == 0) path.MoveTo(mx, my);
+                    else path.LineTo(mx, my);
+                }
+            }
+            return path;
+        }
 
         private static SKPath BuildStaticKrajeMercatorPath()
         {
@@ -159,16 +214,39 @@ namespace MeteoBarbucha.Rendering
                     }
                 }
                 if (!anyInView) continue;
+
+                // Skip segments that trace Czechia's own border in low-res 1:50m Natural Earth
+                // so they never double-draw over our crisp high-res Czechia national border.
+                bool drawing = false;
                 float lastX = 0, lastY = 0;
                 for (int k = 0; k < line.Length - 1; k += 2)
                 {
-                    float mx = (float)(line[k] * Math.PI / 180.0);
-                    float my = (float)(-ColorRamps.MercatorY(line[k + 1]));
-                    if (k == 0) { path.MoveTo(mx, my); lastX = mx; lastY = my; }
+                    double lon = line[k];
+                    double lat = line[k + 1];
+                    bool nearCz = CzechData.IsNearOrInsideCzechia(lat, lon, 0.075);
+                    if (nearCz)
+                    {
+                        drawing = false;
+                        continue;
+                    }
+                    float mx = (float)(lon * Math.PI / 180.0);
+                    float my = (float)(-ColorRamps.MercatorY(lat));
+                    if (!drawing)
+                    {
+                        path.MoveTo(mx, my);
+                        lastX = mx;
+                        lastY = my;
+                        drawing = true;
+                    }
                     else
                     {
                         float dx = mx - lastX, dy = my - lastY;
-                        if (dx * dx + dy * dy >= minStepSq) { path.LineTo(mx, my); lastX = mx; lastY = my; }
+                        if (dx * dx + dy * dy >= minStepSq)
+                        {
+                            path.LineTo(mx, my);
+                            lastX = mx;
+                            lastY = my;
+                        }
                     }
                 }
             }
@@ -265,11 +343,11 @@ namespace MeteoBarbucha.Rendering
             var mapRect = new SKRect(bounds.Left, bounds.Top + headerH, bounds.Right, bounds.Bottom - legendH);
             if (mapRect.Height < 16) mapRect = bounds;
 
-            // Natural cartographic parchment base (#EDF0EA)
-            using (var bg = new SKPaint { Color = new SKColor(237, 240, 234), Style = SKPaintStyle.Fill })
+            // Unified clean ČHMÚ-style vector basemap (#E4E9EF surrounding countries, #F9FBFD Czechia)
+            using (var bg = new SKPaint { Color = new SKColor(228, 233, 239), Style = SKPaintStyle.Fill })
                 canvas.DrawRect(bounds, bg);
 
-            // Web Mercator projection matching official ČÚZK ZTM_WM tiles
+            // Conformal Web Mercator projection
             double xMinM = ViewMinLon * Math.PI / 180.0;
             double xMaxM = ViewMaxLon * Math.PI / 180.0;
             double yMinM = ColorRamps.MercatorY(ViewMinLat);
@@ -293,33 +371,9 @@ namespace MeteoBarbucha.Rendering
             canvas.Save();
             canvas.ClipRect(mapRect);
 
-            // 1. Official ČÚZK ZTM_WM / ORTOFOTO_WM basemap tiles (when provided)
-            bool drewTiles = false;
-            if (req.BasemapTiles != null && req.BasemapTiles.Count > 0)
+            // Subtle lat/lon reference graticule
+            using (var gridPaint = new SKPaint { Color = new SKColor(148, 163, 184, 38), StrokeWidth = 0f, Style = SKPaintStyle.Stroke })
             {
-                using var tilePaint = new SKPaint
-                {
-                    IsAntialias = true,
-                    ColorFilter = req.BasemapStyle == CuzkMapStyle.GrayDesaturated ? DesaturateFilter : null
-                };
-                foreach (var kv in req.BasemapTiles)
-                {
-                    var tileBmp = kv.Value;
-                    if (tileBmp == null || tileBmp.Handle == IntPtr.Zero || tileBmp.Width <= 0) continue;
-                    var tb = CuzkTileService.TileToBounds(kv.Key.Z, kv.Key.X, kv.Key.Y);
-                    var tl = Project(tb.MinLon, tb.MaxLat);
-                    var br = Project(tb.MaxLon, tb.MinLat);
-                    var dst = new SKRect(tl.X, tl.Y, br.X, br.Y);
-                    if (!dst.IntersectsWith(mapRect)) continue;
-                    canvas.DrawBitmap(tileBmp, dst, tilePaint);
-                    drewTiles = true;
-                }
-            }
-
-            // Subtle lat/lon graticule when no tiles loaded
-            if (!drewTiles)
-            {
-                using var gridPaint = new SKPaint { Color = new SKColor(100, 116, 139, 36), StrokeWidth = 0.8f, Style = SKPaintStyle.Stroke };
                 for (int lon = 12; lon <= 19; lon++)
                 {
                     float x = Project(lon, 49.8).X;
@@ -337,44 +391,58 @@ namespace MeteoBarbucha.Rendering
             mercToScreen = SKMatrix.Concat(mercToScreen, SKMatrix.CreateScale((float)scale, (float)scale));
             mercToScreen = SKMatrix.Concat(mercToScreen, SKMatrix.CreateTranslation((float)-cxM, (float)cyM));
 
-            // 2. Surrounding countries borders (native Skia hairline StrokeWidth=0 -> crisp 1px AA, 15x faster)
+            // 1. Clean surrounding countries borders (pre-filtered outside Czechia -> zero double border) + bright Czechia fill
             canvas.Save();
             canvas.Concat(mercToScreen);
             using (var borderPaint = new SKPaint
             {
-                Color = new SKColor(71, 85, 105, 115),
+                Color = new SKColor(71, 85, 105, 195),
                 Style = SKPaintStyle.Stroke,
-                StrokeWidth = 0f,
+                StrokeWidth = 1.15f / (float)scale,
+                StrokeJoin = SKStrokeJoin.Bevel,
                 IsAntialias = true
             })
             {
                 canvas.DrawPath(StaticNeighborBordersMercatorPath.Value, borderPaint);
             }
 
-            // 3. Soft white under-fill if offline (no ČÚZK tiles)
-            if (!drewTiles)
+            using (var czBase = new SKPaint { Color = new SKColor(249, 251, 253), Style = SKPaintStyle.Fill, IsAntialias = true })
             {
-                using var czBase = new SKPaint { Color = new SKColor(250, 252, 254), Style = SKPaintStyle.Fill, IsAntialias = true };
-                canvas.DrawPath(StaticKrajeMercatorPath.Value, czBase);
+                canvas.DrawPath(StaticCzechOuterBorderMercatorPath.Value, czBase);
             }
             canvas.Restore();
 
             DrawNeighborLabelsOnly(canvas, mapRect, Project);
 
-            // 4. Pre-masked translucent smooth IDW meteorological field (single GPU DrawImage, zero ClipPath!)
-            if (req.Forecast != null && !string.IsNullOrEmpty(req.ModelKey))
+            // 2. Pre-masked smooth IDW meteorological field (single GPU DrawImage, crisp ČHMÚ colors)
+            bool hasField = req.Forecast != null && !string.IsNullOrEmpty(req.ModelKey);
+            if (hasField)
             {
-                DrawMeteorologicalField(canvas, req, Project, drewTiles);
+                DrawMeteorologicalField(canvas, req, Project, hasCuzkBasemap: false);
             }
 
-            // 5 & 6. Progressive 206 ORP + crisp 14 Kraje hairline borders via single GPU matrix (avoids slow SkStroker)
+            // 3. Subtle blue major Czech rivers + crisp 206 ORP (at zoom) + 14 Kraje + bold national Czechia border
             canvas.Save();
             canvas.Concat(mercToScreen);
+
+            using (var riverPaint = new SKPaint
+            {
+                Color = hasField ? new SKColor(59, 130, 246, 128) : new SKColor(59, 130, 246, 175),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.15f / (float)scale,
+                StrokeCap = SKStrokeCap.Round,
+                StrokeJoin = SKStrokeJoin.Bevel,
+                IsAntialias = true
+            })
+            {
+                canvas.DrawPath(StaticCzechRiversMercatorPath.Value, riverPaint);
+            }
+
             if (zoom >= 1.6)
             {
                 using var orpBorder = new SKPaint
                 {
-                    Color = new SKColor(51, 65, 85, zoom >= 2.2 ? (byte)115 : (byte)80),
+                    Color = new SKColor(71, 85, 105, zoom >= 2.2 ? (byte)130 : (byte)88),
                     Style = SKPaintStyle.Stroke,
                     StrokeWidth = 0f,
                     IsAntialias = true
@@ -384,13 +452,25 @@ namespace MeteoBarbucha.Rendering
 
             using (var krajStroke = new SKPaint
             {
-                Color = new SKColor(30, 41, 59, 195),
+                Color = new SKColor(51, 65, 85, 200),
                 Style = SKPaintStyle.Stroke,
                 StrokeWidth = 0f,
                 IsAntialias = true
             })
             {
                 canvas.DrawPath(StaticKrajeMercatorPath.Value, krajStroke);
+            }
+
+            using (var czOuterStroke = new SKPaint
+            {
+                Color = new SKColor(15, 23, 42, 245),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.75f / (float)scale,
+                StrokeJoin = SKStrokeJoin.Bevel,
+                IsAntialias = true
+            })
+            {
+                canvas.DrawPath(StaticCzechOuterBorderMercatorPath.Value, czOuterStroke);
             }
             canvas.Restore();
 
@@ -722,7 +802,7 @@ namespace MeteoBarbucha.Rendering
             using var textPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
             canvas.DrawText(title, rect.Left + 10, rect.MidY + 4, SKTextAlign.Left, font, textPaint);
 
-            string right = req.Forecast != null ? (CzechData.GetParameterInfo(req.Forecast.Parameter).MapTitle + " • ČÚZK") : "ČÚZK";
+            string right = req.Forecast != null ? CzechData.GetParameterInfo(req.Forecast.Parameter).MapTitle : "Mapa ČR";
             using var subFont = new SKFont(SKTypeface.Default, 10.5f);
             using var subPaint = new SKPaint { Color = new SKColor(148, 163, 184), IsAntialias = true };
             canvas.DrawText(right, rect.Right - 10, rect.MidY + 3.5f, SKTextAlign.Right, subFont, subPaint);

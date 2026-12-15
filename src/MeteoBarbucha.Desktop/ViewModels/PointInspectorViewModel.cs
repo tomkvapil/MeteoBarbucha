@@ -116,6 +116,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [ObservableProperty] private bool _showWetBulbZero = true;
         [ObservableProperty] private bool _showCcl = true;
         [ObservableProperty] private bool _showLiveRadiosonde = true;
+        [ObservableProperty] private bool _useEmagram;
         [ObservableProperty] private string _radiosondeStationCode = ChmiRadiosondeService.PrahaLibusCode;
         [ObservableProperty] private int _selectedThermoTimeIndex;
         [ObservableProperty] private string _statusText = "Připraveno k načtení profilu";
@@ -212,6 +213,13 @@ namespace MeteoBarbucha.Desktop.ViewModels
         }
 
         [RelayCommand]
+        public void SetThermodiagramMode(bool emagram)
+        {
+            UseEmagram = emagram;
+            DataUpdated?.Invoke();
+        }
+
+        [RelayCommand]
         public void RequestClose() => CloseRequested?.Invoke();
 
         [RelayCommand]
@@ -227,11 +235,11 @@ namespace MeteoBarbucha.Desktop.ViewModels
             try
             {
                 if (ActiveTab == PointInspectorTab.Meteogram)
-                    await LoadMeteogramAsync(ct).ConfigureAwait(false);
+                    await LoadMeteogramAsync(ct);
                 else if (ActiveTab == PointInspectorTab.ZeroIsotherm)
-                    await LoadZeroIsothermAsync(ct).ConfigureAwait(false);
+                    await LoadZeroIsothermAsync(ct);
                 else
-                    await LoadThermodiagramAsync(ct).ConfigureAwait(false);
+                    await LoadThermodiagramAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -268,7 +276,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     Latitude, Longitude, param, modelIds, startLocal, endLocal, ct,
                     windInMs: !_settings.WindUseKmh,
                     openMeteoCustomKeyOrUrl: _settings.OpenMeteoCustomKeyOrUrl,
-                    log: msg => AppLogger.Info("[Meteogram] " + msg)).ConfigureAwait(false);
+                    log: msg => AppLogger.Info("[Meteogram] " + msg));
             }
 
             if (source == null || source.GridPoints == null || source.GridPoints.Count == 0)
@@ -348,7 +356,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 forecastDays: 5,
                 displayName: mInfo?.DisplayName ?? ZeroModelId,
                 openMeteoCustomKeyOrUrl: _settings.OpenMeteoCustomKeyOrUrl,
-                ct: ct).ConfigureAwait(false);
+                ct: ct);
 
             if (CurrentZeroProfile != null && CurrentZeroProfile.Times != null && CurrentZeroProfile.Times.Count > 0)
             {
@@ -381,9 +389,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 ? ChmiRadiosondeService.FetchLatestSoundingAsync(RadiosondeStationCode, ct)
                 : Task.FromResult<RadiosondeProfile>(null);
 
-            await Task.WhenAll(modelTasks).ConfigureAwait(false);
+            await Task.WhenAll(modelTasks);
             RadiosondeProfile sonde = null;
-            try { sonde = await sondeTask.ConfigureAwait(false); }
+            try { sonde = await sondeTask; }
             catch (Exception ex) { AppLogger.Warn("[Radiosonda] " + ex.Message); }
 
             LoadedSoundings.Clear();
@@ -530,6 +538,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 Models = LoadedSoundings,
                 LiveRadiosonde = CurrentRadiosonde,
                 ShowLiveRadiosonde = ShowLiveRadiosonde,
+                UseEmagram = UseEmagram,
                 IsDarkTheme = IsDarkTheme
             };
         }

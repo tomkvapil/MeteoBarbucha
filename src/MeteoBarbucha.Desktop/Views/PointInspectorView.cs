@@ -45,7 +45,7 @@ namespace MeteoBarbucha.Desktop.Views
             {
                 (PointInspectorTab.Meteogram,    "📈 Meteogram"),
                 (PointInspectorTab.ZeroIsotherm, "❄ Nulová izoterma"),
-                (PointInspectorTab.Thermodiagram,"🎈 Termodiagram (Skew-T)")
+                (PointInspectorTab.Thermodiagram,"🎈 Termodiagram")
             })
             {
                 var t = tab;
@@ -211,7 +211,19 @@ namespace MeteoBarbucha.Desktop.Views
                 return;
             }
 
-            // Thermodiagram: multi-model color toggles + live ČHMÚ radiosonde toggle + station + time step
+            // Thermodiagram: Skew-T vs Emagram selector + multi-model color toggles + live ČHMÚ radiosonde toggle + station + time step
+            var diagModeGroup = new Border { Classes = { "SegGroup" }, Margin = new Thickness(0, 0, 10, 4) };
+            var diagModeStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+            var btnSkewT = new Button { Content = "Skew-T", Padding = new Thickness(8, 2), FontSize = 11, Classes = { "SegBtn" } };
+            var btnEmagram = new Button { Content = "Emagram", Padding = new Thickness(8, 2), FontSize = 11, Classes = { "SegBtn" } };
+            if (!_vm.UseEmagram) btnSkewT.Classes.Add("active"); else btnEmagram.Classes.Add("active");
+            btnSkewT.Click += (_, _) => _vm.SetThermodiagramMode(false);
+            btnEmagram.Click += (_, _) => _vm.SetThermodiagramMode(true);
+            diagModeStack.Children.Add(btnSkewT);
+            diagModeStack.Children.Add(btnEmagram);
+            diagModeGroup.Child = diagModeStack;
+            _controlsRow.Children.Add(diagModeGroup);
+
             foreach (var tm in _vm.ThermoModels)
             {
                 var item = tm;

@@ -37,11 +37,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public async Task FetchAsync(CancellationToken ct = default)
         {
             StatusReported?.Invoke("Stahuji výstrahy SIVS CAP XML a vodní stavy ČHMÚ...");
-            var tilesTask = _tileCache.EnsureCzechiaTilesAsync(CuzkMapStyle.GrayDesaturated, 8, ct);
             var alertsTask = ChmiAlertsHydroService.FetchActiveAlertsAsync(ct);
             var hydroTask = ChmiAlertsHydroService.FetchHydroStationsAsync(ct);
 
-            await Task.WhenAll(tilesTask, alertsTask, hydroTask).ConfigureAwait(false);
+            await Task.WhenAll(alertsTask, hydroTask);
 
             CurrentFeed = alertsTask.Result;
             ActiveAlerts.Clear();

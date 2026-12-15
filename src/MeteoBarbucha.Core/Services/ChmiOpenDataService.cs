@@ -345,9 +345,17 @@ namespace MeteoBarbucha.Core.Services
                 string indexHtml = await GetStringWithFallbackAsync(metaUrl, true, ct, errorNotes).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(indexHtml))
                 {
-                    var m = Regex.Match(indexHtml, @"meta1-[0-9]{8}\.json", RegexOptions.IgnoreCase);
-                    if (m.Success)
-                        fileName = m.Value;
+                    var matches = Regex.Matches(indexHtml, @"meta1-[0-9]{8}\.json", RegexOptions.IgnoreCase);
+                    if (matches.Count > 0)
+                    {
+                        string newest = null;
+                        foreach (Match m in matches)
+                        {
+                            if (newest == null || string.CompareOrdinal(m.Value, newest) > 0)
+                                newest = m.Value;
+                        }
+                        fileName = newest;
+                    }
                 }
 
                 var candidates = new List<string>();

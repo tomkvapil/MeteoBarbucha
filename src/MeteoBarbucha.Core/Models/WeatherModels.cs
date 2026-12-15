@@ -5,8 +5,8 @@ namespace MeteoBarbucha.Core.Models
 {
     public static class AppVersionInfo
     {
-        public const string CurrentVersion = "2.0.0-dev.1";
-        public const string ReleaseDate = "13.12.2026";
+        public const string CurrentVersion = "2.0.0-dev.2";
+        public const string ReleaseDate = "15.12.2026";
         public const string DefaultManifestUrl = "https://api.github.com/repos/tomkvapil/MeteoBarbucha/releases/latest";
     }
 

@@ -86,10 +86,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public async Task FetchAsync(CancellationToken ct = default)
         {
             StatusReported?.Invoke("Stahuji synoptické mapy (ČHMÚ, DWD, Met Office, KNMI, Met Éireann)...");
-            Catalog = await SynopticChartsService.FetchCatalogAsync(false, msg => AppLogger.Info("[Synoptika] " + msg), ct).ConfigureAwait(false);
+            Catalog = await SynopticChartsService.FetchCatalogAsync(false, msg => AppLogger.Info("[Synoptika] " + msg), ct);
 
-            await LoadSelectedBulletinAsync(ct).ConfigureAwait(false);
-            await RebuildActiveCardsAsync(ct).ConfigureAwait(false);
+            await LoadSelectedBulletinAsync(ct);
+            await RebuildActiveCardsAsync(ct);
 
             int total = (Catalog?.Analyses.Count ?? 0) + (Catalog?.Forecasts.Count ?? 0);
             StatusReported?.Invoke($"Synoptika načtena: {total} map z 5 evropských služeb");
@@ -101,7 +101,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             var desc = Bulletins[SelectedBulletinIndex];
             try
             {
-                var b = await SynopticChartsService.FetchTextBulletinAsync(desc.Id, false, ct).ConfigureAwait(false);
+                var b = await SynopticChartsService.FetchTextBulletinAsync(desc.Id, false, ct);
                 if (b != null)
                 {
                     BulletinTitle = b.Title ?? desc.SelectorLabel;
@@ -150,7 +150,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     ? svcItems.OrderBy(c => Math.Abs((c.ValidUtc - targetTime.Value).TotalMinutes)).First()
                     : svcItems[0];
 
-                SKBitmap bmp = await LoadBitmapCachedAsync(pick.ImageUrl, ct).ConfigureAwait(false);
+                SKBitmap bmp = await LoadBitmapCachedAsync(pick.ImageUrl, ct);
                 ActiveCards.Add(new SynopticCardData
                 {
                     ServiceId = svc.Id,

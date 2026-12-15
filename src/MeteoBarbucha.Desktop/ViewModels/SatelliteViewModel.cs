@@ -52,7 +52,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             {
                 string layerName = SatelliteService.GetEumetLayerDisplayNameCs(EumetLayer);
                 StatusReported?.Invoke("Stahuji celoevropský družicový snímek EUMETSAT (" + layerName + ")...");
-                var img = await SatelliteService.FetchEumetViewEuropeAsync(EumetLayer, 1080, 760, ct).ConfigureAwait(false);
+                var img = await SatelliteService.FetchEumetViewEuropeAsync(EumetLayer, 1080, 760, ct);
                 if (img != null && img.ImageBytes != null && img.ImageBytes.Length > 200)
                 {
                     SetBitmap(SKBitmap.Decode(img.ImageBytes));
@@ -70,14 +70,14 @@ namespace MeteoBarbucha.Desktop.ViewModels
             {
                 string chName = SatelliteService.GetChmiChannelDisplayNameCs(ChmiChannel);
                 StatusReported?.Invoke($"Stahuji družicovou řadu ČHMÚ ({chName}, doména {ChmiDomain})...");
-                var catalog = await SatelliteService.FetchChmiSatelliteCatalogAsync(ChmiChannel, ChmiDomain, 12, ct).ConfigureAwait(false);
+                var catalog = await SatelliteService.FetchChmiSatelliteCatalogAsync(ChmiChannel, ChmiDomain, 12, ct);
                 ChmiFrames.Clear();
                 if (catalog?.Frames != null) ChmiFrames.AddRange(catalog.Frames);
 
                 if (ChmiFrames.Count > 0)
                 {
                     FrameIndex = ChmiFrames.Count - 1;
-                    await LoadChmiFrameAsync(FrameIndex, ct).ConfigureAwait(false);
+                    await LoadChmiFrameAsync(FrameIndex, ct);
                     TimelineUpdated?.Invoke(ChmiFrames.Count, $"ČHMÚ Družice • {chName}", ChmiFrames[FrameIndex].DisplayLabelCs);
                     StatusReported?.Invoke($"ČHMÚ Družice: {ChmiFrames.Count} snímků ({chName})");
                 }
@@ -105,7 +105,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             CurrentTitle = $"ČHMÚ {SatelliteService.GetChmiChannelDisplayNameCs(ChmiChannel)} ({ChmiDomain.ToUpperInvariant()}) • {f.DisplayLabelCs}";
             try
             {
-                byte[] bytes = await SatelliteService.FetchChmiSatelliteImageAsync(f, ct).ConfigureAwait(false);
+                byte[] bytes = await SatelliteService.FetchChmiSatelliteImageAsync(f, ct);
                 if (bytes != null && bytes.Length > 100)
                     SetBitmap(SKBitmap.Decode(bytes));
             }

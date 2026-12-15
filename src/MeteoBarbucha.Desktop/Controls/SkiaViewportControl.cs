@@ -119,6 +119,7 @@ namespace MeteoBarbucha.Desktop.Controls
         private double _panY;
         private bool _isPointerDown;
         private bool _isDragging;
+        private bool _suppressTransformEvents;
         private Point _pointerDownPos;
         private double _dragStartPanX;
         private double _dragStartPanY;
@@ -191,6 +192,7 @@ namespace MeteoBarbucha.Desktop.Controls
         public event EventHandler<ViewportPointerEventArgs> ViewportClicked;
         public event EventHandler<ViewportPointerEventArgs> ViewportHoverChanged;
         public event EventHandler<double> ZoomChanged;
+        public event EventHandler<(double Zoom, double NormPanX, double NormPanY)> ViewTransformChanged;
 
         static SkiaViewportControl()
         {
@@ -200,7 +202,7 @@ namespace MeteoBarbucha.Desktop.Controls
 
         public SkiaViewportControl()
         {
-            Cursor = new Cursor(StandardCursorType.Cross);
+            try { Cursor = new Cursor(StandardCursorType.Cross); } catch { }
         }
 
         private static double CoerceZoom(AvaloniaObject sender, double value)
@@ -281,6 +283,7 @@ namespace MeteoBarbucha.Desktop.Controls
             _panY = 0;
             ZoomLevel = Math.Max(1.0, MinZoom);
             InvalidateVisual();
+            RaiseViewTransformChanged();
         }
 
         public void SetZoomAroundPoint(double targetZoom, Point anchorScreenPoint)
@@ -296,6 +299,53 @@ namespace MeteoBarbucha.Desktop.Controls
             ZoomLevel = newZoom;
             ClampPan();
             InvalidateVisual();
+            RaiseViewTransformChanged();
+        }
+
+        public (double Zoom, double NormPanX, double NormPanY) GetNormalizedTransform()
+        {
+            double w = Bounds.Width > 1 ? Bounds.Width : 1.0;
+            double h = Bounds.Height > 1 ? Bounds.Height : 1.0;
+            return (ZoomLevel, _panX / w, _panY / h);
+        }
+
+        /// <summary>
+        /// Applies a synchronized zoom/pan transform from a sibling viewport without firing
+        /// ViewTransformChanged back (prevents feedback loops in Multi-view).
+        /// </summary>
+        public void ApplySyncedTransform(double targetZoom, double normPanX, double normPanY)
+        {
+            _suppressTransformEvents = true;
+            try
+            {
+                double newZoom = CoerceZoom(this, targetZoom);
+                double w = Bounds.Width > 1 ? Bounds.Width : 0.0;
+                double h = Bounds.Height > 1 ? Bounds.Height : 0.0;
+                if (w > 0 && h > 0)
+                {
+                    _panX = normPanX * w;
+                    _panY = normPanY * h;
+                }
+                else
+                {
+                    _panX = 0;
+                    _panY = 0;
+                }
+                ZoomLevel = newZoom;
+                ClampPan();
+                InvalidateVisual();
+            }
+            finally
+            {
+                _suppressTransformEvents = false;
+            }
+        }
+
+        private void RaiseViewTransformChanged()
+        {
+            if (_suppressTransformEvents) return;
+            var t = GetNormalizedTransform();
+            ViewTransformChanged?.Invoke(this, t);
         }
 
         public Point ScreenToContentPoint(Point screenPoint)
@@ -405,6 +455,7 @@ namespace MeteoBarbucha.Desktop.Controls
                     _panY = _dragStartPanY + dy;
                     ClampPan();
                     InvalidateVisual();
+                    RaiseViewTransformChanged();
                 }
             }
 

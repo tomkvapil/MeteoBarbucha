@@ -2,7 +2,23 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
-## [2.0.0-dev.1] - 2026-12-14 (větev `dev` — „Kokpit prognostika ČHMÚ“)
+## [2.0.0-dev.2] - 2026-12-15 (větev `dev`)
+### Added / Changed / Fixed
+- **Záhlaví aplikace:** Zkrácen titulek okna na čisté `MeteoBarbucha ČR 2.0` (odstraněn podtitul „Kokpit prognostika ČHMÚ“).
+- **Jednotný čistý mapový vzor ve stylu ČHMÚ napříč celou aplikací (`CzechMapSkiaRenderer`, `CzechRiversGeoData`, `RadarSatelliteSkiaRenderer`):**
+  - Zrušen přepínač `ČÚZK Šedá / ČÚZK ZTM / Ortofoto` a rasterové dlaždice ČÚZK/ArcGIS.
+  - Nový 100% vektorový podklad s čistou světlou plochou ČR, jemnými modrými hlavními řekami (Labe, Vltava, Morava, Dyje, Odra, Ohře, Berounka, Sázava aj.), ostrými hranicemi sousedních států bez dvojitého překryvu, výraznou státní hranicí ČR, 14 kraji a postupnými 206 ORP + okresními městy.
+  - Sjednoceno v **Mapách ČR**, **Přehledu směny (6×)**, **Radaru (ČHMÚ CZRAD i Střední Evropa RainViewer)** a **Výstrahách SIVS & Hydro**.
+- **Zjednodušení Map ČR a synchronizace pohybu (`CzechMapsView`, `SkiaViewportControl`):**
+  - Odstraněny záložky **Detail** a **Oblast** — ponechány pouze **Multi-view**, **Kraje (14)** a **ORP (206)**.
+  - Zoom kolečkem, tažení myší i dvojklik-reset se v reálném čase synchronizují napříč všemi zobrazenými modely v Multi-view (i v 6mapovém Přehledu směny).
+- **Automatické stahování při změně parametru & oprava konektoru stanic ČHMÚ (`MainWindowViewModel`, `CzechMapsViewModel`, `StationsDiagnosticsViewModel`, `ChmiOpenDataService`):**
+  - Odstraněno `.ConfigureAwait(false)` ze všech Desktop ViewModelů a doplněno bezpečné UI-vláknové marshallování `LogLines` / `Stations` (`Call from invalid thread` zcela vyřešeno).
+  - Překliknutí parametru v Mapách ČR nyní automaticky stáhne a překreslí data bez klikání na *Načíst*; `ChmiOpenDataService` spolehlivě vybírá nejnovější `meta1-YYYYMMDD.json`.
+- **Termodiagram (`ThermodiagramSkiaRenderer`, `PointInspectorView`):** Obnoven přepínač mezi **Skew-T log-P** a **Emagramem (rovné izotermy)**.
+- **Družice ČHMÚ (`RadarSatelliteSkiaRenderer`, `SatelliteView`):** Nakalibrována projekce pro domény `cz`, `ce` i `eu` (`1160 × 800`) s vykreslením pobřeží, hranic a **červené hranice ČR** stejně jako v EUMETSATu.
+
+## [2.0.0-dev.1] - 2026-12-14 (větev `dev`)
 ### Added / Changed
 - **Přechod na C# `.NET 10` + Avalonia UI 11 + GPU SkiaSharp** (víceprojektová architektura `Core`, `Rendering`, `Desktop`, `Tests` se 100 % zachováním veškeré funkčnosti v1.5.0).
 - **Nová 9režimová levá ikonová navigace (klávesy `1`–`9`)** odstraňující rozkol mezi parametry předpovědí a specializovanými obrazovkami:

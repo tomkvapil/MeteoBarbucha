@@ -67,28 +67,45 @@ namespace MeteoBarbucha.Rendering
             canvas.Save();
             canvas.ClipRect(fitRect);
 
-            // Cartographic land base under basemap tiles
-            using (var land = new SKPaint { Color = new SKColor(232, 238, 232), Style = SKPaintStyle.Fill })
-                canvas.DrawRect(fitRect, land);
+            // Unified clean ČHMÚ-style vector basemap for Central Europe (no cluttered raster tiles)
+            using (var sea = new SKPaint { Color = new SKColor(228, 233, 239), Style = SKPaintStyle.Fill })
+                canvas.DrawRect(fitRect, sea);
 
-            // 1. Official topographic basemap tiles (ArcGIS World Topo / Light Gray)
-            if (basemapTiles != null && basemapTiles.Count > 0)
+            // Subtle lat/lon graticule matching CzechMapSkiaRenderer
+            using (var gridPaint = new SKPaint { Color = new SKColor(148, 163, 184, 42), StrokeWidth = 0f, Style = SKPaintStyle.Stroke })
             {
-                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
-                foreach (var kv in basemapTiles)
+                for (int lon = 6; lon <= 24; lon += 2)
                 {
-                    if (kv.Value == null || kv.Value.Handle == IntPtr.Zero) continue;
-                    var tb = CuzkTileService.TileToBounds(kv.Key.Z, kv.Key.X, kv.Key.Y);
-                    var tl = Project(tb.MinLon, tb.MaxLat);
-                    var br = Project(tb.MaxLon, tb.MinLat);
-                    var dst = new SKRect(tl.X, tl.Y, br.X, br.Y);
-                    if (!dst.IntersectsWith(fitRect)) continue;
-                    using var img = SKImage.FromBitmap(kv.Value);
-                    if (img != null) canvas.DrawImage(img, dst, sampling);
+                    float x = Project(lon, 50.0).X;
+                    canvas.DrawLine(x, fitRect.Top, x, fitRect.Bottom, gridPaint);
+                }
+                for (int lat = 46; lat <= 54; lat += 2)
+                {
+                    float y = Project(15.0, lat).Y;
+                    canvas.DrawLine(fitRect.Left, y, fitRect.Right, y, gridPaint);
                 }
             }
 
-            // 2. RainViewer radar precipitation tiles on top of basemap
+            // Bright clean Czechia fill matching Multi-view ČHMÚ style
+            if (CzechGeoData.KrajePolygons != null)
+            {
+                using var czFill = new SKPaint { Color = new SKColor(249, 251, 253), Style = SKPaintStyle.Fill, IsAntialias = true };
+                for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
+                {
+                    var poly = CzechGeoData.KrajePolygons[i];
+                    if (poly == null || poly.Length < 6) continue;
+                    using var p = new SKPath();
+                    for (int k = 0; k < poly.Length - 1; k += 2)
+                    {
+                        var pt = Project(poly[k], poly[k + 1]);
+                        if (k == 0) p.MoveTo(pt); else p.LineTo(pt);
+                    }
+                    p.Close();
+                    canvas.DrawPath(p, czFill);
+                }
+            }
+
+            // 1. RainViewer radar precipitation tiles on top of clean ČHMÚ-style vector basemap
             if (radarTiles != null)
             {
                 using var tp = new SKPaint { IsAntialias = true, Color = SKColors.White.WithAlpha(215) };
@@ -106,8 +123,9 @@ namespace MeteoBarbucha.Rendering
                 }
             }
 
-            // 3. Sharp borders + highlighted red Czechia + reference cities
-            DrawEuropeVectorOverlay(canvas, Project, new SKColor(30, 41, 59, 185), new SKColor(51, 65, 85, 195), new SKColor(220, 38, 38, 240));
+            // 2. Subtle blue major Czech rivers + sharp borders + bold Czechia + reference cities
+            DrawCzechRiversOverlay(canvas, Project, new SKColor(59, 130, 246, 135), 1.0f);
+            DrawEuropeVectorOverlay(canvas, Project, new SKColor(51, 65, 85, 200), new SKColor(71, 85, 105, 195), new SKColor(15, 23, 42, 235));
             DrawCityMarkers(canvas, fitRect, Project);
 
             if (!string.IsNullOrEmpty(timestampLabel))
@@ -165,10 +183,14 @@ namespace MeteoBarbucha.Rendering
                 var br = Project(czradMaxLon, czradMinLat);
                 var dst = new SKRect(tl.X, tl.Y, br.X, br.Y);
                 using var img = SKImage.FromBitmap(chmiRadarPng);
-                using var paint = new SKPaint { IsAntialias = true, Color = SKColors.White.WithAlpha(220) };
+                using var paint = new SKPaint { IsAntialias = true, Color = SKColors.White.WithAlpha(215) };
                 if (img != null)
                     canvas.DrawImage(img, dst, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None), paint);
             }
+
+            // Re-draw crisp Czechia regional & national borders + rivers lightly on top of radar echoes for clarity
+            DrawCzechRiversOverlay(canvas, Project, new SKColor(59, 130, 246, 110), 0.9f);
+            DrawCzechBordersSimple(canvas, Project, new SKColor(15, 23, 42, 225), 1.3f);
 
             if (!string.IsNullOrEmpty(timestampLabel))
                 DrawStampBadge(canvas, bounds, "ČHMÚ CZRAD • " + timestampLabel);
@@ -233,6 +255,114 @@ namespace MeteoBarbucha.Rendering
                 DrawStampBadge(canvas, fitRect, titleLabel);
 
             canvas.Restore();
+        }
+
+        /// <summary>
+        /// Renders ČHMÚ geostationary satellite imagery (1160x800, domains: cz / ce / eu)
+        /// with calibrated coastline/country borders and highlighted RED Czechia outline
+        /// matching the EUMETSAT satellite view.
+        /// </summary>
+        public static void RenderChmiSatellite(
+            SKCanvas canvas,
+            SKRect bounds,
+            SKBitmap satelliteImage,
+            string domain = "cz",
+            string titleLabel = null)
+        {
+            using (var bg = new SKPaint { Color = new SKColor(7, 12, 22), Style = SKPaintStyle.Fill })
+                canvas.DrawRect(bounds, bg);
+
+            double imgW = (satelliteImage != null && satelliteImage.Width > 0) ? satelliteImage.Width : 1160.0;
+            double imgH = (satelliteImage != null && satelliteImage.Height > 0) ? satelliteImage.Height : 800.0;
+            var fitRect = ComputeAspectFitRect(imgW / imgH, bounds);
+
+            canvas.Save();
+            canvas.ClipRect(fitRect);
+
+            if (satelliteImage != null && satelliteImage.Handle != IntPtr.Zero)
+            {
+                using var img = SKImage.FromBitmap(satelliteImage);
+                if (img != null)
+                    canvas.DrawImage(img, fitRect, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+            }
+
+            string normDom = SatelliteService.NormalizeDomain(domain);
+            SKPoint Project(double lon, double lat)
+            {
+                var (px, py) = ProjectChmiSat1160x800(lon, lat, normDom);
+                return new SKPoint(
+                    (float)(fitRect.Left + (px / 1160.0) * fitRect.Width),
+                    (float)(fitRect.Top + (py / 800.0) * fitRect.Height));
+            }
+
+            // Crisp coastlines, country borders & bright red Czechia outline (matching EUMETSAT)
+            DrawEuropeVectorOverlay(
+                canvas,
+                Project,
+                new SKColor(255, 255, 255, 190),
+                new SKColor(255, 255, 255, 165),
+                new SKColor(244, 63, 94, 245));
+
+            if (!string.IsNullOrEmpty(titleLabel))
+                DrawStampBadge(canvas, fitRect, titleLabel);
+
+            canvas.Restore();
+        }
+
+        /// <summary>
+        /// Calibrated projection from WGS84 (lon, lat) into ČHMÚ 1160x800 GEO satellite pixel coordinates
+        /// verified against live daytime vis-ir imagery (cz, ce, eu domains).
+        /// </summary>
+        public static (double Px, double Py) ProjectChmiSat1160x800(double lon, double lat, string domain)
+        {
+            string d = SatelliteService.NormalizeDomain(domain);
+            if (d == "eu")
+            {
+                double u = (lon - 10.0) / 20.0;
+                double v = (lat - 45.0) / 15.0;
+                double px = 658.5657 + 259.2772 * u - 9.3044 * v + 29.0405 * u * u - 84.2538 * u * v + 18.2975 * v * v;
+                double py = 474.4347 - 17.5130 * u - 205.3201 * v - 25.1013 * u * u + 14.1785 * u * v + 34.7876 * v * v;
+                return (px, py);
+            }
+
+            // CE and CZ domains share Web Mercator framing (CZ is calibrated crop inside CE: x0=322, y0=203, w=562, h=387.58)
+            double mx = lon * Math.PI / 180.0;
+            double my = ColorRamps.MercatorY(lat);
+            double ceX = 2375.0 * mx + 12.0;
+            double ceY = -2142.92 * my + 2554.71;
+            if (d == "ce")
+                return (ceX, ceY);
+
+            double czX = (ceX - 322.0) * (1160.0 / 562.0);
+            double czY = (ceY - 203.0) * (800.0 / 387.58);
+            return (czX, czY);
+        }
+
+        private static void DrawCzechRiversOverlay(SKCanvas canvas, Func<double, double, SKPoint> project, SKColor color, float width)
+        {
+            if (CzechRiversGeoData.MajorRivers == null) return;
+            using var paint = new SKPaint { Color = color, Style = SKPaintStyle.Stroke, StrokeWidth = width, StrokeCap = SKStrokeCap.Round, IsAntialias = true };
+            foreach (var pl in CzechRiversGeoData.MajorRivers)
+                DrawPolyline(canvas, pl, project, paint);
+        }
+
+        private static void DrawCzechBordersSimple(SKCanvas canvas, Func<double, double, SKPoint> project, SKColor color, float width)
+        {
+            if (CzechGeoData.KrajePolygons == null) return;
+            using var paint = new SKPaint { Color = color, Style = SKPaintStyle.Stroke, StrokeWidth = width, StrokeJoin = SKStrokeJoin.Bevel, IsAntialias = true };
+            for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
+            {
+                var poly = CzechGeoData.KrajePolygons[i];
+                if (poly == null || poly.Length < 6) continue;
+                using var path = new SKPath();
+                for (int k = 0; k < poly.Length - 1; k += 2)
+                {
+                    var pt = project(poly[k], poly[k + 1]);
+                    if (k == 0) path.MoveTo(pt); else path.LineTo(pt);
+                }
+                path.Close();
+                canvas.DrawPath(path, paint);
+            }
         }
 
         private static SKRect ComputeAspectFitRect(double aspect, SKRect bounds)

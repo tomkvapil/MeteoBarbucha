@@ -5,7 +5,7 @@
         xmlns:controls="clr-namespace:MeteoBarbucha.Desktop.Controls"
         x:Class="MeteoBarbucha.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="MeteoBarbucha ČR 2.0 — Kokpit prognostika ČHMÚ"
+        Title="MeteoBarbucha ČR 2.0"
         Width="1360"
         Height="860"
         MinWidth="1024"

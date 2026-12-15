@@ -108,19 +108,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             if (SourceMode == RadarSourceMode.CentralEuropeRainViewer)
             {
-                StatusReported?.Invoke("Stahuji mapový podklad a radar Střední Evropy (RainViewer)...");
-                var basemapTask = EnsureCentralEuropeBasemapAsync(ct);
-                var catalogTask = RadarService.FetchCentralEuropeCatalogAsync(ct);
-                await Task.WhenAll(basemapTask, catalogTask).ConfigureAwait(false);
-
-                RvCatalog = catalogTask.Result;
+                StatusReported?.Invoke("Stahuji radar Střední Evropy (RainViewer)...");
+                RvCatalog = await RadarService.FetchCentralEuropeCatalogAsync(ct);
                 RvFrames.Clear();
                 if (RvCatalog != null) RvFrames.AddRange(RvCatalog.AllFrames);
 
                 if (RvFrames.Count > 0)
                 {
                     FrameIndex = RvFrames.Count - 1;
-                    await LoadRainViewerFrameAsync(FrameIndex, ct).ConfigureAwait(false);
+                    await LoadRainViewerFrameAsync(FrameIndex, ct);
                     TimelineUpdated?.Invoke(RvFrames.Count, "Radar Střední Evropa (RainViewer)", RvFrames[FrameIndex].DisplayTimeCs);
                     StatusReported?.Invoke($"Radar Střední Evropa: {RvFrames.Count} snímků");
                 }
@@ -132,19 +128,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
             else
             {
-                StatusReported?.Invoke("Stahuji podklad ČÚZK a detailní radar ČR (ČHMÚ CZRAD)...");
-                var cuzkTask = _cuzkTileCache.EnsureCzechiaTilesAsync(CuzkStyle, 8, ct);
-                var framesTask = RadarService.FetchChmiRadarFramesAsync(ChmiProduct, 12, ct);
-                await Task.WhenAll(cuzkTask, framesTask).ConfigureAwait(false);
-
-                var list = framesTask.Result;
+                StatusReported?.Invoke("Stahuji detailní radar ČR (ČHMÚ CZRAD)...");
+                var list = await RadarService.FetchChmiRadarFramesAsync(ChmiProduct, 12, ct);
                 ChmiFrames.Clear();
                 if (list != null) ChmiFrames.AddRange(list);
 
                 if (ChmiFrames.Count > 0)
                 {
                     FrameIndex = ChmiFrames.Count - 1;
-                    await LoadChmiFrameAsync(FrameIndex, ct).ConfigureAwait(false);
+                    await LoadChmiFrameAsync(FrameIndex, ct);
                     TimelineUpdated?.Invoke(ChmiFrames.Count, "ČHMÚ CZRAD — " + RadarService.GetChmiProductDisplayNameCs(ChmiProduct), ChmiFrames[FrameIndex].DisplayLabelCs);
                     StatusReported?.Invoke($"ČHMÚ CZRAD: {ChmiFrames.Count} snímků ({RadarService.GetChmiProductDisplayNameCs(ChmiProduct)})");
                 }

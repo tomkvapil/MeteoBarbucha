@@ -20,10 +20,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
     public enum CzechSubViewMode
     {
         MultiView = 0,
-        Detail = 1,
-        Area = 2,
-        KrajeTable = 3,
-        OrpTable = 4
+        KrajeTable = 1,
+        OrpTable = 2
     }
 
     public partial class SelectableModelItem : ObservableObject
@@ -71,6 +69,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public event Action DataUpdated;
         public event Action VisualStepUpdated;
+        public event Action AutoRefreshRequested;
         public event Action<double, double, string, string> PointClicked;
         public event Action<string> CursorHoverReported;
         public event Action<string> StatusReported;
@@ -79,18 +78,14 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(IsMultiView))]
-        [NotifyPropertyChangedFor(nameof(IsDetailView))]
-        [NotifyPropertyChangedFor(nameof(IsAreaView))]
         [NotifyPropertyChangedFor(nameof(IsKrajeTableView))]
         [NotifyPropertyChangedFor(nameof(IsOrpTableView))]
         private CzechSubViewMode _subView = CzechSubViewMode.MultiView;
 
         [ObservableProperty] private CzechWeatherParameter _selectedParameter = CzechWeatherParameter.TotalPrecipitation;
-        [ObservableProperty] private CuzkMapStyle _basemapStyle = CuzkMapStyle.GrayDesaturated;
         [ObservableProperty] private ComparisonMode _comparisonMode = ComparisonMode.StandardValues;
         [ObservableProperty] private bool _showChmiStations = true;
         [ObservableProperty] private double _zoomLevel = 1.0;
-        [ObservableProperty] private string _selectedDetailModelKey = EnsembleStats.KeyMedian;
         [ObservableProperty] private string _orpSearchFilter = "";
         [ObservableProperty] private string _verificationSummaryText = "Verifikace ČHMÚ: čeká na data";
         [ObservableProperty] private int _activeTimelineStep = -1;
@@ -100,8 +95,6 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public CuzkTileCacheManager TileCache => _tileCache;
 
         public bool IsMultiView => SubView == CzechSubViewMode.MultiView;
-        public bool IsDetailView => SubView == CzechSubViewMode.Detail;
-        public bool IsAreaView => SubView == CzechSubViewMode.Area;
         public bool IsKrajeTableView => SubView == CzechSubViewMode.KrajeTable;
         public bool IsOrpTableView => SubView == CzechSubViewMode.OrpTable;
 
@@ -136,12 +129,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
             DataUpdated?.Invoke();
         }
 
-        [RelayCommand]
-        public void SetBasemapStyle(CuzkMapStyle style)
+        public void RequestAutoRefreshForParameterChange()
         {
-            BasemapStyle = style;
-            _ = _tileCache.EnsureCzechiaTilesAsync(style, 8).ContinueWith(_ => DataUpdated?.Invoke());
-            DataUpdated?.Invoke();
+            AutoRefreshRequested?.Invoke();
         }
 
         [RelayCommand]
@@ -184,8 +174,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             DateTime? startArg = Period.Mode == PeriodSelectionMode.Days ? null : startLocal;
             DateTime? endArg = Period.Mode == PeriodSelectionMode.Days ? null : endLocal;
 
-            StatusReported?.Invoke("Stahuji modely ČR a dlaždice ČÚZK...");
-            var tileTask = _tileCache.EnsureCzechiaTilesAsync(BasemapStyle, 8, ct);
+            StatusReported?.Invoke("Stahuji modely ČR (" + CzechData.GetParameterInfo(SelectedParameter).DisplayName + ")...");
 
             var result = await _weatherService.FetchPrecipitationAsync(
                 selected,
@@ -201,7 +190,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 null,
                 !_settings.WindUseKmh,
                 _settings.ImgwSparse6hStep,
-                forceRefresh: false).ConfigureAwait(false);
+                forceRefresh: false);
 
             result.ActiveComparisonMode = ComparisonMode;
             result.RollingWindowHours = Period.RollingWindowHours;
@@ -214,7 +203,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     var stations = await ChmiOpenDataService.FetchObservationsAsync(
                         SelectedParameter,
                         msg => AppLogger.Info("[ČHMÚ] " + msg),
-                        ct).ConfigureAwait(false);
+                        ct);
                     result.ChmiStations = stations ?? new List<ChmiStationObservation>();
                     bool online = result.ChmiStations.Count > 0;
                     string transport = ChmiOpenDataService.LastTransportUsed ?? "přímé";
@@ -243,16 +232,12 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 m.RunBadge = EnsembleStats.FormatShortModelRun(result, m.Id, false) ?? "";
             }
 
-            if (result.Models.Count > 0 && string.IsNullOrEmpty(SelectedDetailModelKey))
-                SelectedDetailModelKey = result.Models[0].Id;
-
             RebuildTables();
-            await tileTask.ConfigureAwait(false);
 
             int steps = result.TimeSteps != null ? result.TimeSteps.Count + 1 : 1;
             string span = FormatDataSpan(result);
             TimelineUpdated?.Invoke(steps, span, "Souhrn");
-            StatusReported?.Invoke(string.Format(ColorRamps.CzCulture, "Načteno {0} modelů • {1}", result.Models.Count, span));
+            StatusReported?.Invoke(string.Format(ColorRamps.CzCulture, "Načteno {0} modelů • {1} • {2}", result.Models.Count, CzechData.GetParameterInfo(SelectedParameter).MapTitle, span));
             DataUpdated?.Invoke();
         }
 
@@ -279,12 +264,6 @@ namespace MeteoBarbucha.Desktop.ViewModels
             if (CurrentForecast == null) return;
             RebuildOrpRowsOnly();
             if (IsOrpTableView)
-                DataUpdated?.Invoke();
-        }
-
-        partial void OnSelectedDetailModelKeyChanged(string value)
-        {
-            if (IsDetailView || IsAreaView)
                 DataUpdated?.Invoke();
         }
 

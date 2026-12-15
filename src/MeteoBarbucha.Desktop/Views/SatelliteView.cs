@@ -76,14 +76,14 @@ namespace MeteoBarbucha.Desktop.Views
             };
             _cmbDomain = new ComboBox
             {
-                ItemsSource = new[] { "ČR (detail)", "Evropa (širší)" },
-                SelectedIndex = _vm.ChmiDomain == "eu" ? 1 : 0,
-                MinWidth = 125,
+                ItemsSource = new[] { "ČR (detail)", "Střední Evropa (CE)", "Evropa (širší)" },
+                SelectedIndex = _vm.ChmiDomain == "eu" ? 2 : _vm.ChmiDomain == "ce" ? 1 : 0,
+                MinWidth = 155,
                 IsVisible = false
             };
             _cmbDomain.SelectionChanged += (_, _) =>
             {
-                string d = _cmbDomain.SelectedIndex == 1 ? "eu" : "cz";
+                string d = _cmbDomain.SelectedIndex == 2 ? "eu" : _cmbDomain.SelectedIndex == 1 ? "ce" : "cz";
                 if (d != _vm.ChmiDomain)
                 {
                     _vm.ChmiDomain = d;
@@ -107,8 +107,10 @@ namespace MeteoBarbucha.Desktop.Views
                 canvas.Save();
                 canvas.Translate((float)state.PanX, (float)state.PanY);
                 canvas.Scale((float)state.ZoomLevel, (float)state.ZoomLevel);
-                bool drawBorders = _vm.SourceMode == SatelliteSourceMode.EumetsatEurope;
-                RadarSatelliteSkiaRenderer.RenderEuropeSatellite(canvas, rect, _vm.ActiveBitmap, drawBorders, _vm.CurrentTitle);
+                if (_vm.SourceMode == SatelliteSourceMode.EumetsatEurope)
+                    RadarSatelliteSkiaRenderer.RenderEuropeSatellite(canvas, rect, _vm.ActiveBitmap, true, _vm.CurrentTitle);
+                else
+                    RadarSatelliteSkiaRenderer.RenderChmiSatellite(canvas, rect, _vm.ActiveBitmap, _vm.ChmiDomain, _vm.CurrentTitle);
                 canvas.Restore();
             };
 

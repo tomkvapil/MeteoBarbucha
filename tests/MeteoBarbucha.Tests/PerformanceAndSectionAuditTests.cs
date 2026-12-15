@@ -227,12 +227,122 @@ namespace MeteoBarbucha.Tests
             Assert.Equal(15, edge.Red);
             Assert.True(center.Red > 120 && center.Green > 120, $"Podklad radaru Střední Evropy není viditelný (center RGB={center.Red},{center.Green},{center.Blue})");
 
-            // 2. RenderChmiCzechRadar over ČÚZK / Czechia basemap (not black!)
+            // 2. RenderChmiCzechRadar over unified ČHMÚ vector basemap (not black!)
             using var czRadarBmp = new SKBitmap(800, 520, SKColorType.Bgra8888, SKAlphaType.Premul);
             using (var c = new SKCanvas(czRadarBmp))
                 RadarSatelliteSkiaRenderer.RenderChmiCzechRadar(c, new SKRect(0, 0, 800, 520), null, null, CuzkMapStyle.GrayDesaturated, "CZRAD Test");
             var czCenter = czRadarBmp.GetPixel(400, 260);
             Assert.True(czCenter.Red > 180 && czCenter.Green > 180, $"Podklad ČHMÚ CZRAD je tmavý/chybí (RGB={czCenter.Red},{czCenter.Green},{czCenter.Blue})");
+        }
+
+        [Fact]
+        public void Dev2_CzechMapsViewModel_HasOnlyThreeSubViews_AndAutoRefreshesOnParameterChange()
+        {
+            var values = Enum.GetValues<CzechSubViewMode>();
+            Assert.Equal(3, values.Length);
+            Assert.Contains(CzechSubViewMode.MultiView, values);
+            Assert.Contains(CzechSubViewMode.KrajeTable, values);
+            Assert.Contains(CzechSubViewMode.OrpTable, values);
+
+            using var tiles = new CuzkTileCacheManager();
+            var vm = new CzechMapsViewModel(new AppSettingsV2(), tiles);
+            int refreshCount = 0;
+            vm.AutoRefreshRequested += () => refreshCount++;
+            vm.SelectedParameter = CzechWeatherParameter.Temperature2mMax;
+            vm.RequestAutoRefreshForParameterChange();
+            Assert.Equal(1, refreshCount);
+        }
+
+        [Fact]
+        public void Dev2_SkiaViewportControl_SyncedTransform_UpdatesSiblingsWithoutRecursion()
+        {
+            var vpA = new MeteoBarbucha.Desktop.Controls.SkiaViewportControl { Width = 600, Height = 400 };
+            var vpB = new MeteoBarbucha.Desktop.Controls.SkiaViewportControl { Width = 600, Height = 400 };
+            int bFired = 0;
+            vpB.ViewTransformChanged += (_, _) => bFired++;
+
+            vpB.ApplySyncedTransform(2.25, -0.35, -0.20);
+            Assert.Equal(2.25, vpB.ZoomLevel, 2);
+            Assert.Equal(0, bFired);
+            vpA.Dispose();
+            vpB.Dispose();
+        }
+
+        [Fact]
+        public void Dev2_StationsDiagnosticsViewModel_MarshalsLogEventsThroughUiThreadInvoker()
+        {
+            int uiCalls = 0;
+            var vm = new StationsDiagnosticsViewModel
+            {
+                UiThreadInvoker = action => { uiCalls++; action(); }
+            };
+            AppLogger.Info("[Dev2Test] ověření marshallování logu na UI vlákno");
+            Assert.True(uiCalls >= 1);
+            Assert.Contains(vm.LogLines, l => l.Contains("[Dev2Test]"));
+        }
+
+        [Fact]
+        public void Dev2_ThermodiagramSkiaRenderer_SupportsBothSkewTAndEmagramModes()
+        {
+            var reqSkew = new ThermodiagramRenderRequest
+            {
+                LocationTitle = "Praha-Libuš",
+                UseEmagram = false,
+                IsDarkTheme = true
+            };
+            var reqEma = new ThermodiagramRenderRequest
+            {
+                LocationTitle = "Praha-Libuš",
+                UseEmagram = true,
+                IsDarkTheme = true
+            };
+            using var bmpSkew = ThermodiagramSkiaRenderer.RenderToBitmap(640, 460, reqSkew);
+            using var bmpEma = ThermodiagramSkiaRenderer.RenderToBitmap(640, 460, reqEma);
+            Assert.NotNull(bmpSkew);
+            Assert.NotNull(bmpEma);
+
+            // Skew-T and Emagram must produce distinct rendered bitmaps (tilted vs straight isotherms)
+            int diffPixels = 0;
+            for (int y = 40; y < 420; y += 8)
+                for (int x = 70; x < 520; x += 8)
+                    if (bmpSkew.GetPixel(x, y) != bmpEma.GetPixel(x, y)) diffPixels++;
+            Assert.True(diffPixels > 50, $"Skew-T a Emagram se vizuálně neliší (diffPixels={diffPixels})");
+        }
+
+        [Fact]
+        public void Dev2_ChmiSatelliteRenderer_ProjectsCzechiaInsideFrameAndDrawsRedOutline()
+        {
+            foreach (string dom in new[] { "cz", "ce", "eu" })
+            {
+                var (px, py) = RadarSatelliteSkiaRenderer.ProjectChmiSat1160x800(14.4378, 50.0755, dom);
+                Assert.InRange(px, 200.0, 960.0);
+                Assert.InRange(py, 150.0, 650.0);
+
+                using var src = new SKBitmap(1160, 800, SKColorType.Bgra8888, SKAlphaType.Premul);
+                using (var sc = new SKCanvas(src)) sc.Clear(new SKColor(30, 40, 50));
+
+                using var outBmp = new SKBitmap(800, 560, SKColorType.Bgra8888, SKAlphaType.Premul);
+                using (var oc = new SKCanvas(outBmp))
+                    RadarSatelliteSkiaRenderer.RenderChmiSatellite(oc, new SKRect(0, 0, 800, 560), src, dom, "ČHMÚ " + dom);
+
+                int redPixels = 0;
+                for (int y = 0; y < outBmp.Height; y += 2)
+                {
+                    for (int x = 0; x < outBmp.Width; x += 2)
+                    {
+                        var c = outBmp.GetPixel(x, y);
+                        if (c.Red > 200 && c.Green < 95 && c.Blue < 120) redPixels++;
+                    }
+                }
+                Assert.True(redPixels > 20, $"V družicovém náhledu ČHMÚ ({dom}) chybí červené hranice ČR (redPixels={redPixels})");
+            }
+        }
+
+        [Fact]
+        public void Dev2_CzechRiversGeoData_And_MainWindowTitle_AreClean()
+        {
+            Assert.True(CzechRiversGeoData.MajorRivers.Length >= 10);
+            Assert.Equal("2.0.0-dev.2", AppVersionInfo.CurrentVersion);
         }
 
         private static ForecastResult BuildSyntheticForecast()

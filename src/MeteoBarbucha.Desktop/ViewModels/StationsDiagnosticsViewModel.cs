@@ -26,6 +26,11 @@ namespace MeteoBarbucha.Desktop.ViewModels
     {
         private readonly Func<ChmiVerificationSummary> _verificationProvider;
 
+        /// <summary>
+        /// Marshals ObservableCollection mutations (LogLines, Stations) safely onto the Avalonia UI thread.
+        /// </summary>
+        public Action<Action> UiThreadInvoker { get; set; } = a => a();
+
         public ObservableCollection<StationRowItem> Stations { get; } = new();
         public ObservableCollection<ModelVerificationStats> VerificationLeaderboard { get; } = new();
         public ObservableCollection<string> LogLines { get; } = new();
@@ -42,7 +47,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public StationsDiagnosticsViewModel(Func<ChmiVerificationSummary> verificationProvider = null)
         {
             _verificationProvider = verificationProvider;
-            AppLogger.LogEntryWritten += _ => RefreshLogs();
+            AppLogger.LogEntryWritten += _ => UiThreadInvoker?.Invoke(RefreshLogs);
             RefreshLogs();
         }
 
@@ -55,43 +60,60 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     StationParameter,
                     msg => AppLogger.Info("[Diagnostika ČHMÚ] " + msg),
                     ct,
-                    forceRefresh: true).ConfigureAwait(false);
+                    forceRefresh: true);
 
-                Stations.Clear();
-                foreach (var st in list.OrderBy(s => s.RegionCode).ThenBy(s => s.Name))
-                {
-                    Stations.Add(new StationRowItem
+                var rows = list
+                    .OrderBy(s => s.RegionCode)
+                    .ThenBy(s => s.Name)
+                    .Select(st => new StationRowItem
                     {
                         Name = st.Name,
                         Region = st.RegionCode ?? "—",
                         Elevation = ColorRamps.FormatCz(st.Elevation, "0") + " m",
                         CurrentValue = st.CurrentValue.HasValue ? ColorRamps.FormatCz(st.CurrentValue.Value, "0.0") : "—",
                         ObservedAt = st.ObservedAtLocal > DateTime.MinValue ? st.ObservedAtLocal.ToString("dd.MM. HH:mm", ColorRamps.CzCulture) : "—"
-                    });
-                }
+                    })
+                    .ToList();
 
-                bool ok = list.Count > 0;
-                TransportSummary = ok
-                    ? $"ČHMÚ OpenData ONLINE • {list.Count} stanic • transport: {ChmiOpenDataService.LastTransportUsed ?? "přímé"}"
+                bool ok = rows.Count > 0;
+                string transport = ok
+                    ? $"ČHMÚ OpenData ONLINE • {rows.Count} stanic • transport: {ChmiOpenDataService.LastTransportUsed ?? "přímé"}"
                     : "ČHMÚ OpenData nedostupné";
-                LastErrorSummary = string.IsNullOrWhiteSpace(ChmiOpenDataService.LastErrorSummary)
+                string errText = string.IsNullOrWhiteSpace(ChmiOpenDataService.LastErrorSummary)
                     ? "Bez chyb (HTTP 200 OK)"
                     : ChmiOpenDataService.LastErrorSummary;
 
-                ChmiStatusUpdated?.Invoke(ok ? $"ČHMÚ Live ({list.Count} st.)" : "ČHMÚ nedostupné", ok);
-                StatusReported?.Invoke(TransportSummary);
+                UiThreadInvoker?.Invoke(() =>
+                {
+                    Stations.Clear();
+                    foreach (var r in rows) Stations.Add(r);
+                    TransportSummary = transport;
+                    LastErrorSummary = errText;
+                    RefreshVerification();
+                    RefreshLogs();
+                    DataUpdated?.Invoke();
+                });
+
+                ChmiStatusUpdated?.Invoke(ok ? $"ČHMÚ Live ({rows.Count} st.)" : "ČHMÚ nedostupné", ok);
+                StatusReported?.Invoke(transport);
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception ex)
             {
-                LastErrorSummary = HttpNetworkHelper.FormatDetailedError(ex);
-                TransportSummary = "ČHMÚ OpenData: chyba spojení";
-                AppLogger.Error("[Diagnostika ČHMÚ] " + LastErrorSummary);
+                string detail = HttpNetworkHelper.FormatDetailedError(ex);
+                AppLogger.Error("[Diagnostika ČHMÚ] " + detail);
+                UiThreadInvoker?.Invoke(() =>
+                {
+                    LastErrorSummary = detail;
+                    TransportSummary = "ČHMÚ OpenData: chyba spojení";
+                    RefreshVerification();
+                    RefreshLogs();
+                    DataUpdated?.Invoke();
+                });
                 ChmiStatusUpdated?.Invoke("ČHMÚ nedostupné (viz Log)", false);
             }
-
-            RefreshVerification();
-            RefreshLogs();
-            DataUpdated?.Invoke();
         }
 
         public void RefreshVerification()

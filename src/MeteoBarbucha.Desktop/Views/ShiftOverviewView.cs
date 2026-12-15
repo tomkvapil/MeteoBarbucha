@@ -132,9 +132,11 @@ namespace MeteoBarbucha.Desktop.Views
             if (b == null)
                 return new TextBlock { Text = "Stiskněte Načíst (F5) pro zobrazení všech 6 map ČR najednou.", Classes = { "muted" }, Margin = new Thickness(8) };
 
-            var tiles = _vm.TileCache.GetSnapshot(_vm.BasemapStyle, 8);
             var grid = new UniformGrid { Columns = 3 };
             string key = _vm.ActiveSourceKey;
+            var viewports = new List<SkiaViewportControl>();
+            bool syncing = false;
+
             foreach (var (title, res) in new[]
             {
                 ("Teplota MIN (°C)", b.Tmin),
@@ -150,12 +152,22 @@ namespace MeteoBarbucha.Desktop.Views
                     ModelKey = key,
                     ModelDisplayName = title,
                     Forecast = res,
-                    BasemapStyle = _vm.BasemapStyle,
-                    BasemapTiles = tiles,
                     ShowHeaderAndLegend = true,
                     ShowChmiStations = false
                 };
                 var vp = new SkiaViewportControl { MinHeight = 220 };
+                vp.ViewTransformChanged += (_, t) =>
+                {
+                    if (syncing) return;
+                    syncing = true;
+                    try
+                    {
+                        foreach (var sibling in viewports)
+                            if (!ReferenceEquals(sibling, vp))
+                                sibling.ApplySyncedTransform(t.Zoom, t.NormPanX, t.NormPanY);
+                    }
+                    finally { syncing = false; }
+                };
                 vp.RenderCallback = (canvas, rect, state) =>
                 {
                     req.ZoomLevel = state.ZoomLevel;
@@ -163,6 +175,7 @@ namespace MeteoBarbucha.Desktop.Views
                     req.PanPxY = state.PanY + (rect.Height * (state.ZoomLevel - 1.0)) * 0.5;
                     CzechMapSkiaRenderer.Render(canvas, rect, req);
                 };
+                viewports.Add(vp);
                 grid.Children.Add(new Border { Classes = { "CockpitCard" }, Padding = new Thickness(4), Margin = new Thickness(4), Child = vp });
             }
             return new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = grid };

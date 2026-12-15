@@ -74,7 +74,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 m.Id, ForecastDays, _settings.OpenMeteoCustomKeyOrUrl,
                 msg => AppLogger.Info("[Evropa] " + msg), ct)).ToList();
 
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+            await Task.WhenAll(tasks);
 
             LoadedModels.Clear();
             foreach (var t in tasks)

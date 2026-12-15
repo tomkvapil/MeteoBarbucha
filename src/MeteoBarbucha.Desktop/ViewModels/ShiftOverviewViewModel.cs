@@ -83,10 +83,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
             var models = _modelsProvider?.Invoke() ?? CzechData.AvailableModels.FindAll(m => CzechData.IsHighResModel(m.Id));
             StatusReported?.Invoke("Stahuji přehled směny (6 parametrů jedním dotazem)...");
 
-            var tileTask = _tileCache.EnsureCzechiaTilesAsync(BasemapStyle, 8, ct);
             var bundle = await ForecastOverviewService.FetchOverviewAsync(
                 models, startLocal, endLocal, !_settings.WindUseKmh, _settings.OpenMeteoCustomKeyOrUrl,
-                msg => AppLogger.Info("[Přehled 6×] " + msg), ct).ConfigureAwait(false);
+                msg => AppLogger.Info("[Přehled 6×] " + msg), ct);
 
             CurrentBundle = bundle;
             SourceKeys.Clear();
@@ -102,7 +101,6 @@ namespace MeteoBarbucha.Desktop.ViewModels
             SelectedSourceIndex = 0;
 
             RebuildRows();
-            await tileTask.ConfigureAwait(false);
             StatusReported?.Invoke("Přehled 6 parametrů načten: " + bundle.PeriodDescription);
             DataUpdated?.Invoke();
         }

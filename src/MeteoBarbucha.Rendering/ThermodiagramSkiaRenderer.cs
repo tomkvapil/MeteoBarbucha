@@ -13,6 +13,7 @@ namespace MeteoBarbucha.Rendering
         public List<ModelSoundingData> Models { get; set; }
         public RadiosondeProfile LiveRadiosonde { get; set; }
         public bool ShowLiveRadiosonde { get; set; } = true;
+        public bool UseEmagram { get; set; }
         public bool IsDarkTheme { get; set; } = true;
     }
 
@@ -47,6 +48,7 @@ namespace MeteoBarbucha.Rendering
             var plot = new SKRect(bounds.Left + padL, bounds.Top + padT, bounds.Right - padR, bounds.Bottom - padB);
             if (plot.Width < 40 || plot.Height < 40) return;
 
+            bool emagram = req != null && req.UseEmagram;
             double ln1000 = Math.Log(1000.0), ln200 = Math.Log(200.0);
             float YAtP(double pHpa)
             {
@@ -55,6 +57,11 @@ namespace MeteoBarbucha.Rendering
             }
             float SkewX(double tempC, double pHpa)
             {
+                if (emagram)
+                {
+                    // Classic Emagram: straight vertical isotherms (-65 °C .. +35 °C)
+                    return plot.Left + (float)((tempC + 65.0) / 100.0) * plot.Width;
+                }
                 double fracUp = (ln1000 - Math.Log(Math.Max(200.0, Math.Min(1000.0, pHpa)))) / (ln1000 - ln200);
                 return plot.Left + (float)((tempC + 40.0) / 75.0) * plot.Width + (float)(fracUp * plot.Width * 0.44);
             }
@@ -168,7 +175,9 @@ namespace MeteoBarbucha.Rendering
                     ColorRamps.DrawWindBarb(canvas, bounds.Right - 22f, y, ws.Value, wd.Value, dark ? new SKColor(203, 213, 225) : new SKColor(30, 41, 59), 14f);
             }
 
-            for (int t = -30; t <= 30; t += 10)
+            int tMinAxis = emagram ? -60 : -30;
+            int tMaxAxis = 30;
+            for (int t = tMinAxis; t <= tMaxAxis; t += 10)
             {
                 float x = SkewX(t, 1000);
                 if (x >= plot.Left + 8 && x <= plot.Right - 8)
@@ -178,7 +187,8 @@ namespace MeteoBarbucha.Rendering
             // Top title
             using var tf = new SKFont(SKTypeface.Default, 11.5f) { Embolden = true };
             using var tp = new SKPaint { Color = dark ? SKColors.White : new SKColor(15, 23, 42), IsAntialias = true };
-            string title = "Skew-T Termodiagram — " + (req?.LocationTitle ?? "Praha-Libuš");
+            string modeTitle = emagram ? "Emagram (rovné izotermy) — " : "Skew-T Termodiagram — ";
+            string title = modeTitle + (req?.LocationTitle ?? "Praha-Libuš");
             if (!string.IsNullOrEmpty(req?.ActiveIsoTime)) title += " (" + req.ActiveIsoTime.Replace("T", " ") + ")";
             canvas.DrawText(title, plot.Left, bounds.Top + 17f, SKTextAlign.Left, tf, tp);
         }

@@ -49,12 +49,16 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             Satellite = new SatelliteViewModel();
             AlertsHydro = new AlertsHydroViewModel(_tileCache);
 
-            // Wire UI-thread dispatcher for live Timeline playback timer
+            // Wire UI-thread dispatchers for live Timeline playback timer & Stations/AppLogger collections
             _mainVm.UiThreadInvoker = a => Dispatcher.UIThread.Post(a);
+            StationsDiagnostics.UiThreadInvoker = a => Dispatcher.UIThread.Post(a);
 
-            // Background prefetch of official ČÚZK basemap tiles so Mode 1 & Mode 7 show real maps immediately
-            _ = _tileCache.EnsureCzechiaTilesAsync(CzechMaps.BasemapStyle, 8)
-                .ContinueWith(_ => Dispatcher.UIThread.Post(() => CzechMaps.SetSubView(CzechMaps.SubView)));
+            // Auto-refresh Mode 1 (Mapy ČR) immediately whenever the user switches the weather parameter
+            CzechMaps.AutoRefreshRequested += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (_mainVm.ActiveMode == WorkspaceMode.CzechMaps)
+                    _ = _mainVm.RefreshAsync();
+            });
 
             // Register all 9 workspace views & contextual drawers (Modes 1 & 2 only)
             _mainVm.RegisterWorkspaceContent(WorkspaceMode.CzechMaps, new CzechMapsView(CzechMaps));
