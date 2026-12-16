@@ -60,6 +60,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly CuzkTileCacheManager _tileCache;
         private readonly AppSettingsV2 _settings;
         private bool _batchChangingModels;
+        private bool _isInitializingSettings = true;
 
         public PeriodSelectorViewModel Period { get; }
         public ObservableCollection<WeatherParameterInfo> Parameters { get; } = new();
@@ -127,6 +128,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 Models.Add(item);
             }
 
+            _isInitializingSettings = false;
             Period.RollingWindowChanged += OnRollingWindowChanged;
             Period.SettingsChanged += OnPeriodSettingsChanged;
             SaveCurrentPreferences();
@@ -187,7 +189,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         private void OnModelSelectionChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            if (!_batchChangingModels && e.PropertyName == nameof(SelectableModelItem.IsSelected))
+            if (!_isInitializingSettings && !_batchChangingModels && e.PropertyName == nameof(SelectableModelItem.IsSelected))
                 SaveCurrentPreferences();
         }
 
@@ -209,7 +211,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         partial void OnSelectedParameterChanged(CzechWeatherParameter value)
         {
-            if (_settings != null && Models != null)
+            if (!_isInitializingSettings && _settings != null && Models != null)
                 SaveCurrentPreferences();
         }
 
