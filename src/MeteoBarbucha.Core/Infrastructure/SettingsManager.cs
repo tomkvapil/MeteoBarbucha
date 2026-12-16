@@ -48,6 +48,15 @@ namespace MeteoBarbucha.Core.Infrastructure
         [JsonIgnore]
         public string OpenMeteoCustomKeyOrUrl { get; set; }
 
+        // If DPAPI decryption fails, preserve the original ciphertext on the next save.
+        // These flags are in-memory only and do not prevent an explicit user key removal
+        // when decryption succeeded.
+        [JsonIgnore]
+        public bool PreserveMeteologixApiKeyProtected { get; set; }
+
+        [JsonIgnore]
+        public bool PreserveOpenMeteoKeyOrUrlProtected { get; set; }
+
         public CzechWeatherParameter GetSelectedParameter()
         {
             if (!string.IsNullOrEmpty(SelectedParameterKey) &&
@@ -165,6 +174,12 @@ namespace MeteoBarbucha.Core.Infrastructure
 
         private static string UnprotectSecretWindows(string base64Protected)
         {
+            return UnprotectSecretWindows(base64Protected, out _);
+        }
+
+        private static string UnprotectSecretWindows(string base64Protected, out bool success)
+        {
+            success = false;
             if (string.IsNullOrEmpty(base64Protected) || !OperatingSystem.IsWindows())
                 return "";
 
@@ -172,6 +187,7 @@ namespace MeteoBarbucha.Core.Infrastructure
             {
                 byte[] enc = Convert.FromBase64String(base64Protected);
                 byte[] raw = ProtectedData.Unprotect(enc, Entropy, DataProtectionScope.CurrentUser);
+                success = true;
                 return Encoding.UTF8.GetString(raw);
             }
             catch (Exception ex)
@@ -304,9 +320,15 @@ namespace MeteoBarbucha.Core.Infrastructure
             if (OperatingSystem.IsWindows())
             {
                 if (!string.IsNullOrEmpty(settings.MeteologixApiKeyProtected))
-                    settings.MeteologixApiKey = UnprotectSecretWindows(settings.MeteologixApiKeyProtected);
+                {
+                    settings.MeteologixApiKey = UnprotectSecretWindows(settings.MeteologixApiKeyProtected, out bool mlxDecrypted);
+                    settings.PreserveMeteologixApiKeyProtected = !mlxDecrypted;
+                }
                 if (!string.IsNullOrEmpty(settings.OpenMeteoKeyOrUrlProtected))
-                    settings.OpenMeteoCustomKeyOrUrl = UnprotectSecretWindows(settings.OpenMeteoKeyOrUrlProtected);
+                {
+                    settings.OpenMeteoCustomKeyOrUrl = UnprotectSecretWindows(settings.OpenMeteoKeyOrUrlProtected, out bool openMeteoDecrypted);
+                    settings.PreserveOpenMeteoKeyOrUrlProtected = !openMeteoDecrypted;
+                }
             }
             else
             {
@@ -449,10 +471,18 @@ namespace MeteoBarbucha.Core.Infrastructure
                     CuzkBasemapLayerKey = settings.CuzkBasemapLayerKey,
                     SelectedModelIds = settings.SelectedModelIds != null ? new List<string>(settings.SelectedModelIds) : null,
                     MeteologixApiKeyProtected = OperatingSystem.IsWindows()
-                        ? (!string.IsNullOrEmpty(mlxPlain) ? ProtectSecretWindows(mlxPlain) : settings.MeteologixApiKeyProtected)
+                        ? (!string.IsNullOrEmpty(mlxPlain)
+                            ? ProtectSecretWindows(mlxPlain)
+                            : settings.PreserveMeteologixApiKeyProtected
+                                ? settings.MeteologixApiKeyProtected
+                                : null)
                         : null,
                     OpenMeteoKeyOrUrlProtected = OperatingSystem.IsWindows()
-                        ? (!string.IsNullOrEmpty(omPlain) ? ProtectSecretWindows(omPlain) : settings.OpenMeteoKeyOrUrlProtected)
+                        ? (!string.IsNullOrEmpty(omPlain)
+                            ? ProtectSecretWindows(omPlain)
+                            : settings.PreserveOpenMeteoKeyOrUrlProtected
+                                ? settings.OpenMeteoKeyOrUrlProtected
+                                : null)
                         : null
                 };
 
