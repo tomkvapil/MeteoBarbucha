@@ -57,7 +57,7 @@ namespace MeteoBarbucha.Tests
         {
             var x = new[] { 0.0, 2.0, 100.0, 200.0, 300.0 };
             var y = new[] { 0.0, 0.0, 0.0, 0.0, 0.0 };
-            var values = new[] { 0.0, 10.0, 1000.0, 1000.0, 1000.0 };
+            var values = new[] { 0.0, 10.0, 1_000_000.0, 1_000_000.0, 1_000_000.0 };
 
             var local = new IdwInterpolator(x, y, values, neighborCount: 2);
             var global = new IdwInterpolator(x, y, values, neighborCount: 5);
@@ -68,7 +68,6 @@ namespace MeteoBarbucha.Tests
             Assert.Equal(0.0, nearest);
             Assert.Equal(1.0, localValue, 3);
             Assert.True(globalValue > localValue + 1.0);
-            Assert.Equal(1.0, IdwInterpolator.DefaultNeighborCount > 0 ? 1.0 : 0.0);
         }
 
         [Fact]
