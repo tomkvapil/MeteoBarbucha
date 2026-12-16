@@ -116,7 +116,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
                         {
                             lock (_bmpLock)
                             {
-                                if (_ceBasemapTiles.TryGetValue(c, out var old)) { try { old?.Dispose(); } catch { } }
+                                if (_disposed)
+                                {
+                                    bmp.Dispose();
+                                    return;
+                                }
+
+                                if (_ceBasemapTiles.TryGetValue(c, out var old))
+                                    old?.Dispose();
+
                                 _ceBasemapTiles[c] = bmp;
                             }
                         }
@@ -236,6 +244,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
 
             var nextCts = new CancellationTokenSource();
+            CancellationToken timelineToken = nextCts.Token;
             var previous = Interlocked.Exchange(ref _stepCts, nextCts);
             if (previous != null) { try { previous.Cancel(); previous.Dispose(); } catch { } }
 
@@ -257,7 +266,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     Interlocked.CompareExchange(ref _stepCts, null, nextCts);
                     nextCts.Dispose();
                 }
-            }, nextCts.Token);
+            }, timelineToken);
         }
 
         private async Task LoadRainViewerFrameAsync(RainViewerFrame frame, CancellationToken ct, int generation)

@@ -7,6 +7,7 @@ using System.Text;
 using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Infrastructure;
 using MeteoBarbucha.Core.Models;
+using MeteoBarbucha.Core.Services;
 using Xunit;
 
 namespace MeteoBarbucha.Tests
@@ -160,6 +161,30 @@ namespace MeteoBarbucha.Tests
                 if (Directory.Exists(tempDir))
                     Directory.Delete(tempDir, true);
             }
+        }
+
+        [Fact]
+        public void UpdateService_RejectsInsecurePortsCredentialsAndLookalikeHosts()
+        {
+            Assert.True(UpdateService.IsAllowedHttpsUrl(
+                "https://github.com/tomkvapil/MeteoBarbucha/releases/latest", null));
+            Assert.True(UpdateService.IsAllowedHttpsUrl(
+                "https://release-assets.githubusercontent.com/file.exe", null));
+
+            Assert.False(UpdateService.IsAllowedHttpsUrl(
+                "http://github.com/tomkvapil/MeteoBarbucha", null));
+            Assert.False(UpdateService.IsAllowedHttpsUrl(
+                "https://github.com:8443/tomkvapil/MeteoBarbucha", null));
+            Assert.False(UpdateService.IsAllowedHttpsUrl(
+                "https://user:password@github.com/tomkvapil/MeteoBarbucha", null));
+            Assert.False(UpdateService.IsAllowedHttpsUrl(
+                "https://evil.github.com/tomkvapil/MeteoBarbucha", null));
+            Assert.False(UpdateService.IsAllowedHttpsUrl(
+                "https://github.com.evil.example/tomkvapil/MeteoBarbucha", null));
+            Assert.True(UpdateService.IsAllowedHttpsUrl(
+                "https://updates.example.org/manifest.json", "updates.example.org"));
+            Assert.False(UpdateService.IsAllowedHttpsUrl(
+                "https://cdn.updates.example.org/manifest.json", "updates.example.org"));
         }
 
         [Fact]

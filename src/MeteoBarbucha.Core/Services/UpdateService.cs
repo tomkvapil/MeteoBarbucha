@@ -191,8 +191,7 @@ namespace MeteoBarbucha.Core.Services
             for (int i = 0; i < TrustedHosts.Length; i++)
             {
                 string trusted = TrustedHosts[i];
-                if (string.Equals(host, trusted, StringComparison.OrdinalIgnoreCase) ||
-                    host.EndsWith("." + trusted, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(host, trusted, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
 
