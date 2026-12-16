@@ -107,6 +107,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
             foreach (var p in CzechData.Parameters)
                 Parameters.Add(p);
 
+            if (Parameters.Any(p => p.Parameter == _settings.GetSelectedParameter()))
+                SelectedParameter = _settings.GetSelectedParameter();
+
             var defaultSelected = new HashSet<string>(_settings.SelectedModelIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             if (defaultSelected.Count == 0)
             {
@@ -117,9 +120,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
 
             foreach (var m in CzechData.AvailableModels)
-                Models.Add(new SelectableModelItem(m, defaultSelected.Contains(m.Id)));
+            {
+                var item = new SelectableModelItem(m, defaultSelected.Contains(m.Id));
+                item.PropertyChanged += OnModelSelectionChanged;
+                Models.Add(item);
+            }
 
             Period.RollingWindowChanged += OnRollingWindowChanged;
+            Period.SettingsChanged += OnPeriodSettingsChanged;
+            SaveCurrentPreferences();
         }
 
         [RelayCommand]
@@ -165,6 +174,34 @@ namespace MeteoBarbucha.Desktop.ViewModels
             return list;
         }
 
+        private void OnModelSelectionChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(SelectableModelItem.IsSelected))
+                SaveCurrentPreferences();
+        }
+
+        private void OnPeriodSettingsChanged()
+        {
+            SaveCurrentPreferences();
+        }
+
+        private void SaveCurrentPreferences()
+        {
+            _settings.SelectedParameterKey = SelectedParameter.ToString();
+            _settings.SelectedModelIds = Models
+                .Where(m => m.IsSelected)
+                .Select(m => m.Id)
+                .ToList();
+            Period.SaveToSettings(_settings);
+            SettingsManager.Save(_settings);
+        }
+
+        partial void OnSelectedParameterChanged(CzechWeatherParameter value)
+        {
+            if (_settings != null && Models != null)
+                SaveCurrentPreferences();
+        }
+
         public async Task FetchAsync(CancellationToken ct = default)
         {
             var selected = GetSelectedModels();
@@ -185,7 +222,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 _settings.MeteologixApiKey,
                 msg => AppLogger.Info("[Mapy ČR] " + msg),
                 ct,
-                DataSourcePreference.AutoMultiSource,
+                _settings.GetDataSourcePreference(),
                 _settings.OpenMeteoCustomKeyOrUrl,
                 null,
                 !_settings.WindUseKmh,

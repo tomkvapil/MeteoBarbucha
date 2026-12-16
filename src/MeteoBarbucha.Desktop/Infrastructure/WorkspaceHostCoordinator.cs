@@ -37,6 +37,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
         {
             _mainVm = mainVm ?? throw new ArgumentNullException(nameof(mainVm));
             var settings = mainVm.Settings;
+            _sharedPeriod.ApplySettings(settings);
 
             CzechMaps = new CzechMapsViewModel(settings, _tileCache, _sharedPeriod);
             ShiftOverview = new ShiftOverviewViewModel(settings, _tileCache, _sharedPeriod, () => CzechMaps.GetSelectedModels());

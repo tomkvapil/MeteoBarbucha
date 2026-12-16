@@ -21,6 +21,9 @@ namespace MeteoBarbucha.Core.Infrastructure
         public string PeriodModeKey { get; set; } = "Presets";
         public string PresetGroupName { get; set; } = "Ranní";
         public int PresetItemIndex { get; set; } = 0;
+        public int RollingWindowHours { get; set; } = 0;
+        public DateTime? CustomPeriodStartLocal { get; set; }
+        public DateTime? CustomPeriodEndLocal { get; set; }
         public int AutoRefreshHours { get; set; } = 3;
         public bool AutoRunEnabled { get; set; }
         public bool AutoRefreshChmiObs { get; set; }
@@ -430,6 +433,9 @@ namespace MeteoBarbucha.Core.Infrastructure
                     PeriodModeKey = settings.PeriodModeKey,
                     PresetGroupName = settings.PresetGroupName,
                     PresetItemIndex = settings.PresetItemIndex,
+                    RollingWindowHours = settings.RollingWindowHours,
+                    CustomPeriodStartLocal = settings.CustomPeriodStartLocal,
+                    CustomPeriodEndLocal = settings.CustomPeriodEndLocal,
                     AutoRefreshHours = settings.AutoRefreshHours,
                     AutoRunEnabled = settings.AutoRunEnabled,
                     AutoRefreshChmiObs = settings.AutoRefreshChmiObs,
