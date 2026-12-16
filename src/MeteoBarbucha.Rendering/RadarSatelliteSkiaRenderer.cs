@@ -146,15 +146,7 @@ namespace MeteoBarbucha.Rendering
             CuzkMapStyle basemapStyle = CuzkMapStyle.GrayDesaturated,
             string timestampLabel = null)
         {
-            // The PNG canvas includes a transparent/empty margin around the actual data
-            // footprint. Place the WHOLE image using the published image extent (not the
-            // smaller horizontal data extent 11.267–19.624 / 48.047–51.458).
-            const double czradMinLon = RadarService.ChmiRadarMinLon;
-            const double czradMaxLon = RadarService.ChmiRadarMaxLon;
-            const double czradMinLat = RadarService.ChmiRadarMinLat;
-            const double czradMaxLat = RadarService.ChmiRadarMaxLat;
-
-            // 1. Render crisp ČÚZK basemap + surrounding countries + Czech 14 regions (conformal Mercator)
+            // 1. Render crisp ČÚZK basemap + surrounding countries + Czech 14 regions.
             CzechMapSkiaRenderer.Render(canvas, bounds, new CzechMapRenderRequest
             {
                 BasemapTiles = cuzkTiles,
@@ -163,19 +155,8 @@ namespace MeteoBarbucha.Rendering
                 ShowChmiStations = false
             });
 
-            // 2. Match exact CzechMapSkiaRenderer conformal projection
-            double xMinM = CzechMapSkiaRenderer.ViewMinLon * Math.PI / 180.0;
-            double xMaxM = CzechMapSkiaRenderer.ViewMaxLon * Math.PI / 180.0;
-            double yMinM = ColorRamps.MercatorY(CzechMapSkiaRenderer.ViewMinLat);
-            double yMaxM = ColorRamps.MercatorY(CzechMapSkiaRenderer.ViewMaxLat);
-            double scale = Math.Min((bounds.Width - 6.0) / (xMaxM - xMinM), (bounds.Height - 6.0) / (yMaxM - yMinM));
-            double cxM = (xMinM + xMaxM) * 0.5;
-            double cyM = (yMinM + yMaxM) * 0.5;
-
-            SKPoint Project(double lon, double lat) => new SKPoint(
-                (float)(bounds.MidX + (lon * Math.PI / 180.0 - cxM) * scale),
-                (float)(bounds.MidY - (ColorRamps.MercatorY(lat) - cyM) * scale));
-
+            // 2. Place the entire CHMI PNG canvas (including its transparent margins) against
+            // the published full EPSG:3857 image extent, using the exact same map projection.
             canvas.Save();
             canvas.ClipRect(bounds);
 
