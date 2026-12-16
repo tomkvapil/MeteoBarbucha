@@ -253,11 +253,11 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 try
                 {
                     if (rainViewerFrame != null)
-                        await LoadRainViewerFrameAsync(rainViewerFrame, nextCts.Token, generation).ConfigureAwait(false);
+                        await LoadRainViewerFrameAsync(rainViewerFrame, timelineToken, generation).ConfigureAwait(false);
                     else if (chmiFrame != null)
-                        await LoadChmiFrameAsync(chmiFrame, nextCts.Token, generation).ConfigureAwait(false);
+                        await LoadChmiFrameAsync(chmiFrame, timelineToken, generation).ConfigureAwait(false);
 
-                    if (!nextCts.IsCancellationRequested && IsCurrentRequest(generation))
+                    if (!timelineToken.IsCancellationRequested && IsCurrentRequest(generation))
                         DataUpdated?.Invoke();
                 }
                 catch (OperationCanceledException) { }
