@@ -217,6 +217,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                         HtmlUrl = info.HtmlUrl,
                         ExpectedSha256 = info.ExpectedSha256,
                         Sha256Url = info.Sha256Url,
+                        ManifestHost = info.ManifestHost,
                         SuggestedFileName = !string.IsNullOrWhiteSpace(url) ? Path.GetFileName(new Uri(url).LocalPath) : "MeteoBarbucha.exe"
                     };
                 },
@@ -228,7 +229,8 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                         DownloadUrl = dto.DownloadUrl,
                         HtmlUrl = dto.HtmlUrl,
                         ExpectedSha256 = dto.ExpectedSha256,
-                        Sha256Url = dto.Sha256Url
+                        Sha256Url = dto.Sha256Url,
+                        ManifestHost = dto.ManifestHost
                     };
                     var res = await UpdateService.DownloadAndVerifyUpdateAsync(info, destPath, ct).ConfigureAwait(false);
                     return new UpdateDownloadResultDto

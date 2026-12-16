@@ -22,6 +22,7 @@ namespace MeteoBarbucha.Core.Services
         public string Sha256Url { get; set; }
         public string ExpectedSha256 { get; set; }
         public string Notes { get; set; }
+        public string ManifestHost { get; set; }
         public bool IsNewer { get; set; }
     }
 
@@ -304,6 +305,7 @@ namespace MeteoBarbucha.Core.Services
                 Sha256Url = sha256Url,
                 ExpectedSha256 = expectedSha256,
                 Notes = notes,
+                ManifestHost = manifestUri.Host,
                 IsNewer = isNewer
             };
         }
@@ -391,8 +393,8 @@ namespace MeteoBarbucha.Core.Services
             if (string.IsNullOrWhiteSpace(destinationPath))
                 throw new ArgumentException("Není zadána cílová cesta pro uložení souboru.");
 
-            if (!IsAllowedHttpsUrl(targetUrl, null))
-                throw new InvalidOperationException("Aktualizaci lze stáhnout pouze z ověřené HTTPS adresy GitHubu.");
+            if (!IsAllowedHttpsUrl(targetUrl, info.ManifestHost))
+                throw new InvalidOperationException("Aktualizaci lze stáhnout pouze z důvěryhodné HTTPS adresy GitHubu nebo přesně stejného hostitele manifestu.");
 
             bool expectZip = targetUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
             string assetFileName = Path.GetFileName(new Uri(targetUrl).AbsolutePath);
@@ -400,9 +402,9 @@ namespace MeteoBarbucha.Core.Services
             string expectedHash = NormalizeSha256(info.ExpectedSha256);
             if (string.IsNullOrEmpty(expectedHash) && !string.IsNullOrWhiteSpace(info.Sha256Url))
             {
-                if (IsAllowedHttpsUrl(info.Sha256Url, null))
+                if (IsAllowedHttpsUrl(info.Sha256Url, info.ManifestHost))
                 {
-                    using (var sumResp = await GetTrustedResponseAsync(new Uri(info.Sha256Url), null, ct).ConfigureAwait(false))
+                    using (var sumResp = await GetTrustedResponseAsync(new Uri(info.Sha256Url), info.ManifestHost, ct).ConfigureAwait(false))
                     {
                         sumResp.EnsureSuccessStatusCode();
                         string sumsText = await ReadBoundedTextAsync(sumResp.Content, MaxChecksumBytes, ct).ConfigureAwait(false);
@@ -412,7 +414,7 @@ namespace MeteoBarbucha.Core.Services
             }
 
             byte[] bytes;
-            using (var resp = await GetTrustedResponseAsync(new Uri(targetUrl), null, ct).ConfigureAwait(false))
+            using (var resp = await GetTrustedResponseAsync(new Uri(targetUrl), info.ManifestHost, ct).ConfigureAwait(false))
             {
                 resp.EnsureSuccessStatusCode();
                 bytes = await ReadBoundedBytesAsync(resp.Content, MaxUpdateBytes, ct).ConfigureAwait(false);
