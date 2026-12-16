@@ -80,24 +80,20 @@ namespace MeteoBarbucha.Desktop.Views
                 canvas.Save();
                 canvas.Translate((float)state.PanX, (float)state.PanY);
                 canvas.Scale((float)state.ZoomLevel, (float)state.ZoomLevel);
-                if (_vm.SourceMode == RadarSourceMode.CentralEuropeRainViewer)
+                _vm.RenderFrame((rainViewerTiles, basemapTiles, chmiBitmap, frameLabel, sourceMode, cuzkStyle) =>
                 {
-                    RadarSatelliteSkiaRenderer.RenderCentralEuropeRadar(
-                        canvas, rect,
-                        _vm.GetRainViewerTilesSnapshot(),
-                        _vm.CurrentFrameLabel,
-                        _vm.GetCentralEuropeBasemapSnapshot());
-                }
-                else
-                {
-                    var cuzkTiles = _vm.CuzkTileCache.GetSnapshot(_vm.CuzkStyle, 8);
-                    RadarSatelliteSkiaRenderer.RenderChmiCzechRadar(
-                        canvas, rect,
-                        _vm.CurrentChmiBitmap,
-                        cuzkTiles,
-                        _vm.CuzkStyle,
-                        _vm.CurrentFrameLabel);
-                }
+                    if (sourceMode == RadarSourceMode.CentralEuropeRainViewer)
+                    {
+                        RadarSatelliteSkiaRenderer.RenderCentralEuropeRadar(
+                            canvas, rect, rainViewerTiles, frameLabel, basemapTiles);
+                    }
+                    else
+                    {
+                        var cuzkTiles = _vm.CuzkTileCache.GetSnapshot(cuzkStyle, 8);
+                        RadarSatelliteSkiaRenderer.RenderChmiCzechRadar(
+                            canvas, rect, chmiBitmap, cuzkTiles, cuzkStyle, frameLabel);
+                    }
+                });
                 canvas.Restore();
             };
 

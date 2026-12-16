@@ -82,6 +82,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly Func<bool> _isDarkThemeProvider;
 
         private CancellationTokenSource _loadCts;
+        private int _loadGeneration;
 
         public static readonly List<SoundingLocationPreset> LocationPresets = new()
         {
@@ -176,6 +177,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public void SetLocation(double lat, double lon, string title, string preferredModelKey = null)
         {
+            Interlocked.Increment(ref _loadGeneration);
+            var pendingLoad = Interlocked.Exchange(ref _loadCts, null);
+            if (pendingLoad != null)
+            {
+                try { pendingLoad.Cancel(); } catch { }
+                pendingLoad.Dispose();
+            }
+            IsLoading = false;
+
             Latitude = lat;
             Longitude = lon;
             LocationTitle = string.IsNullOrWhiteSpace(title)
@@ -227,10 +237,16 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public async Task LoadActiveTabAsync()
         {
-            var prev = Interlocked.Exchange(ref _loadCts, new CancellationTokenSource());
-            if (prev != null) { try { prev.Cancel(); prev.Dispose(); } catch { } }
-            CancellationToken ct = _loadCts.Token;
+            var nextCts = new CancellationTokenSource();
+            int generation = Interlocked.Increment(ref _loadGeneration);
+            var previous = Interlocked.Exchange(ref _loadCts, nextCts);
+            if (previous != null)
+            {
+                try { previous.Cancel(); } catch { }
+                previous.Dispose();
+            }
 
+            CancellationToken ct = nextCts.Token;
             IsLoading = true;
             try
             {
@@ -246,13 +262,25 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
             catch (Exception ex)
             {
-                StatusText = "Chyba profilu: " + HttpNetworkHelper.FormatDetailedError(ex);
-                AppLogger.Warn("[Bodový inspektor] " + StatusText);
+                if (generation == Volatile.Read(ref _loadGeneration))
+                {
+                    StatusText = "Chyba profilu: " + HttpNetworkHelper.FormatDetailedError(ex);
+                    AppLogger.Warn("[Bodový inspektor] " + StatusText);
+                }
             }
             finally
             {
-                IsLoading = false;
-                DataUpdated?.Invoke();
+                // A cancelled older request must never clear the loading indicator while
+                // a newer request is still in flight.
+                bool isLatest = generation == Volatile.Read(ref _loadGeneration);
+                if (isLatest)
+                {
+                    IsLoading = false;
+                    DataUpdated?.Invoke();
+                }
+
+                Interlocked.CompareExchange(ref _loadCts, null, nextCts);
+                nextCts.Dispose();
             }
         }
 

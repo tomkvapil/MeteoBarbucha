@@ -27,6 +27,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly Dictionary<(int Z, int X, int Y), SKBitmap> _rvTiles = new();
         private SKBitmap _chmiFrameBitmap;
         private CancellationTokenSource _stepCts;
+        private int _requestGeneration;
+        private bool _disposed;
 
         public event Action DataUpdated;
         public event Action<string> StatusReported;
@@ -48,24 +50,44 @@ namespace MeteoBarbucha.Desktop.ViewModels
             _cuzkTileCache = cuzkTileCache ?? new CuzkTileCacheManager();
         }
 
-        public IReadOnlyDictionary<(int Z, int X, int Y), SKBitmap> GetCentralEuropeBasemapSnapshot()
+        public void RenderFrame(Action<
+            IReadOnlyDictionary<(int Z, int X, int Y), SKBitmap>,
+            IReadOnlyDictionary<(int Z, int X, int Y), SKBitmap>,
+            SKBitmap,
+            string,
+            RadarSourceMode,
+            CuzkMapStyle> render)
         {
-            lock (_bmpLock) return new Dictionary<(int Z, int X, int Y), SKBitmap>(_ceBasemapTiles);
+            if (render == null) return;
+
+            // All SKBitmap owners are protected for the full synchronous draw. Swap/clear
+            // operations use the same lock, so the renderer cannot race a Dispose().
+            lock (_bmpLock)
+            {
+                if (!_disposed)
+                    render(_rvTiles, _ceBasemapTiles, _chmiFrameBitmap, CurrentFrameLabel, SourceMode, CuzkStyle);
+            }
         }
 
-        public IReadOnlyDictionary<(int Z, int X, int Y), SKBitmap> GetRainViewerTilesSnapshot()
+        private int BeginRequest()
         {
-            lock (_bmpLock) return new Dictionary<(int Z, int X, int Y), SKBitmap>(_rvTiles);
+            lock (_bmpLock)
+            {
+                if (_disposed) return -1;
+                return ++_requestGeneration;
+            }
         }
 
-        public SKBitmap CurrentChmiBitmap
+        private bool IsCurrentRequest(int generation)
         {
-            get { lock (_bmpLock) return _chmiFrameBitmap; }
+            lock (_bmpLock)
+                return !_disposed && generation >= 0 && generation == _requestGeneration;
         }
 
         [RelayCommand]
         public void SetSourceMode(RadarSourceMode mode)
         {
+            BeginRequest();
             SourceMode = mode;
             FrameIndex = 0;
             DataUpdated?.Invoke();
@@ -106,78 +128,143 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public async Task FetchAsync(CancellationToken ct = default)
         {
-            if (SourceMode == RadarSourceMode.CentralEuropeRainViewer)
-            {
-                StatusReported?.Invoke("Stahuji radar Střední Evropy (RainViewer)...");
-                RvCatalog = await RadarService.FetchCentralEuropeCatalogAsync(ct);
-                RvFrames.Clear();
-                if (RvCatalog != null) RvFrames.AddRange(RvCatalog.AllFrames);
+            int generation = BeginRequest();
+            if (generation < 0) return;
 
-                if (RvFrames.Count > 0)
+            RadarSourceMode sourceMode = SourceMode;
+            ChmiRadarProduct chmiProduct = ChmiProduct;
+
+            try
+            {
+                if (sourceMode == RadarSourceMode.CentralEuropeRainViewer)
                 {
-                    FrameIndex = RvFrames.Count - 1;
-                    await LoadRainViewerFrameAsync(FrameIndex, ct);
-                    TimelineUpdated?.Invoke(RvFrames.Count, "Radar Střední Evropa (RainViewer)", RvFrames[FrameIndex].DisplayTimeCs);
-                    StatusReported?.Invoke($"Radar Střední Evropa: {RvFrames.Count} snímků");
+                    StatusReported?.Invoke("Stahuji radar Střední Evropy (RainViewer)...");
+                    var catalog = await RadarService.FetchCentralEuropeCatalogAsync(ct);
+                    if (!IsCurrentRequest(generation) || ct.IsCancellationRequested) return;
+
+                    var frames = catalog?.AllFrames?.ToList() ?? new List<RainViewerFrame>();
+                    lock (_bmpLock)
+                    {
+                        if (_disposed || _requestGeneration != generation) return;
+                        RvCatalog = catalog;
+                        RvFrames.Clear();
+                        RvFrames.AddRange(frames);
+                    }
+
+                    if (frames.Count > 0)
+                    {
+                        FrameIndex = frames.Count - 1;
+                        var selectedFrame = frames[FrameIndex];
+                        await LoadRainViewerFrameAsync(selectedFrame, ct, generation);
+                        if (!IsCurrentRequest(generation)) return;
+
+                        TimelineUpdated?.Invoke(frames.Count, "Radar Střední Evropa (RainViewer)", selectedFrame.DisplayTimeCs);
+                        StatusReported?.Invoke($"Radar Střední Evropa: {frames.Count} snímků");
+                    }
+                    else
+                    {
+                        CurrentFrameLabel = "Radar RainViewer je dočasně nedostupný.";
+                        StatusReported?.Invoke(CurrentFrameLabel);
+                    }
                 }
                 else
                 {
-                    CurrentFrameLabel = "Radar RainViewer je dočasně nedostupný.";
-                    StatusReported?.Invoke(CurrentFrameLabel);
+                    StatusReported?.Invoke("Stahuji detailní radar ČR (ČHMÚ CZRAD)...");
+                    var list = await RadarService.FetchChmiRadarFramesAsync(chmiProduct, 12, ct);
+                    if (!IsCurrentRequest(generation) || ct.IsCancellationRequested) return;
+
+                    var frames = list?.ToList() ?? new List<ChmiRadarFrame>();
+                    lock (_bmpLock)
+                    {
+                        if (_disposed || _requestGeneration != generation) return;
+                        ChmiFrames.Clear();
+                        ChmiFrames.AddRange(frames);
+                    }
+
+                    if (frames.Count > 0)
+                    {
+                        FrameIndex = frames.Count - 1;
+                        var selectedFrame = frames[FrameIndex];
+                        await LoadChmiFrameAsync(selectedFrame, ct, generation);
+                        if (!IsCurrentRequest(generation)) return;
+
+                        TimelineUpdated?.Invoke(frames.Count, "ČHMÚ CZRAD — " + RadarService.GetChmiProductDisplayNameCs(chmiProduct), selectedFrame.DisplayLabelCs);
+                        StatusReported?.Invoke($"ČHMÚ CZRAD: {frames.Count} snímků ({RadarService.GetChmiProductDisplayNameCs(chmiProduct)})");
+                    }
+                    else
+                    {
+                        CurrentFrameLabel = "ČHMÚ CZRAD nevrátil snímky: " + (RadarService.LastErrorSummary ?? "");
+                        StatusReported?.Invoke(CurrentFrameLabel);
+                    }
                 }
             }
-            else
+            catch (OperationCanceledException)
             {
-                StatusReported?.Invoke("Stahuji detailní radar ČR (ČHMÚ CZRAD)...");
-                var list = await RadarService.FetchChmiRadarFramesAsync(ChmiProduct, 12, ct);
-                ChmiFrames.Clear();
-                if (list != null) ChmiFrames.AddRange(list);
-
-                if (ChmiFrames.Count > 0)
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentRequest(generation))
                 {
-                    FrameIndex = ChmiFrames.Count - 1;
-                    await LoadChmiFrameAsync(FrameIndex, ct);
-                    TimelineUpdated?.Invoke(ChmiFrames.Count, "ČHMÚ CZRAD — " + RadarService.GetChmiProductDisplayNameCs(ChmiProduct), ChmiFrames[FrameIndex].DisplayLabelCs);
-                    StatusReported?.Invoke($"ČHMÚ CZRAD: {ChmiFrames.Count} snímků ({RadarService.GetChmiProductDisplayNameCs(ChmiProduct)})");
-                }
-                else
-                {
-                    CurrentFrameLabel = "ČHMÚ CZRAD nevrátil snímky: " + (RadarService.LastErrorSummary ?? "");
+                    CurrentFrameLabel = "Načtení radaru selhalo: " + ex.Message;
                     StatusReported?.Invoke(CurrentFrameLabel);
                 }
             }
-
-            DataUpdated?.Invoke();
+            finally
+            {
+                if (IsCurrentRequest(generation))
+                    DataUpdated?.Invoke();
+            }
         }
 
         public void SetTimelineStep(int index)
         {
+            int generation = BeginRequest();
+            if (generation < 0) return;
+
             FrameIndex = Math.Max(0, index);
-            var prev = Interlocked.Exchange(ref _stepCts, new CancellationTokenSource());
-            if (prev != null) { try { prev.Cancel(); prev.Dispose(); } catch { } }
-            var ct = _stepCts.Token;
+            int selectedIndex = FrameIndex;
+            RadarSourceMode sourceMode = SourceMode;
+            RainViewerFrame rainViewerFrame = null;
+            ChmiRadarFrame chmiFrame = null;
+            lock (_bmpLock)
+            {
+                if (_disposed || _requestGeneration != generation) return;
+                if (sourceMode == RadarSourceMode.CentralEuropeRainViewer && RvFrames.Count > 0)
+                    rainViewerFrame = RvFrames[Math.Clamp(selectedIndex, 0, RvFrames.Count - 1)];
+                else if (sourceMode == RadarSourceMode.CzechChmiCzrad && ChmiFrames.Count > 0)
+                    chmiFrame = ChmiFrames[Math.Clamp(selectedIndex, 0, ChmiFrames.Count - 1)];
+            }
+
+            var nextCts = new CancellationTokenSource();
+            var previous = Interlocked.Exchange(ref _stepCts, nextCts);
+            if (previous != null) { try { previous.Cancel(); previous.Dispose(); } catch { } }
 
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    if (SourceMode == RadarSourceMode.CentralEuropeRainViewer)
-                        await LoadRainViewerFrameAsync(FrameIndex, ct).ConfigureAwait(false);
-                    else
-                        await LoadChmiFrameAsync(FrameIndex, ct).ConfigureAwait(false);
-                    if (!ct.IsCancellationRequested)
+                    if (rainViewerFrame != null)
+                        await LoadRainViewerFrameAsync(rainViewerFrame, nextCts.Token, generation).ConfigureAwait(false);
+                    else if (chmiFrame != null)
+                        await LoadChmiFrameAsync(chmiFrame, nextCts.Token, generation).ConfigureAwait(false);
+
+                    if (!nextCts.IsCancellationRequested && IsCurrentRequest(generation))
                         DataUpdated?.Invoke();
                 }
                 catch (OperationCanceledException) { }
-            }, ct);
+                finally
+                {
+                    Interlocked.CompareExchange(ref _stepCts, null, nextCts);
+                    nextCts.Dispose();
+                }
+            }, nextCts.Token);
         }
 
-        private async Task LoadRainViewerFrameAsync(int idx, CancellationToken ct)
+        private async Task LoadRainViewerFrameAsync(RainViewerFrame frame, CancellationToken ct, int generation)
         {
-            if (RvFrames.Count == 0) return;
-            var frame = RvFrames[Math.Clamp(idx, 0, RvFrames.Count - 1)];
-            CurrentFrameLabel = frame.DisplayTimeCs;
+            if (frame == null || !IsCurrentRequest(generation)) return;
 
+            CurrentFrameLabel = frame.DisplayTimeCs;
             var coords = new List<(int Z, int X, int Y)>();
             for (int x = 32; x <= 36; x++)
                 for (int y = 20; y <= 22; y++)
@@ -195,47 +282,69 @@ namespace MeteoBarbucha.Desktop.ViewModels
                         if (bmp != null) lock (results) results[c] = bmp;
                     }
                 }
+                catch (OperationCanceledException) { }
                 catch { }
             })).ConfigureAwait(false);
 
-            if (ct.IsCancellationRequested)
+            List<SKBitmap> old = null;
+            bool accepted = false;
+            lock (_bmpLock)
             {
-                foreach (var b in results.Values) { try { b?.Dispose(); } catch { } }
+                if (!_disposed && _requestGeneration == generation && !ct.IsCancellationRequested)
+                {
+                    old = _rvTiles.Values.ToList();
+                    _rvTiles.Clear();
+                    foreach (var kv in results) _rvTiles[kv.Key] = kv.Value;
+                    accepted = true;
+                }
+            }
+
+            if (!accepted)
+            {
+                foreach (var bitmap in results.Values) bitmap?.Dispose();
                 return;
             }
 
-            List<SKBitmap> old;
-            lock (_bmpLock)
-            {
-                old = _rvTiles.Values.ToList();
-                _rvTiles.Clear();
-                foreach (var kv in results) _rvTiles[kv.Key] = kv.Value;
-            }
-            foreach (var b in old) { try { b?.Dispose(); } catch { } }
+            foreach (var bitmap in old)
+                bitmap?.Dispose();
         }
 
-        private async Task LoadChmiFrameAsync(int idx, CancellationToken ct)
+        private async Task LoadChmiFrameAsync(ChmiRadarFrame frame, CancellationToken ct, int generation)
         {
-            if (ChmiFrames.Count == 0) return;
-            var frame = ChmiFrames[Math.Clamp(idx, 0, ChmiFrames.Count - 1)];
-            CurrentFrameLabel = RadarService.GetChmiProductDisplayNameCs(ChmiProduct) + " • " + frame.DisplayLabelCs;
+            if (frame == null || !IsCurrentRequest(generation)) return;
 
+            CurrentFrameLabel = RadarService.GetChmiProductDisplayNameCs(ChmiProduct) + " • " + frame.DisplayLabelCs;
             try
             {
                 byte[] bytes = await RadarService.FetchChmiRadarImageAsync(frame, ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested) return;
-                if (bytes != null && bytes.Length > 100)
+                if (ct.IsCancellationRequested || !IsCurrentRequest(generation) || bytes == null || bytes.Length <= 100)
+                    return;
+
+                var bitmap = SKBitmap.Decode(bytes);
+                if (bitmap == null) return;
+
+                SKBitmap previous;
+                lock (_bmpLock)
                 {
-                    var bmp = SKBitmap.Decode(bytes);
-                    SKBitmap prev;
-                    lock (_bmpLock) { prev = _chmiFrameBitmap; _chmiFrameBitmap = bmp; }
-                    try { prev?.Dispose(); } catch { }
+                    if (_disposed || _requestGeneration != generation || ct.IsCancellationRequested)
+                    {
+                        bitmap.Dispose();
+                        return;
+                    }
+
+                    previous = _chmiFrameBitmap;
+                    _chmiFrameBitmap = bitmap;
                 }
+
+                // RenderFrame holds _bmpLock for the entire draw, so no renderer can still
+                // reference 'previous' after this swap has acquired the gate.
+                previous?.Dispose();
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                AppLogger.Warn("[Radar ČHMÚ] " + ex.Message);
+                if (IsCurrentRequest(generation))
+                    AppLogger.Warn("[Radar ČHMÚ] " + ex.Message);
             }
         }
 
@@ -243,13 +352,18 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             var cts = Interlocked.Exchange(ref _stepCts, null);
             if (cts != null) { try { cts.Cancel(); cts.Dispose(); } catch { } }
+
             lock (_bmpLock)
             {
-                foreach (var b in _ceBasemapTiles.Values) { try { b?.Dispose(); } catch { } }
+                if (_disposed) return;
+                _disposed = true;
+                _requestGeneration++;
+
+                foreach (var bitmap in _ceBasemapTiles.Values) bitmap?.Dispose();
                 _ceBasemapTiles.Clear();
-                foreach (var b in _rvTiles.Values) { try { b?.Dispose(); } catch { } }
+                foreach (var bitmap in _rvTiles.Values) bitmap?.Dispose();
                 _rvTiles.Clear();
-                try { _chmiFrameBitmap?.Dispose(); } catch { }
+                _chmiFrameBitmap?.Dispose();
                 _chmiFrameBitmap = null;
             }
         }
