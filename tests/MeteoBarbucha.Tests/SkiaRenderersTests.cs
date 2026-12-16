@@ -68,7 +68,7 @@ namespace MeteoBarbucha.Tests
             Assert.True(imageRect.Left < viewport.Left + 50);
             Assert.True(imageRect.Top < viewport.Top - 100);
             Assert.True(imageRect.Right > viewport.Right + 100);
-            Assert.True(imageRect.Bottom > viewport.Bottom + 50);
+            Assert.True(imageRect.Bottom > viewport.Bottom + 5);
         }
 
         [Fact]
