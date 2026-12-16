@@ -7,6 +7,7 @@ using System.Text;
 using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Infrastructure;
 using MeteoBarbucha.Core.Models;
+using MeteoBarbucha.Core.Physics;
 using MeteoBarbucha.Core.Services;
 using MeteoBarbucha.Desktop.ViewModels;
 using Xunit;

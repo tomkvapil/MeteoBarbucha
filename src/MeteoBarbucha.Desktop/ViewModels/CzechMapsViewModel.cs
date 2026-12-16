@@ -59,6 +59,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly WeatherService _weatherService = new();
         private readonly CuzkTileCacheManager _tileCache;
         private readonly AppSettingsV2 _settings;
+        private bool _batchChangingModels;
 
         public PeriodSelectorViewModel Period { get; }
         public ObservableCollection<WeatherParameterInfo> Parameters { get; } = new();
@@ -146,17 +147,27 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [RelayCommand]
         public void SelectModelPreset(string preset)
         {
-            foreach (var m in Models)
+            _batchChangingModels = true;
+            try
             {
-                m.IsSelected = preset switch
+                foreach (var m in Models)
                 {
-                    "hires" => CzechData.IsHighResModel(m.Id),
-                    "neighbor" => CzechData.IsNeighborCountryModel(m.Id),
-                    "global" => CzechData.IsGlobalModel(m.Id),
-                    "alt" => !CzechData.IsOpenMeteoModel(m.Id),
-                    _ => m.IsSelected
-                };
+                    m.IsSelected = preset switch
+                    {
+                        "hires" => CzechData.IsHighResModel(m.Id),
+                        "neighbor" => CzechData.IsNeighborCountryModel(m.Id),
+                        "global" => CzechData.IsGlobalModel(m.Id),
+                        "alt" => !CzechData.IsOpenMeteoModel(m.Id),
+                        _ => m.IsSelected
+                    };
+                }
             }
+            finally
+            {
+                _batchChangingModels = false;
+            }
+
+            SaveCurrentPreferences();
         }
 
         [RelayCommand]
@@ -176,7 +187,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         private void OnModelSelectionChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            if (e.PropertyName == nameof(SelectableModelItem.IsSelected))
+            if (!_batchChangingModels && e.PropertyName == nameof(SelectableModelItem.IsSelected))
                 SaveCurrentPreferences();
         }
 
