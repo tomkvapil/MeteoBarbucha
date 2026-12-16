@@ -114,18 +114,28 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     var catalog = await SatelliteService.FetchChmiSatelliteCatalogAsync(chmiChannel, chmiDomain, 12, ct);
                     if (!IsCurrentRequest(generation) || ct.IsCancellationRequested) return;
 
-                    ChmiFrames.Clear();
-                    if (catalog?.Frames != null) ChmiFrames.AddRange(catalog.Frames);
-
-                    if (ChmiFrames.Count > 0)
+                    ChmiSatelliteFrame selectedFrame = null;
+                    int frameCount;
+                    lock (_bmpLock)
                     {
-                        FrameIndex = ChmiFrames.Count - 1;
-                        int selectedIndex = FrameIndex;
-                        await LoadChmiFrameAsync(selectedIndex, ct, generation, chmiChannel, chmiDomain);
+                        if (_disposed || _requestGeneration != generation) return;
+                        ChmiFrames.Clear();
+                        if (catalog?.Frames != null) ChmiFrames.AddRange(catalog.Frames);
+                        frameCount = ChmiFrames.Count;
+                        if (frameCount > 0)
+                        {
+                            FrameIndex = frameCount - 1;
+                            selectedFrame = ChmiFrames[FrameIndex];
+                        }
+                    }
+
+                    if (selectedFrame != null)
+                    {
+                        await LoadChmiFrameAsync(selectedFrame, ct, generation, chmiChannel, chmiDomain);
                         if (!IsCurrentRequest(generation)) return;
 
-                        TimelineUpdated?.Invoke(ChmiFrames.Count, $"ČHMÚ Družice • {channelName}", ChmiFrames[selectedIndex].DisplayLabelCs);
-                        StatusReported?.Invoke($"ČHMÚ Družice: {ChmiFrames.Count} snímků ({channelName})");
+                        TimelineUpdated?.Invoke(frameCount, $"ČHMÚ Družice • {channelName}", selectedFrame.DisplayLabelCs);
+                        StatusReported?.Invoke($"ČHMÚ Družice: {frameCount} snímků ({channelName})");
                     }
                     else
                     {
@@ -158,18 +168,25 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
             int generation = BeginRequest();
             if (generation < 0) return;
-            FrameIndex = Math.Max(0, index);
-            int selectedIndex = FrameIndex;
+
+            ChmiSatelliteFrame selectedFrame;
             ChmiSatChannel channel = ChmiChannel;
             string domain = ChmiDomain;
-            _ = LoadTimelineFrameAsync(selectedIndex, generation, channel, domain);
+            lock (_bmpLock)
+            {
+                if (_disposed || _requestGeneration != generation || ChmiFrames.Count == 0) return;
+                FrameIndex = Math.Clamp(index, 0, ChmiFrames.Count - 1);
+                selectedFrame = ChmiFrames[FrameIndex];
+            }
+
+            _ = LoadTimelineFrameAsync(selectedFrame, generation, channel, domain);
         }
 
-        private async Task LoadTimelineFrameAsync(int index, int generation, ChmiSatChannel channel, string domain)
+        private async Task LoadTimelineFrameAsync(ChmiSatelliteFrame frame, int generation, ChmiSatChannel channel, string domain)
         {
             try
             {
-                await LoadChmiFrameAsync(index, CancellationToken.None, generation, channel, domain);
+                await LoadChmiFrameAsync(frame, CancellationToken.None, generation, channel, domain);
             }
             finally
             {
@@ -179,15 +196,14 @@ namespace MeteoBarbucha.Desktop.ViewModels
         }
 
         private async Task LoadChmiFrameAsync(
-            int idx,
+            ChmiSatelliteFrame frame,
             CancellationToken ct,
             int generation,
             ChmiSatChannel channel,
             string domain)
         {
-            if (!IsCurrentRequest(generation) || ChmiFrames.Count == 0) return;
+            if (frame == null || !IsCurrentRequest(generation)) return;
 
-            var frame = ChmiFrames[Math.Clamp(idx, 0, ChmiFrames.Count - 1)];
             CurrentTitle = $"ČHMÚ {SatelliteService.GetChmiChannelDisplayNameCs(channel)} ({domain.ToUpperInvariant()}) • {frame.DisplayLabelCs}";
             try
             {

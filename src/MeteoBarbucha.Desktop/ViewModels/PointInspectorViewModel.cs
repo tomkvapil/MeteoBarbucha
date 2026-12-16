@@ -286,6 +286,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         private async Task LoadMeteogramAsync(CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             StatusText = "Načítám bodový meteogram...";
             ForecastResult source = _activeGridForecastProvider?.Invoke();
             CzechWeatherParameter param = source != null ? source.Parameter : MeteogramParameter;
@@ -305,8 +306,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     windInMs: !_settings.WindUseKmh,
                     openMeteoCustomKeyOrUrl: _settings.OpenMeteoCustomKeyOrUrl,
                     log: msg => AppLogger.Info("[Meteogram] " + msg));
+                ct.ThrowIfCancellationRequested();
             }
 
+            ct.ThrowIfCancellationRequested();
             if (source == null || source.GridPoints == null || source.GridPoints.Count == 0)
             {
                 CurrentMeteogram = null;
@@ -358,6 +361,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
             CurrentMeteogram = new MeteogramRenderRequest
             {
                 LocationTitle = LocationTitle,
@@ -375,9 +379,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         private async Task LoadZeroIsothermAsync(CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             StatusText = "Stahuji profil nulové izotermy (1000–500 hPa | Tw 0 °C | CCL)...";
             var mInfo = CzechData.AvailableModels.FirstOrDefault(m => m.Id == ZeroModelId);
-            CurrentZeroProfile = await ThermodiagramDataService.FetchZeroIsothermProfileAsync(
+            var profile = await ThermodiagramDataService.FetchZeroIsothermProfileAsync(
                 Latitude,
                 Longitude,
                 ZeroModelId,
@@ -385,6 +390,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 displayName: mInfo?.DisplayName ?? ZeroModelId,
                 openMeteoCustomKeyOrUrl: _settings.OpenMeteoCustomKeyOrUrl,
                 ct: ct);
+
+            ct.ThrowIfCancellationRequested();
+            CurrentZeroProfile = profile;
 
             if (CurrentZeroProfile != null && CurrentZeroProfile.Times != null && CurrentZeroProfile.Times.Count > 0)
             {
@@ -402,6 +410,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public async Task LoadThermodiagramAsync(CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             StatusText = "Stahuji vertikální profily modelů + živou radiosondáž ČHMÚ...";
             var activeToggles = ThermoModels.Where(m => m.IsEnabled).ToList();
             if (activeToggles.Count == 0 && ThermoModels.Count > 0)
@@ -418,10 +427,14 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 : Task.FromResult<RadiosondeProfile>(null);
 
             await Task.WhenAll(modelTasks);
+            ct.ThrowIfCancellationRequested();
+
             RadiosondeProfile sonde = null;
             try { sonde = await sondeTask; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex) { AppLogger.Warn("[Radiosonda] " + ex.Message); }
 
+            ct.ThrowIfCancellationRequested();
             LoadedSoundings.Clear();
             foreach (var t in modelTasks)
             {
