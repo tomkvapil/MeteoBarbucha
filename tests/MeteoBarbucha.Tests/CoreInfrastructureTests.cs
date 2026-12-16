@@ -8,6 +8,7 @@ using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Infrastructure;
 using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Services;
+using MeteoBarbucha.Desktop.ViewModels;
 using Xunit;
 
 namespace MeteoBarbucha.Tests
@@ -148,11 +149,17 @@ namespace MeteoBarbucha.Tests
 
                 // Round-trip save & reload
                 loaded.SelectedParameterKey = nameof(CzechWeatherParameter.Temperature2mMax);
+                loaded.RollingWindowHours = 12;
+                loaded.CustomPeriodStartLocal = new DateTime(2026, 12, 16, 8, 0, 0);
+                loaded.CustomPeriodEndLocal = new DateTime(2026, 12, 17, 8, 0, 0);
                 loaded.MeteologixApiKey = "updated-secret-77";
                 SettingsManager.Save(loaded, tempDir);
 
                 AppSettingsV2 reloaded = SettingsManager.Load(tempDir);
                 Assert.Equal("Temperature2mMax", reloaded.SelectedParameterKey);
+                Assert.Equal(12, reloaded.RollingWindowHours);
+                Assert.Equal(new DateTime(2026, 12, 16, 8, 0, 0), reloaded.CustomPeriodStartLocal);
+                Assert.Equal(new DateTime(2026, 12, 17, 8, 0, 0), reloaded.CustomPeriodEndLocal);
                 Assert.Equal("updated-secret-77", reloaded.MeteologixApiKey);
                 Assert.Equal("https://customer-api.open-meteo.com/?apikey=om-secret-99", reloaded.OpenMeteoCustomKeyOrUrl);
             }
@@ -185,6 +192,46 @@ namespace MeteoBarbucha.Tests
                 "https://updates.example.org/manifest.json", "updates.example.org"));
             Assert.False(UpdateService.IsAllowedHttpsUrl(
                 "https://cdn.updates.example.org/manifest.json", "updates.example.org"));
+        }
+
+        [Fact]
+        public void PeriodSelector_RestoresAndPersistsNamedPeriodPreferences()
+        {
+            DateTime now = new DateTime(2026, 12, 16, 10, 0, 0);
+            var groups = ForecastPeriodPresets.GetGroups(now);
+            Assert.NotEmpty(groups);
+
+            var settings = new AppSettingsV2
+            {
+                PeriodModeKey = "Custom",
+                ForecastDays = 5,
+                PresetGroupName = groups[0].Name,
+                PresetItemIndex = Math.Min(1, groups[0].Items.Count - 1),
+                RollingWindowHours = 6,
+                CustomPeriodStartLocal = new DateTime(2026, 12, 16, 7, 0, 0),
+                CustomPeriodEndLocal = new DateTime(2026, 12, 17, 1, 0, 0)
+            };
+
+            var period = new PeriodSelectorViewModel(() => now);
+            period.ApplySettings(settings);
+
+            Assert.Equal(PeriodSelectionMode.CustomHours, period.Mode);
+            Assert.Equal(5, period.SelectedDays);
+            Assert.Equal(6, period.RollingWindowHours);
+            Assert.Equal(0, period.SelectedGroupIndex);
+            Assert.Equal(settings.PresetItemIndex, period.SelectedPresetIndex);
+            Assert.Equal(settings.CustomPeriodStartLocal.Value, period.CustomStartLocal);
+            Assert.Equal(settings.CustomPeriodEndLocal.Value, period.CustomEndLocal);
+
+            var saved = new AppSettingsV2();
+            period.SaveToSettings(saved);
+            Assert.Equal("CustomHours", saved.PeriodModeKey);
+            Assert.Equal(5, saved.ForecastDays);
+            Assert.Equal(groups[0].Name, saved.PresetGroupName);
+            Assert.Equal(settings.PresetItemIndex, saved.PresetItemIndex);
+            Assert.Equal(6, saved.RollingWindowHours);
+            Assert.Equal(settings.CustomPeriodStartLocal, saved.CustomPeriodStartLocal);
+            Assert.Equal(settings.CustomPeriodEndLocal, saved.CustomPeriodEndLocal);
         }
 
         [Fact]
