@@ -201,6 +201,25 @@ namespace MeteoBarbucha.Desktop.Views
             }
         }
 
+        internal static bool ShouldApplyInitialSyncedTransform(
+            double syncedZoom,
+            double viewportZoom,
+            double viewportWidth,
+            double viewportHeight,
+            double currentPanX,
+            double currentPanY,
+            double normPanX,
+            double normPanY)
+        {
+            return syncedZoom > 1.001 &&
+                   Math.Abs(viewportZoom - syncedZoom) < 1e-3 &&
+                   viewportWidth > 1 &&
+                   viewportHeight > 1 &&
+                   Math.Abs(currentPanX) < 0.01 &&
+                   Math.Abs(currentPanY) < 0.01 &&
+                   (Math.Abs(normPanX) > 1e-4 || Math.Abs(normPanY) > 1e-4);
+        }
+
         private void SyncAllViewports(SkiaViewportControl source, double zoom, double normPanX, double normPanY)
         {
             if (_isSyncingViewports) return;
@@ -321,7 +340,9 @@ namespace MeteoBarbucha.Desktop.Views
             };
             vp.LayoutUpdated += (_, _) =>
             {
-                if (_syncedZoom > 1.001 && Math.Abs(vp.ZoomLevel - _syncedZoom) < 1e-3 && vp.Bounds.Width > 1 && Math.Abs(vp.PanX) < 0.01 && Math.Abs(_syncedNormPanX) > 1e-4)
+                if (ShouldApplyInitialSyncedTransform(
+                    _syncedZoom, vp.ZoomLevel, vp.Bounds.Width, vp.Bounds.Height,
+                    vp.PanX, vp.PanY, _syncedNormPanX, _syncedNormPanY))
                     vp.ApplySyncedTransform(_syncedZoom, _syncedNormPanX, _syncedNormPanY);
             };
             vp.ViewTransformChanged += (_, t) => SyncAllViewports(vp, t.Zoom, t.NormPanX, t.NormPanY);

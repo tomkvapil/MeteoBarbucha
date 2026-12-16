@@ -5,6 +5,7 @@ using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Physics;
 using MeteoBarbucha.Core.Services;
 using MeteoBarbucha.Rendering;
+using MeteoBarbucha.Desktop.Views;
 using SkiaSharp;
 using Xunit;
 
@@ -35,6 +36,46 @@ namespace MeteoBarbucha.Tests
         }
 
         [Fact]
+        public void IdwInterpolator_UsesInverseSquaredDistance_NotFourthPower()
+        {
+            var x = new[] { 0.0, 2.0 };
+            var y = new[] { 0.0, 0.0 };
+            var values = new[] { 0.0, 10.0 };
+
+            double interpolated = IdwInterpolator.Interpolate(0.5, 0.0, x, y, values, out double nearest);
+
+            // Distances are 0.5 and 1.5: inverse-square weights are 4 and 4/9,
+            // producing 1.0. The previous accidental 1/r^4 weighting produced ~0.12.
+            Assert.Equal(1.0, interpolated, 3);
+            Assert.Equal(0.0, nearest);
+            Assert.Equal(10.0, IdwInterpolator.Interpolate(2.0, 0.0, x, y, values, out _), 8);
+        }
+
+        [Fact]
+        public void CzechMapRasterMask_UsesOneConsistentNationalOutline()
+        {
+            Assert.True(CzechMapSkiaRenderer.IsInsideCzechiaRasterMask(14.4378, 50.0755)); // Praha
+            Assert.True(CzechMapSkiaRenderer.IsInsideCzechiaRasterMask(16.6068, 49.1951)); // Brno
+            Assert.False(CzechMapSkiaRenderer.IsInsideCzechiaRasterMask(13.737, 51.05)); // Dresden
+            Assert.False(CzechMapSkiaRenderer.IsInsideCzechiaRasterMask(16.3738, 48.2082)); // Wien
+        }
+
+        [Fact]
+        public void MultiViewSync_AppliesPureVerticalPanWhenNewViewportIsLaidOut()
+        {
+            Assert.True(CzechMapsView.ShouldApplyInitialSyncedTransform(
+                2.0, 2.0, 600, 300, 0, 0, 0, 0.22));
+            Assert.True(CzechMapsView.ShouldApplyInitialSyncedTransform(
+                2.0, 2.0, 600, 300, 0, 0, -0.18, 0));
+            Assert.False(CzechMapsView.ShouldApplyInitialSyncedTransform(
+                2.0, 2.0, 600, 300, 0, 0, 0, 0));
+            Assert.False(CzechMapsView.ShouldApplyInitialSyncedTransform(
+                2.0, 1.0, 600, 300, 0, 0, 0, 0.22));
+            Assert.False(CzechMapsView.ShouldApplyInitialSyncedTransform(
+                2.0, 2.0, 600, 0, 0, 0, 0, 0.22));
+        }
+
+        [Fact]
         public void CzechMapSkiaRenderer_RendersOfflineFallbackAndZoomedDistricts()
         {
             var forecast = new ForecastResult
@@ -61,6 +102,45 @@ namespace MeteoBarbucha.Tests
             };
             using var bmp = CzechMapSkiaRenderer.RenderToBitmap(760, 480, req);
             AssertValidNonUniformPng(bmp);
+        }
+
+        [Fact]
+        public void CzechMapFieldImageCache_IsSafeDuringConcurrentMultiViewDrawAndClear()
+        {
+            var forecast = new ForecastResult
+            {
+                Parameter = CzechWeatherParameter.TotalPrecipitation,
+                Unit = "mm",
+                Models = new List<WeatherModelInfo>
+                {
+                    new WeatherModelInfo { Id = "aladin", DisplayName = "ALADIN CZ" }
+                },
+                GridPoints = new List<GeoGridPoint>
+                {
+                    new GeoGridPoint { Latitude = 50.08, Longitude = 14.44, RegionCode = "PH", ModelValues = { ["aladin"] = 4.2 } },
+                    new GeoGridPoint { Latitude = 49.20, Longitude = 16.61, RegionCode = "JM", ModelValues = { ["aladin"] = 8.6 } },
+                    new GeoGridPoint { Latitude = 49.82, Longitude = 18.29, RegionCode = "MS", ModelValues = { ["aladin"] = 14.1 } },
+                    new GeoGridPoint { Latitude = 50.23, Longitude = 12.87, RegionCode = "KV", ModelValues = { ["aladin"] = 1.9 } }
+                }
+            };
+
+            Parallel.For(0, 8, i =>
+            {
+                if ((i % 2) == 0)
+                    CzechMapSkiaRenderer.ClearFieldCache();
+
+                using var bitmap = CzechMapSkiaRenderer.RenderToBitmap(520, 360, new CzechMapRenderRequest
+                {
+                    ModelKey = "aladin",
+                    Forecast = forecast,
+                    ZoomLevel = 1.0 + (i % 3) * 0.25
+                });
+
+                Assert.True(bitmap.Width >= 64);
+                Assert.True(bitmap.Height >= 64);
+            });
+
+            CzechMapSkiaRenderer.ClearFieldCache();
         }
 
         [Fact]
