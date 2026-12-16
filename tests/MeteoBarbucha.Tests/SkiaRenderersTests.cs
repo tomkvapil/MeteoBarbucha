@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using MeteoBarbucha.Core.Models;
+using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Physics;
 using MeteoBarbucha.Core.Services;
 using MeteoBarbucha.Rendering;
@@ -32,6 +33,42 @@ namespace MeteoBarbucha.Tests
                 }
             }
             Assert.True(foundDiff, "Rendered bitmap appears completely uniform.");
+        }
+
+        [Fact]
+        public void CzechMapNeighborBorders_SplitSegmentsThatCrossCzechia()
+        {
+            // Both source endpoints are outside Czechia, but the straight segment between
+            // Germany and Austria crosses the western/central part of the country.
+            var source = new[] { 12.0f, 51.0f, 16.5f, 48.0f };
+
+            var fragments = CzechMapSkiaRenderer.SplitNeighborBorderLine(source);
+
+            Assert.True(fragments.Count >= 2, "A foreign border segment crossing Czechia must be split.");
+            foreach (var fragment in fragments)
+            {
+                Assert.True(fragment.Count >= 2);
+                foreach (var point in fragment)
+                {
+                    Assert.False(CzechData.IsNearOrInsideCzechia(point.Lat, point.Lon, 0.075),
+                        "A rendered neighbor-border vertex must stay outside the Czechia buffer.");
+                }
+            }
+        }
+
+        [Fact]
+        public void ChmiRadarImagePlacement_UsesFullPublishedCanvasExtent()
+        {
+            var viewport = new SKRect(0, 0, 1454, 846);
+
+            var imageRect = RadarSatelliteSkiaRenderer.GetChmiRadarImageRect(viewport);
+
+            // The PNG canvas is larger than its valid data footprint. Its northern and
+            // eastern transparent margins must extend beyond the Czech map viewport.
+            Assert.True(imageRect.Left < viewport.Left + 50);
+            Assert.True(imageRect.Top < viewport.Top - 100);
+            Assert.True(imageRect.Right > viewport.Right + 100);
+            Assert.True(imageRect.Bottom > viewport.Bottom + 50);
         }
 
         [Fact]

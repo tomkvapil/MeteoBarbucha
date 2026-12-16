@@ -195,61 +195,107 @@ namespace MeteoBarbucha.Rendering
             return path;
         }
 
+        private const double NeighborBorderCzechBufferDeg = 0.075;
+        private const double NeighborBorderSampleStepDeg = 0.01;
+        private const float NeighborBorderMinStepSq = 0.00025f * 0.00025f;
+
+        // A Natural Earth polyline can have two outside vertices whose straight connecting
+        // segment crosses Czechia. Test interpolated points along every segment and split the
+        // line as it enters/leaves the Czech buffer; filtering source vertices alone is unsafe.
+        internal static List<List<(double Lon, double Lat)>> SplitNeighborBorderLine(float[] line)
+        {
+            var fragments = new List<List<(double Lon, double Lat)>>();
+            if (line == null || line.Length < 4)
+                return fragments;
+
+            List<(double Lon, double Lat)> current = null;
+            for (int k = 0; k < line.Length - 2; k += 2)
+            {
+                double lon1 = line[k];
+                double lat1 = line[k + 1];
+                double lon2 = line[k + 2];
+                double lat2 = line[k + 3];
+
+                int samples = Math.Max(1, (int)Math.Ceiling(
+                    Math.Max(Math.Abs(lon2 - lon1), Math.Abs(lat2 - lat1)) / NeighborBorderSampleStepDeg));
+
+                for (int sample = (k == 0 ? 0 : 1); sample <= samples; sample++)
+                {
+                    double t = (double)sample / samples;
+                    double lon = lon1 + (lon2 - lon1) * t;
+                    double lat = lat1 + (lat2 - lat1) * t;
+
+                    if (CzechData.IsNearOrInsideCzechia(lat, lon, NeighborBorderCzechBufferDeg))
+                    {
+                        current = null;
+                        continue;
+                    }
+
+                    if (current == null)
+                    {
+                        current = new List<(double Lon, double Lat)>();
+                        fragments.Add(current);
+                        current.Add((lon, lat));
+                        continue;
+                    }
+
+                    var last = current[current.Count - 1];
+                    float lastX = (float)(last.Lon * Math.PI / 180.0);
+                    float lastY = (float)(-ColorRamps.MercatorY(last.Lat));
+                    float nextX = (float)(lon * Math.PI / 180.0);
+                    float nextY = (float)(-ColorRamps.MercatorY(lat));
+                    float dx = nextX - lastX;
+                    float dy = nextY - lastY;
+                    if (dx * dx + dy * dy >= NeighborBorderMinStepSq)
+                        current.Add((lon, lat));
+                }
+            }
+
+            fragments.RemoveAll(fragment => fragment.Count < 2);
+            return fragments;
+        }
+
         private static SKPath BuildStaticNeighborBordersMercatorPath()
         {
             var path = new SKPath();
             if (EuropeGeoData.Borders == null) return path;
-            const float minStepSq = 0.00025f * 0.00025f;
+
             for (int i = 0; i < EuropeGeoData.Borders.Length; i++)
             {
                 var line = EuropeGeoData.Borders[i];
                 if (line == null || line.Length < 4) continue;
-                bool anyInView = false;
-                for (int k = 0; k < line.Length - 1; k += 2)
-                {
-                    if (line[k] >= 9.5 && line[k] <= 21.5 && line[k + 1] >= 46.8 && line[k + 1] <= 52.8)
-                    {
-                        anyInView = true;
-                        break;
-                    }
-                }
-                if (!anyInView) continue;
 
-                // Skip segments that trace Czechia's own border in low-res 1:50m Natural Earth
-                // so they never double-draw over our crisp high-res Czechia national border.
-                bool drawing = false;
-                float lastX = 0, lastY = 0;
+                double minLon = double.MaxValue, maxLon = double.MinValue;
+                double minLat = double.MaxValue, maxLat = double.MinValue;
                 for (int k = 0; k < line.Length - 1; k += 2)
                 {
-                    double lon = line[k];
-                    double lat = line[k + 1];
-                    bool nearCz = CzechData.IsNearOrInsideCzechia(lat, lon, 0.075);
-                    if (nearCz)
+                    minLon = Math.Min(minLon, line[k]);
+                    maxLon = Math.Max(maxLon, line[k]);
+                    minLat = Math.Min(minLat, line[k + 1]);
+                    maxLat = Math.Max(maxLat, line[k + 1]);
+                }
+
+                // Bounding-box culling must consider whole segments, not only vertices.
+                if (maxLon < 9.5 || minLon > 21.5 || maxLat < 46.8 || minLat > 52.8)
+                    continue;
+
+                foreach (var fragment in SplitNeighborBorderLine(line))
+                {
+                    var first = fragment[0];
+                    path.MoveTo(
+                        (float)(first.Lon * Math.PI / 180.0),
+                        (float)(-ColorRamps.MercatorY(first.Lat)));
+
+                    for (int k = 1; k < fragment.Count; k++)
                     {
-                        drawing = false;
-                        continue;
-                    }
-                    float mx = (float)(lon * Math.PI / 180.0);
-                    float my = (float)(-ColorRamps.MercatorY(lat));
-                    if (!drawing)
-                    {
-                        path.MoveTo(mx, my);
-                        lastX = mx;
-                        lastY = my;
-                        drawing = true;
-                    }
-                    else
-                    {
-                        float dx = mx - lastX, dy = my - lastY;
-                        if (dx * dx + dy * dy >= minStepSq)
-                        {
-                            path.LineTo(mx, my);
-                            lastX = mx;
-                            lastY = my;
-                        }
+                        var point = fragment[k];
+                        path.LineTo(
+                            (float)(point.Lon * Math.PI / 180.0),
+                            (float)(-ColorRamps.MercatorY(point.Lat)));
                     }
                 }
             }
+
             return path;
         }
 
