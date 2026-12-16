@@ -754,6 +754,10 @@ namespace MeteoBarbucha.Rendering
                 sVal[i] = samples[i].Val;
             }
 
+            // Build the spatial index once per forecast image. Each raster pixel evaluates
+            // only its nearest 16 samples rather than scanning the full model grid.
+            var idw = new IdwInterpolator(sLon, sLat, sVal);
+
             byte[] mask = StaticCzechiaRasterMask.Value;
             var pixels = new int[FieldRasterW * FieldRasterH];
             for (int y = 0; y < FieldRasterH; y++)
@@ -766,8 +770,7 @@ namespace MeteoBarbucha.Rendering
                     if (mAlpha == 0) continue;
 
                     double xMetric = lons[x] * 0.646;
-                    double val = IdwInterpolator.Interpolate(
-                        xMetric, lat, sLon, sLat, sVal, out double nearestVal);
+                    double val = idw.Interpolate(xMetric, lat, out double nearestVal);
                     if (isCategorical)
                         val = nearestVal;
 

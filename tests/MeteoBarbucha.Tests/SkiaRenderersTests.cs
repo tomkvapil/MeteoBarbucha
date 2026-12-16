@@ -53,6 +53,25 @@ namespace MeteoBarbucha.Tests
         }
 
         [Fact]
+        public void IdwInterpolator_UsesOnlyConfiguredNearestNeighbors()
+        {
+            var x = new[] { 0.0, 2.0, 100.0, 200.0, 300.0 };
+            var y = new[] { 0.0, 0.0, 0.0, 0.0, 0.0 };
+            var values = new[] { 0.0, 10.0, 1000.0, 1000.0, 1000.0 };
+
+            var local = new IdwInterpolator(x, y, values, neighborCount: 2);
+            var global = new IdwInterpolator(x, y, values, neighborCount: 5);
+
+            double localValue = local.Interpolate(0.5, 0.0, out double nearest);
+            double globalValue = global.Interpolate(0.5, 0.0, out _);
+
+            Assert.Equal(0.0, nearest);
+            Assert.Equal(1.0, localValue, 3);
+            Assert.True(globalValue > localValue + 1.0);
+            Assert.Equal(1.0, IdwInterpolator.DefaultNeighborCount > 0 ? 1.0 : 0.0);
+        }
+
+        [Fact]
         public void CzechMapRasterMask_UsesOneConsistentNationalOutline()
         {
             Assert.True(CzechMapSkiaRenderer.IsInsideCzechiaRasterMask(14.4378, 50.0755)); // Praha
