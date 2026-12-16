@@ -160,7 +160,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                 WorkspaceMode.ShiftOverview => ShiftOverview.FetchAsync(ct),
                 WorkspaceMode.EuropeUpperAir => EuropeUpperAir.FetchAsync(ct),
                 WorkspaceMode.Synoptic => Synoptic.FetchAsync(ct),
-                WorkspaceMode.Soundings => Soundings.LoadActiveTabAsync(),
+                WorkspaceMode.Soundings => Soundings.LoadActiveTabAsync(ct),
                 WorkspaceMode.StationsDiagnostics => StationsDiagnostics.FetchAsync(ct),
                 WorkspaceMode.Radar => Radar.FetchAsync(ct),
                 WorkspaceMode.Satellite => Satellite.FetchAsync(ct),

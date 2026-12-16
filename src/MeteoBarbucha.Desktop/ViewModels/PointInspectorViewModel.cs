@@ -235,9 +235,11 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [RelayCommand]
         public void RequestDetach() => DetachRequested?.Invoke();
 
-        public async Task LoadActiveTabAsync()
+        public async Task LoadActiveTabAsync(CancellationToken externalToken = default)
         {
-            var nextCts = new CancellationTokenSource();
+            var nextCts = externalToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(externalToken)
+                : new CancellationTokenSource();
             int generation = Interlocked.Increment(ref _loadGeneration);
             var previous = Interlocked.Exchange(ref _loadCts, nextCts);
             if (previous != null)
