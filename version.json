@@ -1,6 +1,5 @@
 {
-  "version": "2.0.0-dev.2",
+  "version": "2.0.0-dev.3",
   "downloadUrl": "https://github.com/tomkvapil/MeteoBarbucha/releases/latest/download/MeteoBarbucha.exe",
-  "portableZipUrl": "https://github.com/tomkvapil/MeteoBarbucha/releases/latest/download/MeteoBarbucha-win-x64-portable.zip",
-  "notes": "Verze 2.0.0-dev.2 (.NET 10 + Avalonia UI 11 + SkiaSharp): jednotný čistý vektorový mapový vzor ve stylu ČHMÚ s jemně modrými hlavními řekami a ostrými hranicemi napříč celou aplikací (Mapy ČR, Přehled směny, Radar ČR/CE, Výstrahy), zjednodušené pohledy Map ČR (Multi-view, Kraje, ORP) se synchronizovaným zoomem i posunem mezi modely, automatické stahování při změně parametru, oprava vláknové bezpečnosti ViewModelů a konektoru stanic ČHMÚ, obnovený přepínač Skew-T / Emagram v termodiagramu a červená hranice ČR v družicových snímcích ČHMÚ (cz/ce/eu)."
+  "notes": "Verze 2.0.0-dev.3 (.NET 10 + Avalonia UI 11 + SkiaSharp): oprava artefaktů mapy ČR a plné pokrytí všech 14 krajů, přesné 1:10m hranice sousedních států dotažené do všech 4 trojmezí (Mapy ČR, Směna, Radar, Výstrahy i Družice ČHMÚ), fungující Ansámbl medián, přepínač Kraje / Kraje + ORP, tlačítko Zrušit výběr a automatické načítání při změně parametrů i modelů, přepracovaný Termodiagram (indexy vpravo, jednotná spodní 1h časová osa s výběrem času a rychlostí 1×/2×/4×), samostatný Živý provozní log pod Výstrahami, všech ~550 vodních profilů ČHMÚ dle povodí, uživatelské nastavení barev obrysů ČR a krajů, export PNG jedním kliknutím a zjednodušená distribuce na samostatný MeteoBarbucha.exe."
 }

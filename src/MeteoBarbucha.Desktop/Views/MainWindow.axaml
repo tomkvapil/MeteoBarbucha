@@ -214,6 +214,18 @@
                 </StackPanel>
               </Button>
 
+              <!-- Mode 10: Živý provozní log -->
+              <Button Classes="RailBtn"
+                      Classes.active="{Binding IsLiveLogActive}"
+                      Command="{Binding SelectModeCommand}"
+                      CommandParameter="{x:Static vm:WorkspaceMode.LiveLog}"
+                      ToolTip.Tip="[0] Živý provozní log (AppLogger)">
+                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                  <TextBlock Text="📋" FontSize="15" HorizontalAlignment="Center" />
+                  <TextBlock Text="Log" FontSize="9.5" HorizontalAlignment="Center" />
+                </StackPanel>
+              </Button>
+
             </StackPanel>
           </ScrollViewer>
         </DockPanel>
@@ -268,6 +280,13 @@
                 </StackPanel>
               </Border>
 
+              <Button Classes="SecondaryBtn"
+                      Click="OnExportPngClick"
+                      Padding="10,5"
+                      ToolTip.Tip="Uložit aktuální mapu / graf do PNG">
+                <TextBlock Text="📷 PNG" FontSize="12" FontWeight="SemiBold" />
+              </Button>
+
               <Button Classes="PrimaryBtn"
                       Command="{Binding RefreshCommand}"
                       IsEnabled="{Binding !IsRefreshing}"
@@ -318,7 +337,8 @@
           </Border>
 
           <!-- Main Workspace Canvas Slot (100% width when drawer is hidden) -->
-          <ContentControl Grid.Column="1"
+          <ContentControl x:Name="WorkspaceHostControl"
+                          Grid.Column="1"
                           Content="{Binding ActiveWorkspaceContent}"
                           HorizontalContentAlignment="Stretch"
                           VerticalContentAlignment="Stretch" />
@@ -330,26 +350,31 @@
                                     IsPlaying="{Binding IsPlaying}"
                                     CurrentStepIndex="{Binding TimelineStepIndex, Mode=TwoWay}"
                                     MaxStepIndex="{Binding TimelineMaxStepIndex}"
+                                    StepItems="{Binding TimelineStepItems}"
                                     CurrentStepLabel="{Binding TimelineCurrentStepLabel}"
                                     DataSpanText="{Binding TimelineDataSpanText}"
                                     CursorReadoutText="{Binding CursorReadoutText}"
                                     RightStatusText="{Binding FooterStatusText}"
                                     StepBackCommand="{Binding StepBackCommand}"
                                     TogglePlayCommand="{Binding TogglePlayCommand}"
-                                    StepForwardCommand="{Binding StepForwardCommand}" />
+                                    StepForwardCommand="{Binding StepForwardCommand}"
+                                    CycleSpeedCommand="{Binding CyclePlaybackSpeedCommand}"
+                                    PlaybackSpeedLabel="{Binding PlaybackSpeedLabel}" />
       </Grid>
     </Grid>
 
-    <!-- Spacious Floating Modal Host for Point Inspector (940x610, Esc or backdrop click to close) -->
+    <!-- Spacious Floating Modal Host for Point Inspector (1100x700, Esc or backdrop click to close) -->
     <Grid IsVisible="{Binding IsPointInspectorOpen}"
           ZIndex="100">
       <Border Background="{DynamicResource ModalBackdropBrush}"
               PointerPressed="OnModalBackdropPointerPressed" />
 
-      <Border Width="940"
-              Height="610"
-              MaxWidth="1120"
-              MaxHeight="740"
+      <Border Width="1100"
+              Height="700"
+              MaxWidth="1280"
+              MaxHeight="820"
+              Margin="24"
+              ClipToBounds="True"
               HorizontalAlignment="Center"
               VerticalAlignment="Center"
               Background="{DynamicResource CardBgBrush}"
@@ -389,7 +414,8 @@
             </Grid>
           </Border>
 
-          <ContentControl Content="{Binding PointInspectorContent}"
+          <ContentControl x:Name="PointInspectorHostControl"
+                          Content="{Binding PointInspectorContent}"
                           HorizontalContentAlignment="Stretch"
                           VerticalContentAlignment="Stretch" />
         </DockPanel>

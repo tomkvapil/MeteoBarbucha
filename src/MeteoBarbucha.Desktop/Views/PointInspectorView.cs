@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -8,9 +9,11 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using MeteoBarbucha.Core.Geo;
+using MeteoBarbucha.Core.Infrastructure;
 using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Services;
 using MeteoBarbucha.Desktop.Controls;
+using MeteoBarbucha.Desktop.Infrastructure;
 using MeteoBarbucha.Desktop.ViewModels;
 using MeteoBarbucha.Rendering;
 
@@ -22,6 +25,7 @@ namespace MeteoBarbucha.Desktop.Views
         private readonly SkiaViewportControl _canvas;
         private readonly Panel _controlsRow;
         private readonly ContentControl _indicesHost;
+        private readonly ContentControl _modalTimelineHost;
         private readonly TextBlock _titleText;
         private readonly TextBlock _statusText;
         private readonly Dictionary<PointInspectorTab, Button> _tabButtons = new();
@@ -30,7 +34,7 @@ namespace MeteoBarbucha.Desktop.Views
         {
             _vm = vm ?? throw new ArgumentNullException(nameof(vm));
 
-            var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
+            var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto") };
 
             // Header bar with location title, 3 tabs, optional Detach + Close
             var hdr = new Border { Padding = new Thickness(12, 8), BorderThickness = new Thickness(0, 0, 0, 1) };
@@ -70,6 +74,28 @@ namespace MeteoBarbucha.Desktop.Views
             hdrGrid.Children.Add(_titleText);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            var btnPng = new Button { Content = "📷 PNG", Padding = new Thickness(9, 4), FontSize = 11.5, Classes = { "SegBtn" } };
+            ToolTip.SetTip(btnPng, "Uložit aktuální diagram jako PNG");
+            btnPng.Click += async (_, _) =>
+            {
+                try
+                {
+                    string saved = await PngExportHelper.ExportControlToPngAsync(
+                        this,
+                        TopLevel.GetTopLevel(this) as Window,
+                        "Inspektor_" + _vm.ActiveTab,
+                        _vm.OutputDir);
+                    if (!string.IsNullOrEmpty(saved))
+                        _vm.StatusText = $"PNG uloženo: {Path.GetFileName(saved)}";
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Error($"[Export] Chyba při exportu PNG inspektoru: {ex.Message}");
+                    _vm.StatusText = "Chyba exportu PNG: " + ex.Message;
+                }
+            };
+            actions.Children.Add(btnPng);
+
             var btnReload = new Button { Content = "↻ Načíst", Padding = new Thickness(9, 4), FontSize = 11.5, Classes = { "SegBtn" } };
             btnReload.Click += (_, _) => _ = _vm.LoadActiveTabAsync();
             actions.Children.Add(btnReload);
@@ -88,15 +114,23 @@ namespace MeteoBarbucha.Desktop.Views
             hdrGrid.Children.Add(actions);
             hdr.Child = hdrGrid;
 
-            // Contextual sub-controls row (changes per tab: Zero model/layers, Thermo model toggles + radiosonde + time step)
-            _controlsRow = new WrapPanel { Margin = new Thickness(12, 6, 12, 4) };
-            Grid.SetRow(_controlsRow, 1);
+            // Contextual sub-controls row inside a clean bordered container so the chart can never overlap it
+            _controlsRow = new WrapPanel { Orientation = Orientation.Horizontal };
+            var controlsCard = new Border
+            {
+                Classes = { "CockpitCard" },
+                Margin = new Thickness(12, 6, 12, 4),
+                Padding = new Thickness(10, 6),
+                ClipToBounds = true,
+                Child = _controlsRow
+            };
+            Grid.SetRow(controlsCard, 1);
 
-            // Main high-DPI Skia diagram viewport
+            // Main high-DPI Skia diagram viewport + optional right-side indices panel (Thermodiagram)
             _canvas = new SkiaViewportControl
             {
                 IsZoomPanEnabled = false,
-                MinHeight = 330
+                MinHeight = showDetachAndClose ? 240 : 420
             };
             _canvas.RenderCallback = (skCanvas, rect, _) =>
             {
@@ -111,24 +145,42 @@ namespace MeteoBarbucha.Desktop.Views
             var bodyBorder = new Border
             {
                 Classes = { "CockpitCard" },
-                Margin = new Thickness(12, 4, 12, 6),
                 Padding = new Thickness(4),
+                ClipToBounds = true,
                 Child = _canvas
             };
-            Grid.SetRow(bodyBorder, 2);
 
-            // Footer: comparative indices table (visible on Thermodiagram) + status strip
-            var footerStack = new StackPanel { Spacing = 4, Margin = new Thickness(12, 0, 12, 8) };
-            _indicesHost = new ContentControl();
-            _statusText = new TextBlock { Text = _vm.StatusText, FontSize = 11.5, Classes = { "muted", "tabular" } };
-            footerStack.Children.Add(_indicesHost);
-            footerStack.Children.Add(_statusText);
-            Grid.SetRow(footerStack, 3);
+            _indicesHost = new ContentControl
+            {
+                VerticalAlignment = VerticalAlignment.Stretch
+            };
+            Grid.SetColumn(_indicesHost, 1);
+
+            var mainSplit = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                ColumnSpacing = 10,
+                Margin = new Thickness(12, 2, 12, 6),
+                ClipToBounds = true
+            };
+            mainSplit.Children.Add(bodyBorder);
+            mainSplit.Children.Add(_indicesHost);
+            Grid.SetRow(mainSplit, 2);
+
+            // Optional compact bottom 1h timeline bar (used only in modal/detached Point Inspector;
+            // standalone Sondy mode uses the main window's unified bottom TimelineFooterBar)
+            _modalTimelineHost = new ContentControl { Margin = new Thickness(12, 0, 12, 4) };
+            Grid.SetRow(_modalTimelineHost, 3);
+
+            // Footer: slim 1-line status strip so the diagram keeps full vertical height
+            _statusText = new TextBlock { Text = _vm.StatusText, FontSize = 11.5, Margin = new Thickness(12, 0, 12, 8), Classes = { "muted", "tabular" } };
+            Grid.SetRow(_statusText, 4);
 
             root.Children.Add(hdr);
-            root.Children.Add(_controlsRow);
-            root.Children.Add(bodyBorder);
-            root.Children.Add(footerStack);
+            root.Children.Add(controlsCard);
+            root.Children.Add(mainSplit);
+            root.Children.Add(_modalTimelineHost);
+            root.Children.Add(_statusText);
             Content = root;
 
             _vm.DataUpdated += () => Dispatcher.UIThread.Post(RefreshVisuals);
@@ -152,6 +204,9 @@ namespace MeteoBarbucha.Desktop.Views
             RefreshHeaderOnly();
             RebuildContextualControls();
             _indicesHost.Content = _vm.ActiveTab == PointInspectorTab.Thermodiagram ? BuildIndicesTable() : null;
+            _modalTimelineHost.Content = (!_vm.IsStandaloneMode && _vm.ActiveTab == PointInspectorTab.Thermodiagram && _vm.AvailableIsoTimes.Count > 1)
+                ? BuildModalBottomTimelineBar()
+                : null;
             _canvas.InvalidateVisual();
         }
 
@@ -268,74 +323,143 @@ namespace MeteoBarbucha.Desktop.Views
                 }
             };
             _controlsRow.Children.Add(cmbStation);
+        }
 
-            if (_vm.AvailableIsoTimes.Count > 0)
+        private Control BuildModalBottomTimelineBar()
+        {
+            var labels = new List<string>(_vm.AvailableIsoTimes.Count);
+            for (int i = 0; i < _vm.AvailableIsoTimes.Count; i++)
+                labels.Add(_vm.FormatThermoStepLabel(i));
+
+            int current = Math.Clamp(_vm.SelectedThermoTimeIndex, 0, labels.Count - 1);
+            var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), ColumnSpacing = 8 };
+
+            var btnPrev = new Button { Content = "◀ −1h", Padding = new Thickness(8, 3), FontSize = 11.5, Classes = { "SegBtn" } };
+            btnPrev.Click += (_, _) => _vm.SetTimelineStep(Math.Max(0, _vm.SelectedThermoTimeIndex - 1));
+
+            var btnNext = new Button { Content = "+1h ▶", Padding = new Thickness(8, 3), FontSize = 11.5, Classes = { "SegBtn" } };
+            btnNext.Click += (_, _) => _vm.SetTimelineStep(Math.Min(labels.Count - 1, _vm.SelectedThermoTimeIndex + 1));
+
+            var slider = new Slider
             {
-                var btnPrev = new Button { Content = "◀ −3h", Padding = new Thickness(6, 2), Margin = new Thickness(0, 0, 4, 4), FontSize = 11, Classes = { "SegBtn" } };
-                btnPrev.Click += (_, _) => _vm.SelectedThermoTimeIndex = Math.Max(0, _vm.SelectedThermoTimeIndex - 3);
-
-                var cmbTime = new ComboBox
+                Minimum = 0,
+                Maximum = labels.Count - 1,
+                Value = current,
+                TickFrequency = 1,
+                IsSnapToTickEnabled = true,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            slider.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == Slider.ValueProperty)
                 {
-                    ItemsSource = _vm.AvailableIsoTimes,
-                    SelectedIndex = Math.Clamp(_vm.SelectedThermoTimeIndex, 0, _vm.AvailableIsoTimes.Count - 1),
-                    MinWidth = 148,
-                    Margin = new Thickness(0, 0, 4, 4)
-                };
-                cmbTime.SelectionChanged += (_, _) =>
-                {
-                    if (cmbTime.SelectedIndex >= 0 && cmbTime.SelectedIndex != _vm.SelectedThermoTimeIndex)
-                        _vm.SelectedThermoTimeIndex = cmbTime.SelectedIndex;
-                };
+                    int idx = (int)Math.Round(slider.Value);
+                    if (idx != _vm.SelectedThermoTimeIndex)
+                        _vm.SetTimelineStep(idx);
+                }
+            };
 
-                var btnNext = new Button { Content = "+3h ▶", Padding = new Thickness(6, 2), Margin = new Thickness(0, 0, 4, 4), FontSize = 11, Classes = { "SegBtn" } };
-                btnNext.Click += (_, _) => _vm.SelectedThermoTimeIndex = Math.Min(_vm.AvailableIsoTimes.Count - 1, _vm.SelectedThermoTimeIndex + 3);
+            var cmbTime = new ComboBox
+            {
+                ItemsSource = labels,
+                SelectedIndex = current,
+                MinWidth = 148,
+                Height = 28,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            cmbTime.SelectionChanged += (_, _) =>
+            {
+                if (cmbTime.SelectedIndex >= 0 && cmbTime.SelectedIndex != _vm.SelectedThermoTimeIndex)
+                    _vm.SetTimelineStep(cmbTime.SelectedIndex);
+            };
 
-                _controlsRow.Children.Add(btnPrev);
-                _controlsRow.Children.Add(cmbTime);
-                _controlsRow.Children.Add(btnNext);
-            }
+            Grid.SetColumn(btnPrev, 0);
+            Grid.SetColumn(btnNext, 1);
+            Grid.SetColumn(slider, 2);
+            Grid.SetColumn(cmbTime, 3);
+            barGrid.Children.Add(btnPrev);
+            barGrid.Children.Add(btnNext);
+            barGrid.Children.Add(slider);
+            barGrid.Children.Add(cmbTime);
+
+            return new Border { Classes = { "CockpitCard" }, Padding = new Thickness(10, 6), Child = barGrid };
         }
 
         private Control BuildIndicesTable()
         {
             if (_vm.IndexRows.Count == 0) return null;
 
-            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("175,70,70,82,115,82,115,82") };
-            g.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-            string[] hdrs = { "Zdroj / Model", "T850", "T500", "0 °C", "LCL", "CCL", "Tw 0 °C", "CAPE" };
-            for (int c = 0; c < hdrs.Length; c++)
-                AddCell(g, 0, c, hdrs[c], true, null);
-
-            for (int r = 0; r < _vm.IndexRows.Count; r++)
+            var list = new StackPanel { Spacing = 8 };
+            list.Children.Add(new TextBlock
             {
-                g.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                var row = _vm.IndexRows[r];
-                IBrush colBrush = row.IsRadiosonde ? null : new SolidColorBrush(Color.FromArgb(row.AccentColor.A, row.AccentColor.R, row.AccentColor.G, row.AccentColor.B));
-                AddCell(g, r + 1, 0, row.SourceName, true, colBrush);
-                AddCell(g, r + 1, 1, row.T850, false, null);
-                AddCell(g, r + 1, 2, row.T500, false, null);
-                AddCell(g, r + 1, 3, row.ZeroLevel, false, null);
-                AddCell(g, r + 1, 4, row.Lcl, false, null);
-                AddCell(g, r + 1, 5, row.Ccl, false, null);
-                AddCell(g, r + 1, 6, row.TwZero, false, null);
-                AddCell(g, r + 1, 7, row.Cape, false, null);
+                Text = "INDEXY A HLADINY (MODELY / SONDA)",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                Classes = { "muted" }
+            });
+
+            foreach (var row in _vm.IndexRows)
+            {
+                IBrush colBrush = row.IsRadiosonde
+                    ? null
+                    : new SolidColorBrush(Color.FromArgb(row.AccentColor.A, row.AccentColor.R, row.AccentColor.G, row.AccentColor.B));
+
+                var card = new StackPanel { Spacing = 4 };
+                var title = new TextBlock
+                {
+                    Text = row.SourceName,
+                    FontSize = 12,
+                    FontWeight = FontWeight.SemiBold,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                if (colBrush != null) title.Foreground = colBrush;
+                card.Children.Add(title);
+
+                var kv = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,*") };
+                kv.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+                kv.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+                kv.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+                kv.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+                AddKv(kv, 0, 0, "T850:", row.T850);
+                AddKv(kv, 0, 2, "T500:", row.T500);
+                AddKv(kv, 1, 0, "0 °C:", row.ZeroLevel);
+                AddKv(kv, 1, 2, "Tw 0 °C:", row.TwZero);
+                AddKv(kv, 2, 0, "LCL:", row.Lcl);
+                AddKv(kv, 2, 2, "CCL:", row.Ccl);
+                AddKv(kv, 3, 0, "CAPE:", row.Cape);
+
+                card.Children.Add(kv);
+                list.Children.Add(new Border
+                {
+                    Classes = { "CockpitCard" },
+                    Padding = new Thickness(8, 6),
+                    Child = card
+                });
             }
 
-            return new Border { Classes = { "CockpitCard" }, Padding = new Thickness(6, 4), Child = g };
+            return new Border
+            {
+                Classes = { "CockpitCard" },
+                Width = 330,
+                Padding = new Thickness(10, 8),
+                Child = new ScrollViewer
+                {
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = list
+                }
+            };
         }
 
-        private static void AddCell(Grid g, int r, int c, string text, bool bold, IBrush fg)
+        private static void AddKv(Grid g, int r, int c, string label, string value)
         {
-            var tb = new TextBlock
-            {
-                Text = text ?? "—",
-                FontSize = 11.5,
-                FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal,
-                Margin = new Thickness(5, 3),
-                Classes = { "tabular" }
-            };
-            if (fg != null) tb.Foreground = fg;
-            Grid.SetRow(tb, r); Grid.SetColumn(tb, c); g.Children.Add(tb);
+            var lbl = new TextBlock { Text = label, FontSize = 11, Classes = { "muted" }, Margin = new Thickness(0, 1, 4, 1) };
+            var val = new TextBlock { Text = value ?? "—", FontSize = 11.2, FontWeight = FontWeight.Medium, Classes = { "tabular" }, Margin = new Thickness(0, 1, 8, 1) };
+            Grid.SetRow(lbl, r); Grid.SetColumn(lbl, c);
+            Grid.SetRow(val, r); Grid.SetColumn(val, c + 1);
+            g.Children.Add(lbl);
+            g.Children.Add(val);
         }
     }
 }

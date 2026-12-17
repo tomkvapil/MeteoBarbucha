@@ -241,11 +241,15 @@ namespace MeteoBarbucha.Tests
                         Assert.NotNull(vm.ActiveWorkspaceContent);
                     }
 
+                    // Mode 10 maps to dedicated LiveLog workspace below Výstrahy
+                    vm.SelectModeByNumberCommand.Execute(10);
+                    Assert.Equal(WorkspaceMode.LiveLog, vm.ActiveMode);
+
                     // Out-of-range mode numbers must be ignored
                     vm.SelectModeByNumberCommand.Execute(0);
-                    Assert.Equal(WorkspaceMode.AlertsHydro, vm.ActiveMode);
-                    vm.SelectModeByNumberCommand.Execute(10);
-                    Assert.Equal(WorkspaceMode.AlertsHydro, vm.ActiveMode);
+                    Assert.Equal(WorkspaceMode.LiveLog, vm.ActiveMode);
+                    vm.SelectModeByNumberCommand.Execute(11);
+                    Assert.Equal(WorkspaceMode.LiveLog, vm.ActiveMode);
 
                     // Open floating Point Inspector and verify Escape closes it cleanly
                     vm.OpenPointInspector("Praha (50,08°N 14,44°E)", "inspector-payload");

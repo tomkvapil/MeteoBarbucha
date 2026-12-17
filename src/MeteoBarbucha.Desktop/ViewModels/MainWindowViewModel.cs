@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -23,7 +24,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
         StationsDiagnostics = 6,
         Radar = 7,
         Satellite = 8,
-        AlertsHydro = 9
+        AlertsHydro = 9,
+        LiveLog = 10
     }
 
     public sealed class WorkspacePlaceholderViewModel
@@ -89,6 +91,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public Func<WorkspaceMode, CancellationToken, Task> WorkspaceRefreshHandler { get; set; }
 
         public event Action<bool> ThemeChanged;
+        public event Action BorderColorsChanged;
         public event Action<WorkspaceMode> ModeChanged;
         public event Action<WorkspaceMode, int> TimelineStepChanged;
         public event Action SettingsRequested;
@@ -110,6 +113,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [NotifyPropertyChangedFor(nameof(IsRadarActive))]
         [NotifyPropertyChangedFor(nameof(IsSatelliteActive))]
         [NotifyPropertyChangedFor(nameof(IsAlertsHydroActive))]
+        [NotifyPropertyChangedFor(nameof(IsLiveLogActive))]
         private WorkspaceMode _activeMode = WorkspaceMode.CzechMaps;
 
         [ObservableProperty]
@@ -155,6 +159,32 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         [ObservableProperty]
         private int _playbackIntervalMs = 650;
+
+        [ObservableProperty]
+        private string _playbackSpeedLabel = "1×";
+
+        [RelayCommand]
+        public void CyclePlaybackSpeed()
+        {
+            if (PlaybackIntervalMs >= 550)
+            {
+                PlaybackIntervalMs = 325;
+                PlaybackSpeedLabel = "2×";
+            }
+            else if (PlaybackIntervalMs >= 250)
+            {
+                PlaybackIntervalMs = 165;
+                PlaybackSpeedLabel = "4×";
+            }
+            else
+            {
+                PlaybackIntervalMs = 650;
+                PlaybackSpeedLabel = "1×";
+            }
+
+            if (IsPlaying && !_disposed)
+                StartPlaybackTimer();
+        }
 
         partial void OnIsPlayingChanged(bool value)
         {
@@ -206,6 +236,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [ObservableProperty]
         private int _timelineMaxStepIndex;
 
+        public ObservableCollection<string> TimelineStepItems { get; } = new();
+
         [ObservableProperty]
         private string _timelineCurrentStepLabel = "Souhrn";
 
@@ -224,7 +256,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public bool IsTimelineVisible =>
             ActiveMode != WorkspaceMode.StationsDiagnostics &&
-            ActiveMode != WorkspaceMode.AlertsHydro;
+            ActiveMode != WorkspaceMode.AlertsHydro &&
+            ActiveMode != WorkspaceMode.LiveLog;
 
         public string ActiveModeTitle => GetModeTitle(ActiveMode);
         public string ActiveModeSubtitle => GetModeSubtitle(ActiveMode);
@@ -243,6 +276,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public bool IsRadarActive => ActiveMode == WorkspaceMode.Radar;
         public bool IsSatelliteActive => ActiveMode == WorkspaceMode.Satellite;
         public bool IsAlertsHydroActive => ActiveMode == WorkspaceMode.AlertsHydro;
+        public bool IsLiveLogActive => ActiveMode == WorkspaceMode.LiveLog;
 
         public MainWindowViewModel()
             : this(null, null)
@@ -253,6 +287,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             _settingsBaseDirOverride = settingsBaseDirOverride;
             Settings = initialSettings ?? SettingsManager.Load(_settingsBaseDirOverride);
+            MeteoBarbucha.Rendering.MapBorderTheme.ApplyHexColors(Settings.CzechBorderColorHex, Settings.RegionBorderColorHex);
             _isDarkTheme = Settings.IsDarkTheme;
 
             InitializeDefaultSlots();
@@ -291,12 +326,28 @@ namespace MeteoBarbucha.Desktop.ViewModels
             IsPointInspectorOpen = true;
         }
 
-        public void ConfigureTimeline(int stepCount, string dataSpanText, string stepLabel = null)
+        public void ConfigureTimeline(
+            int stepCount,
+            string dataSpanText,
+            string stepLabel = null,
+            IReadOnlyList<string> stepItems = null,
+            int? initialStepIndex = null)
         {
             int maxIdx = Math.Max(0, stepCount - 1);
             TimelineMaxStepIndex = maxIdx;
-            if (TimelineStepIndex > maxIdx)
+
+            TimelineStepItems.Clear();
+            if (stepItems != null)
+            {
+                for (int i = 0; i < stepItems.Count; i++)
+                    TimelineStepItems.Add(stepItems[i]);
+            }
+
+            if (initialStepIndex.HasValue)
+                TimelineStepIndex = Math.Clamp(initialStepIndex.Value, 0, maxIdx);
+            else if (TimelineStepIndex > maxIdx)
                 TimelineStepIndex = maxIdx;
+
             if (dataSpanText != null)
                 TimelineDataSpanText = dataSpanText;
             if (stepLabel != null)
@@ -309,7 +360,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
             bool themeChanged = IsDarkTheme != updated.IsDarkTheme;
             IsDarkTheme = updated.IsDarkTheme;
+            MeteoBarbucha.Rendering.MapBorderTheme.ApplyHexColors(updated.CzechBorderColorHex, updated.RegionBorderColorHex);
             SettingsManager.Save(updated, _settingsBaseDirOverride);
+            BorderColorsChanged?.Invoke();
             if (themeChanged)
                 ThemeChanged?.Invoke(IsDarkTheme);
         }
@@ -346,7 +399,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [RelayCommand]
         public void SelectModeByNumber(int modeNumber)
         {
-            if (modeNumber < 1 || modeNumber > 9)
+            if (modeNumber < 1 || modeNumber > 10)
                 return;
 
             ActiveMode = (WorkspaceMode)modeNumber;
@@ -585,6 +638,13 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 "Živá mapa platných výstrah CAP po jednotlivých ORP a přehled hlásných profilů se stupni povodňové aktivity.",
                 "Zkratky: 9 • F5 (obnovit výstrahy)");
 
+            _workspaceSlots[WorkspaceMode.LiveLog] = new WorkspacePlaceholderViewModel(
+                WorkspaceMode.LiveLog,
+                "REŽIM 10 • ŽIVÝ PROVOZNÍ LOG",
+                "Živý provozní log (AppLogger)",
+                "Diagnostický záznam síťových dotazů, firemní proxy, cache a případných varování.",
+                "Zkratky: 0");
+
             _drawerSlots[WorkspaceMode.CzechMaps] = new FilterDrawerPlaceholderViewModel(
                 WorkspaceMode.CzechMaps,
                 "Filtry — Mapy ČR",
@@ -616,10 +676,11 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 case WorkspaceMode.EuropeUpperAir: return "Výšková analýza Evropy";
                 case WorkspaceMode.Synoptic: return "Synoptika Evropy";
                 case WorkspaceMode.Soundings: return "Sondáže & Profily";
-                case WorkspaceMode.StationsDiagnostics: return "Stanice ČHMÚ & Diagnostika";
+                case WorkspaceMode.StationsDiagnostics: return "Stanice ČHMÚ & Verifikace";
                 case WorkspaceMode.Radar: return "Radar — Střední Evropa & ČR";
                 case WorkspaceMode.Satellite: return "Družice — EUMETSAT & ČHMÚ";
                 case WorkspaceMode.AlertsHydro: return "Výstrahy ČHMÚ & Hydrologie";
+                case WorkspaceMode.LiveLog: return "Živý provozní log";
                 default: return "MeteoBarbucha ČR";
             }
         }
@@ -633,10 +694,11 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 case WorkspaceMode.EuropeUpperAir: return "850 / 700 / 500 hPa • Web Mercator";
                 case WorkspaceMode.Synoptic: return "5 služeb • 6 textových bulletinů";
                 case WorkspaceMode.Soundings: return "Meteogram • Nulová izoterma • Termodiagram";
-                case WorkspaceMode.StationsDiagnostics: return "OpenData • Bias / MAE / RMSE • Log";
+                case WorkspaceMode.StationsDiagnostics: return "Aktuální stanice OpenData • Žebříček Bias / MAE / RMSE";
                 case WorkspaceMode.Radar: return "RainViewer CE • ČHMÚ CZRAD";
                 case WorkspaceMode.Satellite: return "EUMETSAT MTG-I1/MSG • ČHMÚ 7 kanálů";
-                case WorkspaceMode.AlertsHydro: return "SIVS CAP (206 ORP) • SPA 1–3";
+                case WorkspaceMode.AlertsHydro: return "SIVS CAP (206 ORP) • Hydrologie dle povodí";
+                case WorkspaceMode.LiveLog: return "AppLogger • Diagnostika sítě a proxy";
                 default: return "";
             }
         }

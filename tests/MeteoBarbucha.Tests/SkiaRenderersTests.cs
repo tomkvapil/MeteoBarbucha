@@ -13,6 +13,7 @@ using Xunit;
 
 namespace MeteoBarbucha.Tests
 {
+    [Collection("CzechMapFieldCache")]
     public class SkiaRenderersTests
     {
         private static void AssertValidNonUniformPng(SKBitmap bmp)

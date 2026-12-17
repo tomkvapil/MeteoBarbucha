@@ -84,6 +84,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 return !_disposed && generation >= 0 && generation == _requestGeneration;
         }
 
+        public void NotifyVisualRefresh() => DataUpdated?.Invoke();
+
         [RelayCommand]
         public void SetSourceMode(RadarSourceMode mode)
         {

@@ -64,7 +64,7 @@ namespace MeteoBarbucha.Desktop.Views
             subBar[!Border.BackgroundProperty] = this.GetResourceObservable("PanelBgBrush").ToBinding();
             subBar[!Border.BorderBrushProperty] = this.GetResourceObservable("BorderSubtleBrush").ToBinding();
 
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
             var seg = new Border { Classes = { "SegGroup" } };
             var segStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
             _btnTable = new Button { Content = "📊 Tabulka 14 krajů (6 param.)", Classes = { "SegBtn", "active" } };
@@ -74,8 +74,21 @@ namespace MeteoBarbucha.Desktop.Views
             segStack.Children.Add(_btnTable);
             segStack.Children.Add(_btnMaps);
             seg.Child = segStack;
-            row.Children.Add(seg);
-            subBar.Child = row;
+            barGrid.Children.Add(seg);
+
+            var chkOrp = new CheckBox
+            {
+                Content = "Kraje + ORP",
+                IsChecked = _vm.ShowOrpBorders,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(chkOrp, "Nezaškrtnuto = jen 14 krajů; zaškrtnuto = zobrazit navíc 206 obvodů ORP.");
+            chkOrp.IsCheckedChanged += (_, _) => _vm.ShowOrpBorders = chkOrp.IsChecked == true;
+            Grid.SetColumn(chkOrp, 2);
+            barGrid.Children.Add(chkOrp);
+
+            subBar.Child = barGrid;
 
             _bodyHost = new ContentControl { Margin = new Thickness(10) };
             Grid.SetRow(_bodyHost, 1);
@@ -147,13 +160,22 @@ namespace MeteoBarbucha.Desktop.Views
                 ("Převládající počasí", b.Weather)
             })
             {
+                var regionVals = new Dictionary<string, double?>();
+                if (res != null)
+                {
+                    foreach (var reg in CzechData.Regions)
+                        regionVals[reg.Code] = CzechMapsViewModel.GetRegionEffectiveValue(res, reg.Code, key);
+                }
+
                 var req = new CzechMapRenderRequest
                 {
                     ModelKey = key,
                     ModelDisplayName = title,
                     Forecast = res,
+                    ValuesByRegion = regionVals,
                     ShowHeaderAndLegend = true,
-                    ShowChmiStations = false
+                    ShowChmiStations = false,
+                    ShowOrpBorders = _vm.ShowOrpBorders
                 };
                 var vp = new SkiaViewportControl { MinHeight = 220 };
                 vp.ViewTransformChanged += (_, t) =>

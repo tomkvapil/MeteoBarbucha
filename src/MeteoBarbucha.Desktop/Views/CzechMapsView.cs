@@ -68,8 +68,27 @@ namespace MeteoBarbucha.Desktop.Views
             // 2. Full 3-mode temporal control
             stack.Children.Add(new PeriodSelectorControl(vm.Period));
 
-            // 3. Models & Presets
-            stack.Children.Add(new TextBlock { Text = "MODELY ČR (S BĚHY)", FontSize = 11, FontWeight = FontWeight.SemiBold, Classes = { "muted" } });
+            // 3. Models & Presets + "Zrušit výběr" button right beside header
+            var modelsHdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            modelsHdr.Children.Add(new TextBlock
+            {
+                Text = "MODELY ČR (S BĚHY)",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Classes = { "muted" }
+            });
+            var btnClearModels = new Button
+            {
+                Content = "Zrušit výběr",
+                Padding = new Thickness(7, 2),
+                FontSize = 10.5,
+                Classes = { "SegBtn" }
+            };
+            btnClearModels.Click += (_, _) => vm.ClearModelSelection();
+            Grid.SetColumn(btnClearModels, 1);
+            modelsHdr.Children.Add(btnClearModels);
+            stack.Children.Add(modelsHdr);
             var presetRow = new WrapPanel();
             foreach (var (lbl, key) in new[] { ("Hi-Res", "hires"), ("Okolní", "neighbor"), ("Globální", "global"), ("Alt", "alt") })
             {
@@ -172,8 +191,20 @@ namespace MeteoBarbucha.Desktop.Views
             segGroup.Child = segStack;
             barGrid.Children.Add(segGroup);
 
-            // Right side: clear shift/period badge + synchronized zoom controls (single unified ČHMÚ vector basemap)
+            // Right side: Kraje + ORP toggle + clear shift/period badge + synchronized zoom controls
             var rightStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+
+            var chkOrp = new CheckBox
+            {
+                Content = "Kraje + ORP",
+                IsChecked = _vm.ShowOrpBorders,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(chkOrp, "Nezaškrtnuto = přehledná mapa jen se 14 kraji; zaškrtnuto = zobrazit navíc 206 obvodů ORP.");
+            chkOrp.IsCheckedChanged += (_, _) => _vm.ShowOrpBorders = chkOrp.IsChecked == true;
+            rightStack.Children.Add(chkOrp);
+
             _periodPillText = new TextBlock { Text = "📅 " + _vm.Period.PeriodSummaryBadge, FontSize = 11.5, FontWeight = FontWeight.Medium, Classes = { "tabular" } };
             _periodPill = new Border { Classes = { "ShiftBadge" }, Child = _periodPillText };
             rightStack.Children.Add(_periodPill);
@@ -282,6 +313,7 @@ namespace MeteoBarbucha.Desktop.Views
             {
                 req.Forecast = forecast;
                 req.ShowChmiStations = _vm.ShowChmiStations;
+                req.ShowOrpBorders = _vm.ShowOrpBorders;
                 if (forecast != null)
                 {
                     req.ValuesByRegion ??= new Dictionary<string, double?>();
@@ -313,21 +345,57 @@ namespace MeteoBarbucha.Desktop.Views
             var forecast = _vm.CurrentForecast;
 
             // Multi-view 2-column grid of GPU SkiaViewportControls with synchronized zoom & pan
+            var selectedModels = _vm.GetSelectedModels();
+            if (selectedModels.Count == 0)
+            {
+                _bodyHost.Content = new Border
+                {
+                    Classes = { "CockpitCard" },
+                    Padding = new Thickness(20),
+                    Child = new TextBlock
+                    {
+                        Text = "Není vybrán žádný meteorologický model. Zaškrtněte jeden nebo více modelů v levém panelu a náhled se načte automaticky.",
+                        Classes = { "muted" },
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 13
+                    }
+                };
+                return;
+            }
+
             var grid = new UniformGrid { Columns = 2 };
             if (forecast == null || forecast.Models.Count == 0)
             {
-                grid.Children.Add(CreateMapViewportCard("aladin", "ALADIN CZ — stiskněte Načíst (F5)", null, minHeight: 280));
-                grid.Children.Add(CreateMapViewportCard("ecmwf", "ECMWF IFS — stiskněte Načíst (F5)", null, minHeight: 280));
+                foreach (var sm in selectedModels)
+                    grid.Children.Add(CreateMapViewportCard(sm.Id, sm.DisplayName + " — načítání / F5", null, minHeight: 280));
             }
             else
             {
+                var selectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var sm in selectedModels) selectedIds.Add(sm.Id);
+
+                var visibleModels = new List<WeatherModelInfo>();
                 foreach (var m in forecast.Models)
                 {
-                    grid.Children.Add(CreateMapViewportCard(m.Id, m.DisplayName, forecast, minHeight: 290));
+                    if (selectedIds.Contains(m.Id))
+                        visibleModels.Add(m);
                 }
-                if (forecast.Models.Count >= 2)
+
+                if (visibleModels.Count == 0)
                 {
-                    grid.Children.Add(CreateMapViewportCard(EnsembleStats.KeyMedian, "Ansámbl — Medián", forecast, minHeight: 290));
+                    foreach (var sm in selectedModels)
+                        grid.Children.Add(CreateMapViewportCard(sm.Id, sm.DisplayName + " — načítání...", null, minHeight: 280));
+                }
+                else
+                {
+                    foreach (var m in visibleModels)
+                    {
+                        grid.Children.Add(CreateMapViewportCard(m.Id, m.DisplayName, forecast, minHeight: 290));
+                    }
+                    if (visibleModels.Count >= 2)
+                    {
+                        grid.Children.Add(CreateMapViewportCard(EnsembleStats.KeyMedian, "Ansámbl — Medián", forecast, minHeight: 290));
+                    }
                 }
             }
             _bodyHost.Content = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = grid };
@@ -356,6 +424,7 @@ namespace MeteoBarbucha.Desktop.Views
                 ValuesByRegion = regionVals,
                 ZoomLevel = _syncedZoom,
                 ShowChmiStations = _vm.ShowChmiStations,
+                ShowOrpBorders = _vm.ShowOrpBorders,
                 ShowHeaderAndLegend = true
             };
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,6 +22,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
         private readonly MainWindowViewModel _mainVm;
         private readonly CuzkTileCacheManager _tileCache = new();
         private readonly PeriodSelectorViewModel _sharedPeriod = new();
+        private readonly HashSet<WorkspaceMode> _autoLoadedModes = new();
 
         public CzechMapsViewModel CzechMaps { get; }
         public ShiftOverviewViewModel ShiftOverview { get; }
@@ -48,7 +50,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             StationsDiagnostics = new StationsDiagnosticsViewModel(() => CzechMaps.LastVerification);
             Radar = new RadarViewModel(_tileCache);
             Satellite = new SatelliteViewModel();
-            AlertsHydro = new AlertsHydroViewModel(_tileCache);
+            AlertsHydro = new AlertsHydroViewModel(_tileCache, settings);
 
             // Wire UI-thread dispatchers for live Timeline playback timer & Stations/AppLogger collections
             _mainVm.UiThreadInvoker = a => Dispatcher.UIThread.Post(a);
@@ -75,6 +77,42 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             _mainVm.RegisterWorkspaceContent(WorkspaceMode.Radar, new RadarView(Radar));
             _mainVm.RegisterWorkspaceContent(WorkspaceMode.Satellite, new SatelliteView(Satellite));
             _mainVm.RegisterWorkspaceContent(WorkspaceMode.AlertsHydro, new AlertsHydroView(AlertsHydro));
+            _mainVm.RegisterWorkspaceContent(WorkspaceMode.LiveLog, new LiveLogView(StationsDiagnostics));
+
+            // Auto-load live operational workspaces on first visit so users never have to hunt for F5;
+            // restore Soundings timeline cleanly whenever entering Soundings mode.
+            _mainVm.ModeChanged += mode =>
+            {
+                if (mode == WorkspaceMode.StationsDiagnostics)
+                {
+                    StationsDiagnostics.RefreshVerification();
+                    Dispatcher.UIThread.Post(() => _ = _mainVm.RefreshAsync());
+                }
+                else if (mode == WorkspaceMode.LiveLog)
+                {
+                    StationsDiagnostics.RefreshLogs();
+                }
+                else if (mode == WorkspaceMode.Soundings)
+                {
+                    Soundings.PublishCurrentTimeline();
+                    if (_autoLoadedModes.Add(mode))
+                        Dispatcher.UIThread.Post(() => _ = _mainVm.RefreshAsync());
+                }
+                else if (mode != WorkspaceMode.CzechMaps && _autoLoadedModes.Add(mode))
+                {
+                    Dispatcher.UIThread.Post(() => _ = _mainVm.RefreshAsync());
+                }
+            };
+
+            // Repaint all map/radar/satellite/alerts surfaces immediately when user changes border colors in Settings
+            _mainVm.BorderColorsChanged += () => Dispatcher.UIThread.Post(() =>
+            {
+                CzechMaps.DataUpdatedInvokeSafe();
+                ShiftOverview.NotifyVisualRefresh();
+                Radar.NotifyVisualRefresh();
+                Satellite.NotifyVisualRefresh();
+                AlertsHydro.NotifyVisualRefresh();
+            });
 
             // Map-click -> Spacious Floating Point Inspector (with Detach to 2nd monitor)
             var modalView = new PointInspectorView(ModalInspector, showDetachAndClose: true);
@@ -140,6 +178,12 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             Synoptic.StatusReported += PostStatus;
             Synoptic.TimelineUpdated += PostTimeline;
 
+            Soundings.TimelineUpdated += (steps, span, label, items, initialIdx) => Dispatcher.UIThread.Post(() =>
+            {
+                if (_mainVm.ActiveMode == WorkspaceMode.Soundings)
+                    _mainVm.ConfigureTimeline(Math.Max(1, steps), span, label, items, initialIdx);
+            });
+
             StationsDiagnostics.StatusReported += PostStatus;
             StationsDiagnostics.ChmiStatusUpdated += PostChmi;
 
@@ -165,6 +209,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                 WorkspaceMode.Radar => Radar.FetchAsync(ct),
                 WorkspaceMode.Satellite => Satellite.FetchAsync(ct),
                 WorkspaceMode.AlertsHydro => AlertsHydro.FetchAsync(ct),
+                WorkspaceMode.LiveLog => Task.Run(() => StationsDiagnostics.RefreshLogs(), ct),
                 _ => Task.CompletedTask
             };
         }
@@ -187,6 +232,10 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                     break;
                 case WorkspaceMode.Synoptic:
                     Synoptic.SetTimelineStep(index);
+                    break;
+                case WorkspaceMode.Soundings:
+                    Soundings.SetTimelineStep(index);
+                    _mainVm.TimelineCurrentStepLabel = Soundings.FormatThermoStepLabel(index);
                     break;
                 case WorkspaceMode.Radar:
                     Radar.SetTimelineStep(index);

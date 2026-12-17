@@ -37,7 +37,7 @@ jobs:
         run: |
           dotnet test MeteoBarbucha.sln -c Release --no-build --filter "Category!=Live"
 
-      - name: Publish Single-File EXE & AppLocker-Safe Portable ZIP
+      - name: Publish Single-File EXE
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -52,27 +52,13 @@ jobs:
 
           Copy-Item -Force "publish/win-x64-single/MeteoBarbucha.Desktop.exe" "dist/MeteoBarbucha.exe"
 
-          dotnet publish src/MeteoBarbucha.Desktop/MeteoBarbucha.Desktop.csproj `
-            -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=false `
-            -p:DebugType=none -p:DebugSymbols=false `
-            -o publish/win-x64-portable
-
-          Compress-Archive -Path "publish/win-x64-portable/*" -DestinationPath "dist/MeteoBarbucha-win-x64-portable.zip" -Force
-
-      - name: Verify binaries and generate SHA256SUMS.txt
+      - name: Verify binary and generate SHA256SUMS.txt
         shell: pwsh
         run: |
           $exe = Get-Item "dist/MeteoBarbucha.exe"
-          $zip = Get-Item "dist/MeteoBarbucha-win-x64-portable.zip"
           $hExe = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $hZip = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          @(
-            "$hExe  MeteoBarbucha.exe"
-            "$hZip  MeteoBarbucha-win-x64-portable.zip"
-          ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+          "$hExe  MeteoBarbucha.exe" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
           Write-Host "EXE: $($exe.Length) bytes | SHA256: $hExe"
-          Write-Host "ZIP: $($zip.Length) bytes | SHA256: $hZip"
 
       - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
@@ -80,7 +66,6 @@ jobs:
           name: MeteoBarbucha-v2-win64
           path: |
             dist/MeteoBarbucha.exe
-            dist/MeteoBarbucha-win-x64-portable.zip
             dist/SHA256SUMS.txt
           retention-days: 30
 
@@ -110,9 +95,9 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag dist/MeteoBarbucha.exe dist/MeteoBarbucha-win-x64-portable.zip dist/SHA256SUMS.txt --clobber
+            gh release upload $tag dist/MeteoBarbucha.exe dist/SHA256SUMS.txt --clobber
           } else {
-            gh release create $tag dist/MeteoBarbucha.exe dist/MeteoBarbucha-win-x64-portable.zip dist/SHA256SUMS.txt `
+            gh release create $tag dist/MeteoBarbucha.exe dist/SHA256SUMS.txt `
               --title "MeteoBarbucha ČR $tag" `
               --generate-notes
           }

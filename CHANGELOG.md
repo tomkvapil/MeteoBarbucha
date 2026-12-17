@@ -2,6 +2,25 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [2.0.0-dev.3] - 2026-12-17 (větev `dev`)
+### Added / Changed / Fixed
+- **Jednotná čistá mapa ČR bez artefaktů a s přesnými 1:10m hranicemi sousedů (`CzechMapSkiaRenderer`, `CentralEuropeBordersGeoData`, `RadarSatelliteSkiaRenderer`):**
+  - Opraven numerický kolaps `SKPath.Op(Union)` v radiánech (škálování `×10 000` + `KeepLargestContour`) a maska barevného pole přímo ze všech 14 krajů — vybarvení pokrývá 100 % celé ČR bez artefaktů přes Středočeský kraj a JMK.
+  - Přidány přesné Natural Earth 1:10m hranice střední Evropy (`CentralEuropeBordersGeoData`) napojené přímo do všech 4 trojmezí ČR (bez duplicitních hrubých linií ČR) napříč Mapami ČR, Přehledem směny, Radarem Detail ČR, Výstrahami i Družicemi ČHMÚ.
+  - Přidán přepínač **`Kraje + ORP`** vpravo nahoře nad mapami (výchozí čisté kraje; ukládá se v `settings.v2.json`).
+- **Mapy ČR & Přehled směny (`EnsembleStats`, `CzechMapsView`, `ShiftOverviewView`):**
+  - Opraven prázdný **Ansámbl — Medián** (`EnsembleStats.GetEffectiveGridPointValue` dopočítává souhrnné klíče) a doplněny regionální štítky na 6 mapách směny.
+  - Vedle nadpisu `MODELY ČR` přidáno tlačítko **„Zrušit výběr“**; změna parametru i přidání/odebrání modelu automaticky aktualizuje Multi-view.
+- **Termodiagram, Bodový inspektor & sjednocená 1h časová osa (`PointInspectorView`, `TimelineFooterBar`, `MainWindowViewModel`):**
+  - Srovnávací tabulka indexů přesunuta do pravého panelu vedle grafu (plná svislá výška termodiagramu) a opravena velikost (`1100×700`) a ořez (`ClipToBounds`) plovoucího inspektoru proti překrývání ovládacích prvků.
+  - Sjednocena časová osa Sond/Termodiagramu do spodní lišty s rozbalovacím výběrem času vedle posuvníku, 1h kroky, funkčním přehráváním a novým přepínačem rychlosti **`1× / 2× / 4×`**.
+- **ČHMÚ, Živý provozní log & Hydrologie dle povodí (`StationsDiagnosticsView`, `LiveLogView`, `ChmiAlertsHydroService`, `AlertsHydroView`):**
+  - Sekce ČHMÚ obsahuje čistě verifikaci a všechny stanice s automatickým načítáním; **Živý provozní log** přesunut do nové 10. položky levé lišty pod Výstrahy (`📋 Log`, zkratka `0`).
+  - Hydrologie načítá všech ~550 profilů ČHMÚ a umožňuje výběr dle oficiálních povodí (`HLGP4` — Labe, Vltava, Ohře, Morava, Dyje, Odra, Jen SPA) i textové vyhledávání (vybrané povodí se ukládá do nastavení).
+- **Barvy obrysů ČR a krajů, automatické první načítání sekcí, export PNG & distribuce (`MapBorderTheme`, `SettingsDialog`, `MainWindow`, `build.sh`, `release-build.yml`):**
+  - V hlavním Nastavení lze měnit barvu obrysu ČR (výchozí černá `#0F172A`) a hranic 14 krajů (výchozí `#475569`, okolní státy automaticky světlejší) s okamžitým překreslením map i družic ČHMÚ.
+  - Zbývající provozní sekce se při prvním otevření automaticky načtou, přidán 1klikový export **`📷 PNG`** a distribuce zjednodušena na samostatný single-file `MeteoBarbucha.exe` + `SHA256SUMS.txt`.
+
 ## [2.0.0-dev.2] - 2026-12-15 (větev `dev`)
 ### Added / Changed / Fixed
 - **Záhlaví aplikace:** Zkrácen titulek okna na čisté `MeteoBarbucha ČR 2.0` (odstraněn podtitul „Kokpit prognostika ČHMÚ“).

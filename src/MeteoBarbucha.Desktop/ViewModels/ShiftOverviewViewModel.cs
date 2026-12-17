@@ -45,6 +45,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         [ObservableProperty] private bool _isTableMode = true;
         [ObservableProperty] private int _selectedSourceIndex;
+        [ObservableProperty] private bool _showOrpBorders;
         [ObservableProperty] private CuzkMapStyle _basemapStyle = CuzkMapStyle.GrayDesaturated;
 
         public ForecastOverviewBundle CurrentBundle { get; private set; }
@@ -65,10 +66,13 @@ namespace MeteoBarbucha.Desktop.ViewModels
             _tileCache = tileCache ?? new CuzkTileCacheManager();
             Period = sharedPeriod ?? new PeriodSelectorViewModel();
             _modelsProvider = modelsProvider;
+            _showOrpBorders = _settings.ShowOrpBorders;
 
             SourceKeys.Add(EnsembleStats.KeyMedian);
             SourceLabels.Add("Ansámbl — Medián");
         }
+
+        public void NotifyVisualRefresh() => DataUpdated?.Invoke();
 
         [RelayCommand]
         public void SetViewMode(bool tableMode)
@@ -80,7 +84,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public async Task FetchAsync(CancellationToken ct = default)
         {
             var (startLocal, endLocal) = Period.ResolveRangeLocal();
-            var models = _modelsProvider?.Invoke() ?? CzechData.AvailableModels.FindAll(m => CzechData.IsHighResModel(m.Id));
+            var models = _modelsProvider?.Invoke();
+            if (models == null || models.Count == 0)
+                models = CzechData.AvailableModels.FindAll(m => CzechData.IsHighResModel(m.Id));
             StatusReported?.Invoke("Stahuji přehled směny (6 parametrů jedním dotazem)...");
 
             var bundle = await ForecastOverviewService.FetchOverviewAsync(
@@ -108,6 +114,16 @@ namespace MeteoBarbucha.Desktop.ViewModels
         partial void OnSelectedSourceIndexChanged(int value)
         {
             RebuildRows();
+            DataUpdated?.Invoke();
+        }
+
+        partial void OnShowOrpBordersChanged(bool value)
+        {
+            if (_settings != null)
+            {
+                _settings.ShowOrpBorders = value;
+                SettingsManager.Save(_settings);
+            }
             DataUpdated?.Invoke();
         }
 

@@ -134,6 +134,8 @@ namespace MeteoBarbucha.Core.Services
         public string RiverName { get; set; }
         public string Category { get; set; }
         public string BasinOffice { get; set; }
+        public string HydroOrderCode { get; set; }
+        public string BasinName { get; set; }
         public double Latitude { get; set; }
         public double Longitude { get; set; }
 
@@ -710,7 +712,7 @@ namespace MeteoBarbucha.Core.Services
             if (string.IsNullOrWhiteSpace(meta1Json))
                 return list;
 
-            var categoryMap = new Dictionary<string, (string Category, string BasinOffice)>(StringComparer.OrdinalIgnoreCase);
+            var categoryMap = new Dictionary<string, (string Category, string BasinOffice, string HydroOrderCode)>(StringComparer.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(meta3Json))
             {
                 try
@@ -722,6 +724,7 @@ namespace MeteoBarbucha.Core.Services
                             int iObj = Array.IndexOf(h3, "objID");
                             int iCat = Array.IndexOf(h3, "KATEGORIE");
                             int iPob = Array.IndexOf(h3, "POB");
+                            int iHlgp = Array.IndexOf(h3, "HLGP4");
                             if (iObj >= 0)
                             {
                                 foreach (JsonElement row in v3.EnumerateArray())
@@ -729,7 +732,7 @@ namespace MeteoBarbucha.Core.Services
                                     if (row.ValueKind != JsonValueKind.Array) continue;
                                     string id = ReadCellString(row, iObj);
                                     if (string.IsNullOrEmpty(id)) continue;
-                                    categoryMap[id] = (ReadCellString(row, iCat), ReadCellString(row, iPob));
+                                    categoryMap[id] = (ReadCellString(row, iCat), ReadCellString(row, iPob), ReadCellString(row, iHlgp));
                                 }
                             }
                         }
@@ -824,13 +827,59 @@ namespace MeteoBarbucha.Core.Services
                     {
                         st.Category = catInfo.Category;
                         st.BasinOffice = catInfo.BasinOffice;
+                        st.HydroOrderCode = catInfo.HydroOrderCode;
                     }
+                    st.BasinName = ResolveCzechBasinName(st.HydroOrderCode, st.BasinOffice);
 
                     list.Add(st);
                 }
             }
 
             return list;
+        }
+
+        /// <summary>
+        /// Maps official Czech hydrological catchment code (HLGP4 / č.h.p.) and ČHMÚ branch code (POB)
+        /// into human-readable Czech river basins (Povodí Labe, Vltavy, Ohře, Moravy, Dyje, Odry).
+        /// </summary>
+        public static string ResolveCzechBasinName(string hydroOrderCode, string basinOffice)
+        {
+            if (!string.IsNullOrWhiteSpace(hydroOrderCode))
+            {
+                string code = hydroOrderCode.Trim();
+                // Official ČHMÚ HLGP4 hydrological order prefixes:
+                // 1-01..1-05 Horní a střední Labe | 1-06..1-12 Vltava (vč. Berounky, Sázavy, Otavy, Lužnice)
+                // 1-13..1-15 Ohře a dolní Labe | 2-xx Odra | 4-10..4-13 Morava | 4-14..4-17 Dyje | 4-02 Dunaj/Šumava
+                string[] parts = code.Split('-');
+                if (parts.Length >= 2 && int.TryParse(parts[0], out int mainSea) && int.TryParse(parts[1], out int sub))
+                {
+                    if (mainSea == 1)
+                    {
+                        if (sub >= 1 && sub <= 5) return "Povodí Labe (horní a střední)";
+                        if (sub >= 6 && sub <= 12) return "Povodí Vltavy";
+                        return "Povodí Ohře a dolního Labe";
+                    }
+                    if (mainSea == 2) return "Povodí Odry";
+                    if (mainSea == 4)
+                    {
+                        if (sub >= 14 && sub <= 17) return "Povodí Dyje";
+                        if (sub >= 10 && sub <= 13) return "Povodí Moravy";
+                        return "Povodí Moravy a Dunaje";
+                    }
+                }
+            }
+
+            switch ((basinOffice ?? "").Trim().ToUpperInvariant())
+            {
+                case "HK": return "Povodí Labe (horní a střední)";
+                case "PR":
+                case "CB":
+                case "PL": return "Povodí Vltavy";
+                case "UL": return "Povodí Ohře a dolního Labe";
+                case "BR": return "Povodí Moravy";
+                case "OS": return "Povodí Odry";
+                default: return "Ostatní toky";
+            }
         }
 
         public static void ApplyHydroStationDataJson(HydroStationObservation station, string stationJson)

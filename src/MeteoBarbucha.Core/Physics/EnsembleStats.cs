@@ -117,6 +117,33 @@ namespace MeteoBarbucha.Core.Physics
 
         public static double? GetEffectiveGridPointValue(ForecastResult result, GeoGridPoint gp, string modelId, int timeStepIndex)
         {
+            if (result != null && gp != null && IsSummaryMapKey(modelId))
+            {
+                var validValues = new List<double>();
+                if (result.Models != null)
+                {
+                    for (int i = 0; i < result.Models.Count; i++)
+                    {
+                        string mid = result.Models[i]?.Id;
+                        if (string.IsNullOrEmpty(mid) || IsSummaryMapKey(mid)) continue;
+                        double? mv = GetEffectiveGridPointValue(result, gp, mid, timeStepIndex);
+                        if (mv.HasValue && !double.IsNaN(mv.Value) && !double.IsInfinity(mv.Value))
+                            validValues.Add(mv.Value);
+                    }
+                }
+                if (validValues.Count == 0 && gp.ModelValues != null)
+                {
+                    foreach (var kv in gp.ModelValues)
+                    {
+                        if (string.IsNullOrEmpty(kv.Key) || IsSummaryMapKey(kv.Key)) continue;
+                        double? mv = GetEffectiveGridPointValue(result, gp, kv.Key, timeStepIndex);
+                        if (mv.HasValue && !double.IsNaN(mv.Value) && !double.IsInfinity(mv.Value))
+                            validValues.Add(mv.Value);
+                    }
+                }
+                return ComputeSummaryFromValues(validValues, modelId, result.WarningThreshold ?? 0.0, result.Parameter, out _, out _);
+            }
+
             double? raw = NormalizeSunshineStepIfNeeded(result, gp, GetGridPointValue(gp, modelId, timeStepIndex), timeStepIndex);
             if (result == null || result.ActiveComparisonMode == ComparisonMode.StandardValues)
                 return raw;

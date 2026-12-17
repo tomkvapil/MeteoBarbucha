@@ -77,11 +77,11 @@
           </StackPanel>
         </Border>
 
-        <!-- Section 2: Vzhled a podkladové mapy ČÚZK -->
+        <!-- Section 2: Vzhled a barvy obrysů map -->
         <Border Classes="CockpitCard">
           <StackPanel Spacing="10">
             <TextBlock Classes="sectionTitle"
-                       Text="2. Vzhled kokpitu a podkladová mapa ČÚZK" />
+                       Text="2. Vzhled kokpitu a barvy obrysů map" />
 
             <CheckBox x:Name="ChkDarkTheme"
                       Content="Tmavý noční kokpit (výchozí pro noční směny — klávesa T)" />
@@ -89,14 +89,76 @@
             <CheckBox x:Name="ChkSeasonalAccent"
                       Content="Jemný sezónní akcent podle ročního období" />
 
-            <StackPanel Spacing="4">
-              <TextBlock Text="Výchozí topografický podklad ČR (ČÚZK):" FontSize="12.5" />
-              <ComboBox x:Name="CmbCuzkBasemap" HorizontalAlignment="Stretch">
-                <ComboBoxItem Content="ČÚZK Šedá (desaturovaná ZTM — doporučeno)" />
-                <ComboBoxItem Content="ČÚZK ZTM (barevná topografická mapa)" />
-                <ComboBoxItem Content="ČÚZK Ortofoto (letecké snímky)" />
-              </ComboBox>
-            </StackPanel>
+            <Grid ColumnDefinitions="*,14,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+              <StackPanel Grid.Column="0" Grid.Row="0" Spacing="4">
+                <TextBlock Text="Barva obrysu ČR (mapy i družice):" FontSize="12.5" />
+                <Grid ColumnDefinitions="26,8,*" VerticalAlignment="Center">
+                  <Border x:Name="SwatchCzechBorder"
+                          Grid.Column="0"
+                          Width="24" Height="24"
+                          CornerRadius="4"
+                          BorderThickness="1"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}"
+                          Background="#0F172A" />
+                  <ComboBox x:Name="CmbCzechBorderColor"
+                            Grid.Column="2"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="OnCzechBorderPresetChanged">
+                    <ComboBoxItem Content="Černá — výchozí (#0F172A)" />
+                    <ComboBoxItem Content="Čistě černá (#000000)" />
+                    <ComboBoxItem Content="Červená (#DC2626)" />
+                    <ComboBoxItem Content="Modrá (#1D4ED8)" />
+                    <ComboBoxItem Content="Bílá (#FFFFFF)" />
+                    <ComboBoxItem Content="Žlutá (#FACC15)" />
+                    <ComboBoxItem Content="Vlastní HEX..." />
+                  </ComboBox>
+                </Grid>
+                <TextBox x:Name="TxtCzechBorderHex"
+                         Watermark="#0F172A"
+                         TextChanged="OnBorderHexTextChanged" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="2" Grid.Row="0" Spacing="4">
+                <TextBlock Text="Barva hranic 14 krajů:" FontSize="12.5" />
+                <Grid ColumnDefinitions="26,8,*" VerticalAlignment="Center">
+                  <Border x:Name="SwatchRegionBorder"
+                          Grid.Column="0"
+                          Width="24" Height="24"
+                          CornerRadius="4"
+                          BorderThickness="1"
+                          BorderBrush="{DynamicResource BorderSubtleBrush}"
+                          Background="#475569" />
+                  <ComboBox x:Name="CmbRegionBorderColor"
+                            Grid.Column="2"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="OnRegionBorderPresetChanged">
+                    <ComboBoxItem Content="Břidlicová šedá — výchozí (#475569)" />
+                    <ComboBoxItem Content="Tmavě šedá (#334155)" />
+                    <ComboBoxItem Content="Světlejší šedá (#64748B)" />
+                    <ComboBoxItem Content="Stříbrná (#94A3B8)" />
+                    <ComboBoxItem Content="Jemná červená (#F87171)" />
+                    <ComboBoxItem Content="Bílá (#E2E8F0)" />
+                    <ComboBoxItem Content="Vlastní HEX..." />
+                  </ComboBox>
+                </Grid>
+                <TextBox x:Name="TxtRegionBorderHex"
+                         Watermark="#475569"
+                         TextChanged="OnBorderHexTextChanged" />
+              </StackPanel>
+
+              <StackPanel Grid.Column="0" Grid.ColumnSpan="3" Grid.Row="1" Orientation="Horizontal" Spacing="10">
+                <Button Classes="SecondaryBtn"
+                        Content="Obnovit výchozí barvy obrysů"
+                        Padding="10,4"
+                        FontSize="11.5"
+                        Click="OnResetBorderColorsClick" />
+                <TextBlock Text="Hranice okolních států se automaticky ladí o pár odstínů světleji než obrys ČR."
+                           VerticalAlignment="Center"
+                           FontSize="11.5"
+                           Classes="muted"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+            </Grid>
           </StackPanel>
         </Border>
 

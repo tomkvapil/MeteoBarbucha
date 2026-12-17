@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Infrastructure;
 using MeteoBarbucha.Core.Models;
+using MeteoBarbucha.Core.Physics;
 using MeteoBarbucha.Core.Services;
 using MeteoBarbucha.Desktop.Infrastructure;
 using MeteoBarbucha.Desktop.ViewModels;
@@ -17,6 +19,7 @@ using Xunit.Abstractions;
 
 namespace MeteoBarbucha.Tests
 {
+    [Collection("CzechMapFieldCache")]
     public class PerformanceAndSectionAuditTests
     {
         private readonly ITestOutputHelper _output;
@@ -310,39 +313,184 @@ namespace MeteoBarbucha.Tests
         }
 
         [Fact]
-        public void Dev2_ChmiSatelliteRenderer_ProjectsCzechiaInsideFrameAndDrawsRedOutline()
+        public void Dev2_ChmiSatelliteRenderer_ProjectsCzechiaInsideFrameAndDrawsConfiguredOutline()
         {
-            foreach (string dom in new[] { "cz", "ce", "eu" })
+            try
             {
-                var (px, py) = RadarSatelliteSkiaRenderer.ProjectChmiSat1160x800(14.4378, 50.0755, dom);
-                Assert.InRange(px, 200.0, 960.0);
-                Assert.InRange(py, 150.0, 650.0);
-
-                using var src = new SKBitmap(1160, 800, SKColorType.Bgra8888, SKAlphaType.Premul);
-                using (var sc = new SKCanvas(src)) sc.Clear(new SKColor(30, 40, 50));
-
-                using var outBmp = new SKBitmap(800, 560, SKColorType.Bgra8888, SKAlphaType.Premul);
-                using (var oc = new SKCanvas(outBmp))
-                    RadarSatelliteSkiaRenderer.RenderChmiSatellite(oc, new SKRect(0, 0, 800, 560), src, dom, "ČHMÚ " + dom);
-
-                int redPixels = 0;
-                for (int y = 0; y < outBmp.Height; y += 2)
+                MapBorderTheme.ApplyHexColors(MapBorderTheme.DefaultCzechOuterHex, MapBorderTheme.DefaultCzechRegionHex);
+                foreach (string dom in new[] { "cz", "ce", "eu" })
                 {
-                    for (int x = 0; x < outBmp.Width; x += 2)
+                    var (px, py) = RadarSatelliteSkiaRenderer.ProjectChmiSat1160x800(14.4378, 50.0755, dom);
+                    Assert.InRange(px, 200.0, 960.0);
+                    Assert.InRange(py, 150.0, 650.0);
+
+                    using var src = new SKBitmap(1160, 800, SKColorType.Bgra8888, SKAlphaType.Premul);
+                    using (var sc = new SKCanvas(src)) sc.Clear(new SKColor(180, 190, 200));
+
+                    using var outBmp = new SKBitmap(800, 560, SKColorType.Bgra8888, SKAlphaType.Premul);
+                    using (var oc = new SKCanvas(outBmp))
+                        RadarSatelliteSkiaRenderer.RenderChmiSatellite(oc, new SKRect(0, 0, 800, 560), src, dom, "ČHMÚ " + dom);
+
+                    int darkOutlinePixels = 0;
+                    for (int y = 40; y < outBmp.Height - 20; y += 2)
                     {
-                        var c = outBmp.GetPixel(x, y);
-                        if (c.Red > 200 && c.Green < 95 && c.Blue < 120) redPixels++;
+                        for (int x = 40; x < outBmp.Width - 20; x += 2)
+                        {
+                            var c = outBmp.GetPixel(x, y);
+                            if (c.Red < 55 && c.Green < 65 && c.Blue < 80) darkOutlinePixels++;
+                        }
                     }
+                    Assert.True(darkOutlinePixels > 30, $"V družicovém náhledu ČHMÚ ({dom}) chybí černý obrys ČR (darkOutlinePixels={darkOutlinePixels})");
                 }
-                Assert.True(redPixels > 20, $"V družicovém náhledu ČHMÚ ({dom}) chybí červené hranice ČR (redPixels={redPixels})");
             }
+            finally
+            {
+                MapBorderTheme.ApplyHexColors(MapBorderTheme.DefaultCzechOuterHex, MapBorderTheme.DefaultCzechRegionHex);
+            }
+        }
+
+        [Fact]
+        public void Dev3_CzechMapMask_CoversAll14Regions_AndEnsembleMedianRendersData()
+        {
+            // Verify EVERY regional capital in Bohemia & Moravia is inside the field raster mask
+            // (prevents SkPathOps radian collapse from ever dropping western/southern Bohemia).
+            foreach (var reg in CzechData.Regions)
+            {
+                Assert.True(
+                    CzechMapSkiaRenderer.IsInsideCzechiaRasterMask(reg.Longitude, reg.Latitude),
+                    $"Kraj {reg.Name} ({reg.Code}) vypadl z masky mapy ČR!");
+            }
+
+            // Outer border must be a single clean perimeter ring (no internal Kraje micro-slivers)
+            var rings = CzechMapSkiaRenderer.GetCzechOuterBorderLonLatRings();
+            Assert.Single(rings);
+            Assert.True(rings[0].Length > 200);
+
+            // Ensemble Median must compute grid point values on the fly (fixes empty Median in Multi-view & Směna)
+            var forecast = BuildSyntheticForecast();
+            forecast.Models.Add(new WeatherModelInfo { Id = ModelIds.AladinCz, DisplayName = "ALADIN CZ" });
+            foreach (var gp in forecast.GridPoints)
+                gp.ModelValues[ModelIds.AladinCz] = gp.ModelValues[ModelIds.EcmwfIfs].Value + 4.0;
+
+            double? medianSample = WeatherService.GetEffectiveGridPointValue(forecast, forecast.GridPoints[0], EnsembleStats.KeyMedian, -1);
+            Assert.NotNull(medianSample);
+            Assert.Equal(forecast.GridPoints[0].ModelValues[ModelIds.EcmwfIfs].Value + 2.0, medianSample.Value, 2);
+
+            using var bmp = CzechMapSkiaRenderer.RenderToBitmap(520, 340, new CzechMapRenderRequest
+            {
+                ModelKey = EnsembleStats.KeyMedian,
+                ModelDisplayName = "Ansámbl — Medián",
+                Forecast = forecast,
+                ShowHeaderAndLegend = true
+            });
+            Assert.NotNull(bmp);
+            Assert.True(bmp.Width >= 520);
+        }
+
+        [Fact]
+        public void Dev3_ClearModelSelection_LiveLogWorkspace_AndHydroBasinFilter_Work()
+        {
+            // 1. ClearModelSelection leaves 0 models selected (no silent fallback to Models[0])
+            var settings = new AppSettingsV2();
+            var czechVm = new CzechMapsViewModel(settings, new CuzkTileCacheManager());
+            Assert.NotEmpty(czechVm.GetSelectedModels());
+            czechVm.ClearModelSelection();
+            Assert.Empty(czechVm.GetSelectedModels());
+
+            // 2. LiveLog workspace is accessible via mode 10 and hides filter drawer & timeline
+            using var mainVm = new MainWindowViewModel(Path.Combine(Path.GetTempPath(), "mb_test_dev3_" + Guid.NewGuid().ToString("N")), new AppSettingsV2());
+            mainVm.SelectModeByNumber(10);
+            Assert.Equal(WorkspaceMode.LiveLog, mainVm.ActiveMode);
+            Assert.True(mainVm.IsLiveLogActive);
+            Assert.False(mainVm.SupportsFilterDrawer);
+            Assert.False(mainVm.IsTimelineVisible);
+
+            // 3. Hydro basin mapping & filtering
+            Assert.Equal("Povodí Labe (horní a střední)", ChmiAlertsHydroService.ResolveCzechBasinName("1-03-04-0250", "HK"));
+            Assert.Equal("Povodí Vltavy", ChmiAlertsHydroService.ResolveCzechBasinName("1-08-01-0150", "CB"));
+            Assert.Equal("Povodí Odry", ChmiAlertsHydroService.ResolveCzechBasinName("2-01-01-0010", "OS"));
+            Assert.Equal("Povodí Dyje", ChmiAlertsHydroService.ResolveCzechBasinName("4-16-02-0440", "BR"));
+
+            var hydroVm = new AlertsHydroViewModel(new CuzkTileCacheManager());
+            hydroVm.AllHydroStations.Add(new HydroStationObservation { StationName = "Praha-Chuchle", RiverName = "Vltava", BasinName = "Povodí Vltavy", SpaLevel = 0 });
+            hydroVm.AllHydroStations.Add(new HydroStationObservation { StationName = "Bohumín", RiverName = "Odra", BasinName = "Povodí Odry", SpaLevel = 1 });
+            hydroVm.SelectedBasin = "Povodí Odry";
+            Assert.Single(hydroVm.FilteredHydroStations);
+            Assert.Equal("Bohumín", hydroVm.FilteredHydroStations[0].StationName);
+
+            // 4. Kraje vs Kraje + ORP toggle redraws maps immediately
+            Assert.False(czechVm.ShowOrpBorders);
+            int visualUpdates = 0;
+            czechVm.VisualStepUpdated += () => visualUpdates++;
+            czechVm.ShowOrpBorders = true;
+            Assert.Equal(1, visualUpdates);
+
+            // 5. Soundings Thermodiagram unified 1h bottom timeline + ComboBox items
+            var soundingsVm = new PointInspectorViewModel(new AppSettingsV2(), standaloneMode: true);
+            soundingsVm.ActiveTab = PointInspectorTab.Thermodiagram;
+            soundingsVm.AvailableIsoTimes.Add("2026-12-17T18:00");
+            soundingsVm.AvailableIsoTimes.Add("2026-12-17T19:00");
+            soundingsVm.AvailableIsoTimes.Add("2026-12-17T20:00");
+            int publishedSteps = 0;
+            IReadOnlyList<string> publishedItems = null;
+            soundingsVm.TimelineUpdated += (steps, _, _, items, _) => { publishedSteps = steps; publishedItems = items; };
+            soundingsVm.PublishCurrentTimeline();
+            Assert.Equal(3, publishedSteps);
+            Assert.NotNull(publishedItems);
+            Assert.Equal(3, publishedItems.Count);
+            soundingsVm.SetTimelineStep(1);
+            Assert.Equal(1, soundingsVm.SelectedThermoTimeIndex);
+            Assert.Equal("2026-12-17T19:00", soundingsVm.ActiveThermoIsoTime);
         }
 
         [Fact]
         public void Dev2_CzechRiversGeoData_And_MainWindowTitle_AreClean()
         {
             Assert.True(CzechRiversGeoData.MajorRivers.Length >= 10);
-            Assert.Equal("2.0.0-dev.2", AppVersionInfo.CurrentVersion);
+            Assert.Equal("2.0.0-dev.3", AppVersionInfo.CurrentVersion);
+        }
+
+        [Fact]
+        public void Dev3_PlaybackSpeedToggle_And_SettingsPersistence_Work()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "mb_test_dev3_settings_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var initial = new AppSettingsV2
+                {
+                    CzechBorderColorHex = "#112233",
+                    RegionBorderColorHex = "#445566",
+                    ShowOrpBorders = true,
+                    PreferredHydroBasin = "Povodí Vltavy"
+                };
+                SettingsManager.Save(initial, tempDir);
+                var reloaded = SettingsManager.Load(tempDir);
+                Assert.Equal("#112233", reloaded.CzechBorderColorHex);
+                Assert.Equal("#445566", reloaded.RegionBorderColorHex);
+                Assert.True(reloaded.ShowOrpBorders);
+                Assert.Equal("Povodí Vltavy", reloaded.PreferredHydroBasin);
+
+                using var mainVm = new MainWindowViewModel(tempDir, reloaded);
+                Assert.Equal("1×", mainVm.PlaybackSpeedLabel);
+                Assert.Equal(650, mainVm.PlaybackIntervalMs);
+
+                mainVm.CyclePlaybackSpeedCommand.Execute(null);
+                Assert.Equal("2×", mainVm.PlaybackSpeedLabel);
+                Assert.Equal(325, mainVm.PlaybackIntervalMs);
+
+                mainVm.CyclePlaybackSpeedCommand.Execute(null);
+                Assert.Equal("4×", mainVm.PlaybackSpeedLabel);
+                Assert.Equal(165, mainVm.PlaybackIntervalMs);
+
+                mainVm.CyclePlaybackSpeedCommand.Execute(null);
+                Assert.Equal("1×", mainVm.PlaybackSpeedLabel);
+                Assert.Equal(650, mainVm.PlaybackIntervalMs);
+            }
+            finally
+            {
+                MapBorderTheme.ApplyHexColors(MapBorderTheme.DefaultCzechOuterHex, MapBorderTheme.DefaultCzechRegionHex);
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
         }
 
         private static ForecastResult BuildSyntheticForecast()

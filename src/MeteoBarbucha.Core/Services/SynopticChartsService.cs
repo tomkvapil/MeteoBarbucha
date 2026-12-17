@@ -85,7 +85,7 @@ namespace MeteoBarbucha.Core.Services
 
     public static class SynopticChartsService
     {
-        private static readonly HttpClient _http = HttpNetworkHelper.CreateHttpClient(TimeSpan.FromSeconds(35));
+        private static readonly HttpClient _http = HttpNetworkHelper.CreateHttpClient(TimeSpan.FromSeconds(75));
         private static readonly string CacheDir = Path.Combine(Path.GetTempPath(), "MeteoBarbucha_Synoptic");
 
         public const string ChmiId = "chmi";

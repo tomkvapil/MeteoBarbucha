@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Specialized;
 using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
@@ -40,6 +42,15 @@ namespace MeteoBarbucha.Desktop.Controls
         public static readonly StyledProperty<ICommand> StepForwardCommandProperty =
             AvaloniaProperty.Register<TimelineFooterBar, ICommand>(nameof(StepForwardCommand));
 
+        public static readonly StyledProperty<ICommand> CycleSpeedCommandProperty =
+            AvaloniaProperty.Register<TimelineFooterBar, ICommand>(nameof(CycleSpeedCommand));
+
+        public static readonly StyledProperty<string> PlaybackSpeedLabelProperty =
+            AvaloniaProperty.Register<TimelineFooterBar, string>(nameof(PlaybackSpeedLabel), "1×");
+
+        public static readonly StyledProperty<IEnumerable> StepItemsProperty =
+            AvaloniaProperty.Register<TimelineFooterBar, IEnumerable>(nameof(StepItems));
+
         public static readonly DirectProperty<TimelineFooterBar, string> PlayButtonLabelProperty =
             AvaloniaProperty.RegisterDirect<TimelineFooterBar, string>(
                 nameof(PlayButtonLabel),
@@ -60,10 +71,17 @@ namespace MeteoBarbucha.Desktop.Controls
                 nameof(HasRightStatus),
                 o => o.HasRightStatus);
 
+        public static readonly DirectProperty<TimelineFooterBar, bool> HasStepItemsProperty =
+            AvaloniaProperty.RegisterDirect<TimelineFooterBar, bool>(
+                nameof(HasStepItems),
+                o => o.HasStepItems);
+
         private string _playButtonLabel = "▶ Přehrát";
         private bool _hasMultipleSteps;
         private bool _hasStepLabel;
         private bool _hasRightStatus;
+        private bool _hasStepItems;
+        private INotifyCollectionChanged _observedStepItems;
 
         public bool IsPlaying
         {
@@ -125,6 +143,24 @@ namespace MeteoBarbucha.Desktop.Controls
             set => SetValue(StepForwardCommandProperty, value);
         }
 
+        public ICommand CycleSpeedCommand
+        {
+            get => GetValue(CycleSpeedCommandProperty);
+            set => SetValue(CycleSpeedCommandProperty, value);
+        }
+
+        public string PlaybackSpeedLabel
+        {
+            get => GetValue(PlaybackSpeedLabelProperty);
+            set => SetValue(PlaybackSpeedLabelProperty, value);
+        }
+
+        public IEnumerable StepItems
+        {
+            get => GetValue(StepItemsProperty);
+            set => SetValue(StepItemsProperty, value);
+        }
+
         public string PlayButtonLabel
         {
             get => _playButtonLabel;
@@ -149,9 +185,34 @@ namespace MeteoBarbucha.Desktop.Controls
             private set => SetAndRaise(HasRightStatusProperty, ref _hasRightStatus, value);
         }
 
+        public bool HasStepItems
+        {
+            get => _hasStepItems;
+            private set => SetAndRaise(HasStepItemsProperty, ref _hasStepItems, value);
+        }
+
         public TimelineFooterBar()
         {
             InitializeComponent();
+        }
+
+        private void UpdateHasStepItems()
+        {
+            int count = 0;
+            if (StepItems != null)
+            {
+                foreach (var _ in StepItems)
+                {
+                    count++;
+                    if (count > 1) break;
+                }
+            }
+            HasStepItems = count > 1;
+        }
+
+        private void OnStepItemsCollectionChanged(object sender, NotifyCollectionChangedEventArgs e)
+        {
+            UpdateHasStepItems();
         }
 
         protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -166,6 +227,15 @@ namespace MeteoBarbucha.Desktop.Controls
                 HasStepLabel = !string.IsNullOrWhiteSpace(CurrentStepLabel);
             else if (change.Property == RightStatusTextProperty)
                 HasRightStatus = !string.IsNullOrWhiteSpace(RightStatusText);
+            else if (change.Property == StepItemsProperty)
+            {
+                if (_observedStepItems != null)
+                    _observedStepItems.CollectionChanged -= OnStepItemsCollectionChanged;
+                _observedStepItems = StepItems as INotifyCollectionChanged;
+                if (_observedStepItems != null)
+                    _observedStepItems.CollectionChanged += OnStepItemsCollectionChanged;
+                UpdateHasStepItems();
+            }
         }
     }
 }

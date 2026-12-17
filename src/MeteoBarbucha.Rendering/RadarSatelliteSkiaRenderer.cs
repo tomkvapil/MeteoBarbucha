@@ -295,13 +295,20 @@ namespace MeteoBarbucha.Rendering
                     (float)(fitRect.Top + (py / 800.0) * fitRect.Height));
             }
 
-            // Crisp coastlines, country borders & bright red Czechia outline (matching EUMETSAT)
+            // Crisp coastlines, high-res 1:10m Central Europe borders (no duplicate coarse Czech lines),
+            // user-configurable Czechia national outline (default black) & lighter Kraje + neighboring states.
+            SKColor czOuterCol = MapBorderTheme.CzechOuterColor.WithAlpha(245);
+            SKColor czRegionCol = MapBorderTheme.CzechRegionColor.WithAlpha(205);
+            SKColor neighborCol = MapBorderTheme.GetNeighborBorderColor(200);
+
             DrawEuropeVectorOverlay(
                 canvas,
                 Project,
-                new SKColor(255, 255, 255, 190),
-                new SKColor(255, 255, 255, 165),
-                new SKColor(244, 63, 94, 245));
+                neighborCol,
+                neighborCol,
+                czOuterCol,
+                czRegionCol,
+                useCentralEuropeHiResBorders: normDom != "eu");
 
             if (!string.IsNullOrEmpty(titleLabel))
                 DrawStampBadge(canvas, fitRect, titleLabel);
@@ -481,42 +488,79 @@ namespace MeteoBarbucha.Rendering
             canvas.Restore();
         }
 
+        // Indices in EuropeGeoData.Borders that trace Czechia's own 1:50m national border (CZ-DE, CZ-PL, CZ-AT, CZ-SK)
+        private static readonly HashSet<int> CoarseCzechBorderIndices = new() { 7, 23, 26, 67 };
+
         private static void DrawEuropeVectorOverlay(
             SKCanvas canvas,
             Func<double, double, SKPoint> project,
             SKColor coastCol,
             SKColor borderCol,
-            SKColor czCol)
+            SKColor czCol,
+            SKColor? czRegionCol = null,
+            bool useCentralEuropeHiResBorders = false)
         {
             using var coast = new SKPaint { Color = coastCol, Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f, IsAntialias = true };
-            using var border = new SKPaint { Color = borderCol, Style = SKPaintStyle.Stroke, StrokeWidth = 0.85f, IsAntialias = true };
+            using var border = new SKPaint { Color = borderCol, Style = SKPaintStyle.Stroke, StrokeWidth = 1.05f, IsAntialias = true };
 
             if (EuropeGeoData.Coastlines != null)
             {
                 foreach (var pl in EuropeGeoData.Coastlines) DrawPolyline(canvas, pl, project, coast);
             }
-            if (EuropeGeoData.Borders != null)
-            {
-                foreach (var pl in EuropeGeoData.Borders) DrawPolyline(canvas, pl, project, border);
-            }
 
-            using var czPaint = new SKPaint { Color = czCol, Style = SKPaintStyle.Stroke, StrokeWidth = 2.0f, StrokeJoin = SKStrokeJoin.Round, IsAntialias = true };
-            if (CzechGeoData.KrajePolygons != null)
+            if (useCentralEuropeHiResBorders && CentralEuropeBordersGeoData.NeighborBorders != null)
             {
-                for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
+                foreach (var pl in CentralEuropeBordersGeoData.NeighborBorders)
+                    DrawPolyline(canvas, pl, project, border);
+            }
+            else if (EuropeGeoData.Borders != null)
+            {
+                for (int i = 0; i < EuropeGeoData.Borders.Length; i++)
                 {
-                    var poly = CzechGeoData.KrajePolygons[i];
-                    if (poly == null || poly.Length < 6) continue;
-                    using var path = new SKPath();
-                    for (int k = 0; k < poly.Length - 1; k += 2)
-                    {
-                        var pt = project(poly[k], poly[k + 1]);
-                        if (k == 0) path.MoveTo(pt); else path.LineTo(pt);
-                    }
-                    path.Close();
-                    canvas.DrawPath(path, czPaint);
+                    if (CoarseCzechBorderIndices.Contains(i)) continue;
+                    DrawPolyline(canvas, EuropeGeoData.Borders[i], project, border);
                 }
             }
+
+            if (czRegionCol.HasValue && CzechGeoData.KrajePolygons != null)
+            {
+                using var regPaint = new SKPaint
+                {
+                    Color = czRegionCol.Value,
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 0.85f,
+                    StrokeJoin = SKStrokeJoin.Bevel,
+                    IsAntialias = true
+                };
+                for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
+                    DrawClosedPolygon(canvas, CzechGeoData.KrajePolygons[i], project, regPaint);
+            }
+
+            var outerRings = CzechMapSkiaRenderer.GetCzechOuterBorderLonLatRings();
+            using var czPaint = new SKPaint { Color = czCol, Style = SKPaintStyle.Stroke, StrokeWidth = 2.0f, StrokeJoin = SKStrokeJoin.Bevel, IsAntialias = true };
+            if (outerRings != null && outerRings.Count > 0)
+            {
+                for (int i = 0; i < outerRings.Count; i++)
+                    DrawClosedPolygon(canvas, outerRings[i], project, czPaint);
+            }
+            else if (CzechGeoData.KrajePolygons != null)
+            {
+                for (int i = 0; i < CzechGeoData.KrajePolygons.Length; i++)
+                    DrawClosedPolygon(canvas, CzechGeoData.KrajePolygons[i], project, czPaint);
+            }
+        }
+
+        private static void DrawClosedPolygon(SKCanvas canvas, float[] poly, Func<double, double, SKPoint> project, SKPaint paint)
+        {
+            if (poly == null || poly.Length < 6) return;
+            using var path = new SKPath();
+            for (int k = 0; k < poly.Length - 1; k += 2)
+            {
+                var pt = project(poly[k], poly[k + 1]);
+                if (k == 0) path.MoveTo(pt); else path.LineTo(pt);
+            }
+            path.Close();
+            canvas.DrawPath(path, paint);
         }
 
         private static void DrawPolyline(SKCanvas canvas, float[] coords, Func<double, double, SKPoint> project, SKPaint paint)

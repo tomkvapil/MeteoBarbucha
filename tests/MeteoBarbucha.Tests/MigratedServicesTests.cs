@@ -306,8 +306,9 @@ namespace MeteoBarbucha.Tests
             Assert.NotEmpty(catalog.Forecasts);
 
             // Download one real chart image as raw bytes (zero System.Drawing in Core).
-            // Prefer the primary ČHMÚ analysis (or newest analysis) so an archived DWD mirror hiccup does not flake live CI.
+            // Prefer ČHMÚ or UKMO/KNMI/Met Éireann analysis (smaller fast payload) before multi-MB DWD archives.
             var preferredChart = catalog.Analyses.FirstOrDefault(a => a.ServiceId == SynopticChartsService.ChmiId)
+                ?? catalog.Analyses.FirstOrDefault(a => a.ServiceId == SynopticChartsService.UkmoId || a.ServiceId == SynopticChartsService.KnmiId || a.ServiceId == SynopticChartsService.MetEireannId)
                 ?? catalog.Analyses[catalog.Analyses.Count - 1];
             byte[] imgBytes = await SynopticChartsService.DownloadChartImageBytesAsync(preferredChart.ImageUrl);
             Assert.NotNull(imgBytes);

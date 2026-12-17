@@ -1,7 +1,11 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
+using MeteoBarbucha.Core.Infrastructure;
+using MeteoBarbucha.Desktop.Infrastructure;
 using MeteoBarbucha.Desktop.ViewModels;
 using MeteoBarbucha.Desktop.Views.Dialogs;
 
@@ -157,6 +161,11 @@ namespace MeteoBarbucha.Desktop.Views
                     _vm.SelectModeByNumberCommand.Execute(9);
                     e.Handled = true;
                     break;
+                case Key.D0:
+                case Key.NumPad0:
+                    _vm.SelectModeByNumberCommand.Execute(10);
+                    e.Handled = true;
+                    break;
                 case Key.T:
                     _vm.ToggleThemeCommand.Execute(null);
                     e.Handled = true;
@@ -220,6 +229,42 @@ namespace MeteoBarbucha.Desktop.Views
             string sourceLabel = _vm?.Settings?.DataSourcePreferenceKey ?? "AutoMultiSource";
             var dlg = new FeedbackDialog(sourceLabel);
             await dlg.ShowDialog(this);
+        }
+
+        private async void OnExportPngClick(object sender, RoutedEventArgs e)
+        {
+            if (_vm == null)
+                return;
+
+            try
+            {
+                Control target = (_vm.IsPointInspectorOpen && PointInspectorHostControl != null)
+                    ? PointInspectorHostControl
+                    : WorkspaceHostControl;
+                string prefix = _vm.IsPointInspectorOpen
+                    ? "BodovyInspektor"
+                    : _vm.ActiveMode.ToString();
+
+                string savedPath = await PngExportHelper.ExportControlToPngAsync(
+                    target,
+                    this,
+                    prefix,
+                    _vm.Settings?.OutputDir);
+
+                if (!string.IsNullOrEmpty(savedPath))
+                {
+                    string msg = $"PNG uloženo: {Path.GetFileName(savedPath)}";
+                    _vm.RefreshStatusText = msg;
+                    _vm.FooterStatusText = msg;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error($"[Export] Chyba při exportu PNG: {ex.Message}");
+                string err = "Chyba exportu PNG: " + ex.Message;
+                _vm.RefreshStatusText = err;
+                _vm.FooterStatusText = err;
+            }
         }
     }
 }

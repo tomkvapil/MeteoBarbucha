@@ -61,6 +61,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly AppSettingsV2 _settings;
         private bool _batchChangingModels;
         private bool _isInitializingSettings = true;
+        private CancellationTokenSource _modelRefreshDebounceCts;
 
         public PeriodSelectorViewModel Period { get; }
         public ObservableCollection<WeatherParameterInfo> Parameters { get; } = new();
@@ -87,6 +88,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [ObservableProperty] private CzechWeatherParameter _selectedParameter = CzechWeatherParameter.TotalPrecipitation;
         [ObservableProperty] private ComparisonMode _comparisonMode = ComparisonMode.StandardValues;
         [ObservableProperty] private bool _showChmiStations = true;
+        [ObservableProperty] private bool _showOrpBorders;
         [ObservableProperty] private double _zoomLevel = 1.0;
         [ObservableProperty] private string _orpSearchFilter = "";
         [ObservableProperty] private string _verificationSummaryText = "Verifikace ČHMÚ: čeká na data";
@@ -111,6 +113,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
             if (Parameters.Any(p => p.Parameter == _settings.GetSelectedParameter()))
                 SelectedParameter = _settings.GetSelectedParameter();
+
+            ShowOrpBorders = _settings.ShowOrpBorders;
 
             var defaultSelected = new HashSet<string>(_settings.SelectedModelIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             if (defaultSelected.Count == 0)
@@ -140,9 +144,33 @@ namespace MeteoBarbucha.Desktop.ViewModels
             DataUpdated?.Invoke();
         }
 
+        public void DataUpdatedInvokeSafe() => DataUpdated?.Invoke();
+
         public void RequestAutoRefreshForParameterChange()
         {
-            AutoRefreshRequested?.Invoke();
+            CancelPendingModelRefresh();
+            if (GetSelectedModels().Count > 0)
+                AutoRefreshRequested?.Invoke();
+        }
+
+        [RelayCommand]
+        public void ClearModelSelection()
+        {
+            CancelPendingModelRefresh();
+            _batchChangingModels = true;
+            try
+            {
+                foreach (var m in Models)
+                    m.IsSelected = false;
+            }
+            finally
+            {
+                _batchChangingModels = false;
+            }
+
+            SaveCurrentPreferences();
+            StatusReported?.Invoke("Výběr modelů zrušen — vyberte alespoň jeden model.");
+            DataUpdated?.Invoke();
         }
 
         [RelayCommand]
@@ -169,6 +197,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
 
             SaveCurrentPreferences();
+            HandleModelsSelectionUpdated();
         }
 
         [RelayCommand]
@@ -180,16 +209,87 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public List<WeatherModelInfo> GetSelectedModels()
         {
-            var list = Models.Where(m => m.IsSelected).Select(m => m.Info).ToList();
-            if (list.Count == 0 && Models.Count > 0)
-                list.Add(Models[0].Info);
-            return list;
+            return Models.Where(m => m.IsSelected).Select(m => m.Info).ToList();
         }
 
         private void OnModelSelectionChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
             if (!_isInitializingSettings && !_batchChangingModels && e.PropertyName == nameof(SelectableModelItem.IsSelected))
+            {
                 SaveCurrentPreferences();
+                HandleModelsSelectionUpdated();
+            }
+        }
+
+        private void CancelPendingModelRefresh()
+        {
+            var prev = Interlocked.Exchange(ref _modelRefreshDebounceCts, null);
+            if (prev != null)
+            {
+                try { prev.Cancel(); } catch { }
+                prev.Dispose();
+            }
+        }
+
+        private void HandleModelsSelectionUpdated()
+        {
+            CancelPendingModelRefresh();
+            var selected = GetSelectedModels();
+            if (selected.Count == 0)
+            {
+                StatusReported?.Invoke("Není vybrán žádný model — vyberte alespoň jeden model.");
+                DataUpdated?.Invoke();
+                return;
+            }
+
+            // Immediately update Multi-view cards so unchecked models disappear with zero latency
+            DataUpdated?.Invoke();
+
+            // Check if every selected model already exists in CurrentForecast for the current parameter
+            bool needsFetch = CurrentForecast == null ||
+                              CurrentForecast.Parameter != SelectedParameter ||
+                              CurrentForecast.Models == null;
+            if (!needsFetch)
+            {
+                var loadedIds = new HashSet<string>(CurrentForecast.Models.Select(m => m.Id), StringComparer.OrdinalIgnoreCase);
+                foreach (var m in selected)
+                {
+                    if (!loadedIds.Contains(m.Id))
+                    {
+                        needsFetch = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!needsFetch)
+            {
+                RebuildTables();
+                DataUpdated?.Invoke();
+                return;
+            }
+
+            var cts = new CancellationTokenSource();
+            _modelRefreshDebounceCts = cts;
+            _ = TriggerDebouncedModelRefreshAsync(cts);
+        }
+
+        private async Task TriggerDebouncedModelRefreshAsync(CancellationTokenSource cts)
+        {
+            try
+            {
+                await Task.Delay(420, cts.Token);
+                if (!cts.IsCancellationRequested && GetSelectedModels().Count > 0)
+                    AutoRefreshRequested?.Invoke();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _modelRefreshDebounceCts, null, cts);
+                cts.Dispose();
+            }
         }
 
         private void OnPeriodSettingsChanged()
@@ -200,12 +300,28 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private void SaveCurrentPreferences()
         {
             _settings.SelectedParameterKey = SelectedParameter.ToString();
+            _settings.ShowOrpBorders = ShowOrpBorders;
             _settings.SelectedModelIds = Models
                 .Where(m => m.IsSelected)
                 .Select(m => m.Id)
                 .ToList();
             Period.SaveToSettings(_settings);
             SettingsManager.Save(_settings);
+        }
+
+        partial void OnShowChmiStationsChanged(bool value)
+        {
+            VisualStepUpdated?.Invoke();
+        }
+
+        partial void OnShowOrpBordersChanged(bool value)
+        {
+            if (!_isInitializingSettings && _settings != null)
+            {
+                _settings.ShowOrpBorders = value;
+                SettingsManager.Save(_settings);
+            }
+            VisualStepUpdated?.Invoke();
         }
 
         partial void OnSelectedParameterChanged(CzechWeatherParameter value)
@@ -217,6 +333,12 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public async Task FetchAsync(CancellationToken ct = default)
         {
             var selected = GetSelectedModels();
+            if (selected.Count == 0)
+            {
+                StatusReported?.Invoke("Vyberte alespoň jeden model ČR v levém panelu.");
+                DataUpdated?.Invoke();
+                return;
+            }
             var (startLocal, endLocal) = Period.ResolveRangeLocal();
             int days = Period.ResolveForecastDays();
 

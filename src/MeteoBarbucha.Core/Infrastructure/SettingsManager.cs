@@ -35,6 +35,10 @@ namespace MeteoBarbucha.Core.Infrastructure
         public bool SeasonalThemeAuto { get; set; } = true;
         public bool ImgwSparse6hStep { get; set; } = true;
         public string CuzkBasemapLayerKey { get; set; } = "ZtmGray";
+        public string CzechBorderColorHex { get; set; } = "#0F172A";
+        public string RegionBorderColorHex { get; set; } = "#475569";
+        public bool ShowOrpBorders { get; set; }
+        public string PreferredHydroBasin { get; set; } = "Všechna povodí";
         public List<string> SelectedModelIds { get; set; }
 
         // Windows DPAPI protected fields (never populated on Linux; plaintext keys never written to settings.v2.json)
@@ -469,6 +473,10 @@ namespace MeteoBarbucha.Core.Infrastructure
                     SeasonalThemeAuto = settings.SeasonalThemeAuto,
                     ImgwSparse6hStep = settings.ImgwSparse6hStep,
                     CuzkBasemapLayerKey = settings.CuzkBasemapLayerKey,
+                    CzechBorderColorHex = string.IsNullOrWhiteSpace(settings.CzechBorderColorHex) ? "#0F172A" : settings.CzechBorderColorHex.Trim(),
+                    RegionBorderColorHex = string.IsNullOrWhiteSpace(settings.RegionBorderColorHex) ? "#475569" : settings.RegionBorderColorHex.Trim(),
+                    ShowOrpBorders = settings.ShowOrpBorders,
+                    PreferredHydroBasin = string.IsNullOrWhiteSpace(settings.PreferredHydroBasin) ? "Všechna povodí" : settings.PreferredHydroBasin.Trim(),
                     SelectedModelIds = settings.SelectedModelIds != null ? new List<string>(settings.SelectedModelIds) : null,
                     MeteologixApiKeyProtected = OperatingSystem.IsWindows()
                         ? (!string.IsNullOrEmpty(mlxPlain)

@@ -19,7 +19,7 @@ case "$MODE" in
         dotnet build MeteoBarbucha.sln -c Release --disable-build-servers
         ;;
     --publish-win|publish-win)
-        echo "Publikuji Windows x64 single-file EXE + portable ZIP..."
+        echo "Publikuji Windows x64 single-file EXE..."
         rm -rf publish/win-x64-single publish/win-x64-portable dist
         mkdir -p dist
 
@@ -33,16 +33,7 @@ case "$MODE" in
             -o publish/win-x64-single
 
         cp -f publish/win-x64-single/MeteoBarbucha.Desktop.exe dist/MeteoBarbucha.exe
-
-        dotnet publish src/MeteoBarbucha.Desktop/MeteoBarbucha.Desktop.csproj \
-            -c Release -r win-x64 --self-contained true \
-            -p:PublishSingleFile=false \
-            -p:DebugType=none -p:DebugSymbols=false \
-            --disable-build-servers \
-            -o publish/win-x64-portable
-
-        (cd publish/win-x64-portable && zip -qr "$SCRIPT_DIR/dist/MeteoBarbucha-win-x64-portable.zip" .)
-        (cd dist && sha256sum MeteoBarbucha.exe MeteoBarbucha-win-x64-portable.zip > SHA256SUMS.txt)
+        (cd dist && sha256sum MeteoBarbucha.exe > SHA256SUMS.txt)
         echo "Hotovo:"
         ls -lh dist/
         cat dist/SHA256SUMS.txt

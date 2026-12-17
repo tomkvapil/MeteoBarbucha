@@ -102,10 +102,12 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public ObservableCollection<ThermoModelToggle> ThermoModels { get; } = new();
         public ObservableCollection<SoundingIndexRow> IndexRows { get; } = new();
         public ObservableCollection<string> AvailableIsoTimes { get; } = new();
+        public string OutputDir => _settings?.OutputDir;
 
         public event Action DataUpdated;
         public event Action CloseRequested;
         public event Action DetachRequested;
+        public event Action<int, string, string, IReadOnlyList<string>, int> TimelineUpdated;
 
         [ObservableProperty] private PointInspectorTab _activeTab = PointInspectorTab.Meteogram;
         [ObservableProperty] private double _latitude = 50.007;
@@ -218,8 +220,44 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public void SetTab(PointInspectorTab tab)
         {
             ActiveTab = tab;
+            PublishCurrentTimeline();
             DataUpdated?.Invoke();
             _ = LoadActiveTabAsync();
+        }
+
+        public void SetTimelineStep(int index)
+        {
+            if (AvailableIsoTimes.Count == 0) return;
+            int clamped = Math.Clamp(index, 0, AvailableIsoTimes.Count - 1);
+            if (SelectedThermoTimeIndex != clamped)
+                SelectedThermoTimeIndex = clamped;
+        }
+
+        public string FormatThermoStepLabel(int index)
+        {
+            if (index < 0 || index >= AvailableIsoTimes.Count) return "";
+            string iso = AvailableIsoTimes[index];
+            if (DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dt))
+                return dt.ToString("dd.MM. HH:mm", Cz);
+            return iso.Replace("T", " ");
+        }
+
+        public void PublishCurrentTimeline()
+        {
+            if (ActiveTab == PointInspectorTab.Thermodiagram && AvailableIsoTimes.Count > 0)
+            {
+                var labels = new List<string>(AvailableIsoTimes.Count);
+                for (int i = 0; i < AvailableIsoTimes.Count; i++)
+                    labels.Add(FormatThermoStepLabel(i));
+
+                int idx = Math.Clamp(SelectedThermoTimeIndex, 0, AvailableIsoTimes.Count - 1);
+                string span = string.Format(Cz, "Termodiagram: {0} – {1} ({2} kroků po 1 h)", labels[0], labels[^1], labels.Count);
+                TimelineUpdated?.Invoke(labels.Count, span, labels[idx], labels, idx);
+            }
+            else
+            {
+                TimelineUpdated?.Invoke(1, "Profil za celé období", "", Array.Empty<string>(), 0);
+            }
         }
 
         [RelayCommand]
@@ -475,6 +513,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 ? string.Format(Cz, " + ČHMÚ {0} ({1:HH:mm} UTC)", sonde.StationName, sonde.ObservedAtUtc)
                 : "";
             StatusText = string.Format(Cz, "Termodiagram: {0} modelů{1}", LoadedSoundings.Count, sondeNote);
+            PublishCurrentTimeline();
         }
 
         partial void OnSelectedThermoTimeIndexChanged(int value)
