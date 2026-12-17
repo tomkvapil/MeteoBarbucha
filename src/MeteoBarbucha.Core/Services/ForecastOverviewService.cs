@@ -126,11 +126,7 @@ namespace MeteoBarbucha.Core.Services
                 log?.Invoke("Stahuji přehled 6 parametrů (Tmin, Tmax, Srážky, Sníh, Vítr, Počasí) pro " + omModels.Count + " modelů v 1 dotazu...");
                 try
                 {
-                    using (var resp = await _http.GetAsync(url, ct).ConfigureAwait(false))
-                    {
-                        resp.EnsureSuccessStatusCode();
-                        json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    }
+                    json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, log, maxAttempts: 3).ConfigureAwait(false);
                     DiskCache.Put(url, json);
                 }
                 catch (OperationCanceledException)

@@ -2,6 +2,22 @@
 
 All notable changes to **MeteoBarbucha ČR** will be documented in this file.
 
+## [2.0.0-dev.4] - 2026-12-17 (větev `dev`)
+### Added / Changed / Fixed
+- **Automatická aktualizace map při změně časového období (`PeriodSelectorViewModel`, `CzechMapsViewModel`, `ShiftOverviewViewModel`, `WorkspaceHostCoordinator`):**
+  - Přepnutí směnové předvolby, počtu dnů i vlastního rozmezí Od–Do automaticky aktualizuje náhledové mapy v aktivní sekci (**Mapy ČR** i **Přehled směny**) s `280 ms` debouncem.
+- **12,4× rychlejší a plynulé posouvání v Synoptice Evropy (`SkiaViewportControl`, `SynopticViewModel`, `SynopticView`):**
+  - `SkiaViewportControl` jednou vytvoří a drží immutable `SKImage` (konec kopírování ~140 MB pixelů a přepočtu mipmap při každém snímku posuvu); přidán režim `RequireCtrlForWheelZoom` (kolečko posouvá stránku, `Ctrl+kolečko` zoomuje konkrétní mapu).
+  - Obří synoptické PNG (např. DWD `3308×2339`) se jednou při dekódování zmenší na ostrých max `1800 px`, `SynopticView` drží stabilní `ScrollViewer` (přepnutí bulletinu neresetuje scroll) a opraven výchozí výběr DWD Evropa (`dwd_na`).
+  - Naměřený CPU benchmark 6 velkých synoptických karet: **`69,9 ms` (`14,3 FPS`) → `5,62 ms` (`178 FPS`, `12,4×` zrychlení)**.
+- **Odstranění `HTTP 429 (Too Many Requests)` v Bodovém inspektoru i napříč aplikací (`OpenMeteoRateLimiter`, `ThermodiagramDataService`, `PointInspectorViewModel`, `WeatherService`, `ForecastOverviewService`, `EuropeUpperAirService`):**
+  - Globální `OpenMeteoRateLimiter` (max 2 souběžné dotazy, rozestup `180 ms`, respektuje `Retry-After` / exponenciální backoff + sdílený cooldown).
+  - Termodiagram stahuje všechny vybrané modely v **1 dávkovém HTTP dotazu** (`FetchMultipleProfilesAsync`) a ukládá výsledek do 20min sdílené paměťové cache, kterou **Nulová izoterma** okamžitě přebírá s **0 extra dotazy na Open-Meteo**. Při nedostupnosti Open-Meteo má Nulová izoterma živý fallback na **GeoSphere AROME 1 km**.
+- **Nový nezávislý otevřený zdroj mimo Open-Meteo — GeoSphere Austria AROME 1 km (`AlternativeWeatherProviders`, `WeatherModels`, `Regions`, `SettingsDialog`):**
+  - Přidán 17. model **`GeoSphere AROME (1 km přímý)`** (`dataset.api.hub.geosphere.at/v1/timeseries/forecast/nwp-v2-1h-1km`, 100 % pokrytí ČR, dávkování 24 bodů/GET, 15 ze 16 parametrů vč. CAPE a hladiny sněžení `snowlmt`, nulová zátěž na Open-Meteo) — zapojený i do *Alternativních zdrojů* a automatické 429 zálohy (rozložení zátěže mezi 4 nezávislé servery).
+- **CI workflow (`.github/workflows/release-build.yml`):**
+  - Aktualizovány GitHub Actions na nativní **Node.js 24** (`checkout@v7`, `setup-dotnet@v6`, `upload-artifact@v7`, `download-artifact@v8`) — nulová deprecation varování v GitHub Actions.
+
 ## [2.0.0-dev.3] - 2026-12-17 (větev `dev`)
 ### Added / Changed / Fixed
 - **Jednotná čistá mapa ČR bez artefaktů a s přesnými 1:10m hranicemi sousedů (`CzechMapSkiaRenderer`, `CentralEuropeBordersGeoData`, `RadarSatelliteSkiaRenderer`):**

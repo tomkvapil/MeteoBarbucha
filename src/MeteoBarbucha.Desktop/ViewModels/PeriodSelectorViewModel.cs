@@ -217,6 +217,12 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 SettingsChanged?.Invoke();
         }
 
+        private void NotifyPeriodChanged()
+        {
+            if (!_isApplyingSettings)
+                PeriodChanged?.Invoke();
+        }
+
         public void RefreshGroupsFromClock(bool populateCollections = false)
         {
             DateTime now = _clock();
@@ -294,7 +300,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public void SetMode(PeriodSelectionMode newMode)
         {
             Mode = newMode;
-            PeriodChanged?.Invoke();
+            NotifyPeriodChanged();
         }
 
         [RelayCommand]
@@ -302,7 +308,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             SelectedDays = Math.Clamp(days, 1, 7);
             Mode = PeriodSelectionMode.Days;
-            PeriodChanged?.Invoke();
+            NotifyPeriodChanged();
         }
 
         [RelayCommand]
@@ -311,7 +317,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             int h = Math.Max(1, hours);
             CustomEndLocal = CustomStartLocal.AddHours(h);
             Mode = PeriodSelectionMode.CustomHours;
-            PeriodChanged?.Invoke();
+            NotifyPeriodChanged();
         }
 
         partial void OnModeChanged(PeriodSelectionMode value)
@@ -326,11 +332,13 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         partial void OnCustomStartLocalChanged(DateTime value)
         {
+            NotifyPeriodChanged();
             NotifySettingsChanged();
         }
 
         partial void OnCustomEndLocalChanged(DateTime value)
         {
+            NotifyPeriodChanged();
             NotifySettingsChanged();
         }
 
@@ -340,7 +348,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             RefreshGroupsFromClock(populateCollections: true);
             OnPropertyChanged(nameof(PeriodSummaryBadge));
             OnPropertyChanged(nameof(IsShiftedNextDay));
-            PeriodChanged?.Invoke();
+            NotifyPeriodChanged();
             NotifySettingsChanged();
         }
 
@@ -348,7 +356,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             OnPropertyChanged(nameof(PeriodSummaryBadge));
             OnPropertyChanged(nameof(IsShiftedNextDay));
-            PeriodChanged?.Invoke();
+            NotifyPeriodChanged();
             NotifySettingsChanged();
         }
 

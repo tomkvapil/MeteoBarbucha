@@ -43,8 +43,10 @@ namespace MeteoBarbucha.Tests
             Assert.False(CzechData.IsNeighborCountryModel(ModelIds.ImgwCosmo));
             Assert.False(CzechData.IsOpenMeteoModel(ModelIds.ImgwCosmo));
 
-            Assert.Equal(16, CzechData.AvailableModels.Count);
+            Assert.Equal(17, CzechData.AvailableModels.Count);
             Assert.True(CzechData.IsHighResModel("chmi_aladin_cz_1km"));
+            Assert.True(CzechData.IsHighResModel(ModelIds.GeoSphereArome1km));
+            Assert.False(CzechData.IsOpenMeteoModel(ModelIds.GeoSphereArome1km));
             Assert.True(CzechData.IsNeighborCountryModel("icon_d2"));
             Assert.True(CzechData.IsGlobalModel("ecmwf_ifs025"));
         }

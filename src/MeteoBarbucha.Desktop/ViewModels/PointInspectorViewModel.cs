@@ -459,14 +459,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 activeToggles.Add(ThermoModels[0]);
             }
 
-            var modelTasks = activeToggles.Select(t => ThermodiagramDataService.FetchProfileAsync(
-                Latitude, Longitude, t.ModelKey, ct, null, t.DisplayName, t.LineColor, _settings.OpenMeteoCustomKeyOrUrl)).ToList();
+            var reqs = activeToggles.Select(t => (t.ModelKey, t.DisplayName, t.LineColor)).ToList();
+            Task<List<ModelSoundingData>> modelsTask = ThermodiagramDataService.FetchMultipleProfilesAsync(
+                Latitude, Longitude, reqs, ct, _settings.OpenMeteoCustomKeyOrUrl);
 
             Task<RadiosondeProfile> sondeTask = ShowLiveRadiosonde
                 ? ChmiRadiosondeService.FetchLatestSoundingAsync(RadiosondeStationCode, ct)
                 : Task.FromResult<RadiosondeProfile>(null);
 
-            await Task.WhenAll(modelTasks);
+            var loadedList = await modelsTask;
             ct.ThrowIfCancellationRequested();
 
             RadiosondeProfile sonde = null;
@@ -476,9 +477,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
             ct.ThrowIfCancellationRequested();
             LoadedSoundings.Clear();
-            foreach (var t in modelTasks)
+            foreach (var d in loadedList)
             {
-                var d = t.Result;
                 if (d != null && d.Times.Count > 0 && string.IsNullOrEmpty(d.LoadError))
                     LoadedSoundings.Add(d);
             }

@@ -353,7 +353,9 @@ namespace MeteoBarbucha.Core.Services
                         imgwModel = m;
                     else if (CzechData.IsOpenMeteoModel(m.Id))
                         openMeteoModels.Add(m);
-                    else if (m.Id == AlternativeWeatherProviders.MetNoId || m.Id == AlternativeWeatherProviders.BrightSkyId)
+                    else if (m.Id == AlternativeWeatherProviders.GeoSphereAromeId ||
+                             m.Id == AlternativeWeatherProviders.MetNoId ||
+                             m.Id == AlternativeWeatherProviders.BrightSkyId)
                         altModels.Add(m);
                 }
             }
@@ -366,7 +368,7 @@ namespace MeteoBarbucha.Core.Services
                 await AlternativeWeatherProviders.PopulateAlternativeModelsAsync(
                     altModels, result, cleanStart, cleanEnd, paramInfo, log, progress, ct).ConfigureAwait(false);
 
-                var srcParts = new List<string> { "MET Norway + Bright Sky" };
+                var srcParts = new List<string> { "GeoSphere AROME 1 km + MET Norway + Bright Sky" };
                 if (!string.IsNullOrWhiteSpace(meteologixApiKey))
                 {
                     int before = result.Models.Count;
@@ -376,7 +378,7 @@ namespace MeteoBarbucha.Core.Services
                 }
 
                 if (result.Models.Count == 0)
-                    throw new Exception("Alternativní zdroje (MET Norway / Bright Sky) nevrátily žádná data.");
+                    throw new Exception("Alternativní zdroje (GeoSphere AROME / MET Norway / Bright Sky) nevrátily žádná data.");
 
                 result.DataSourceLabel = string.Join(" + ", srcParts);
                 EnsembleStats.SnapshotBaseValues(result);
@@ -410,7 +412,7 @@ namespace MeteoBarbucha.Core.Services
                         throw new Exception(ex429.Message);
 
                     openMeteoRateLimited = true;
-                    log?.Invoke("⚠ Open-Meteo vrátilo limit 429 — automaticky přepínám na otevřené záložní zdroje (MET Norway + Bright Sky)!");
+                    log?.Invoke("⚠ Open-Meteo vrátilo limit 429 — automaticky přepínám na otevřené záložní zdroje (GeoSphere AROME 1 km + MET Norway + Bright Sky)!");
                     if (altModels.Count == 0)
                         altModels = AlternativeWeatherProviders.GetDefaultAlternativeModels();
                 }
@@ -422,7 +424,7 @@ namespace MeteoBarbucha.Core.Services
                 await AlternativeWeatherProviders.PopulateAlternativeModelsAsync(
                     altModels, result, cleanStart, cleanEnd, paramInfo, log, progress, ct).ConfigureAwait(false);
                 if (result.Models.Count > beforeAlt)
-                    activeSources.Add(openMeteoRateLimited ? "Záloha: MET Norway + Bright Sky" : "MET Norway / Bright Sky");
+                    activeSources.Add(openMeteoRateLimited ? "Záloha: GeoSphere AROME + MET Norway + Bright Sky" : "GeoSphere AROME / MET Norway / Bright Sky");
             }
 
             if (imgwModel != null && dataSource != DataSourcePreference.OpenMeteoOnly)
@@ -1035,28 +1037,14 @@ namespace MeteoBarbucha.Core.Services
 
         private static async Task<string> GetStringWithRetryAsync(string url, CancellationToken ct, Action<string> log)
         {
-            for (int attempt = 0; attempt < 2; attempt++)
+            try
             {
-                using (var resp = await _httpClient.GetAsync(url, ct).ConfigureAwait(false))
-                {
-                    if ((int)resp.StatusCode == 429)
-                    {
-                        if (attempt == 0)
-                        {
-                            int waitSec = 3;
-                            if (resp.Headers.RetryAfter != null && resp.Headers.RetryAfter.Delta.HasValue)
-                                waitSec = Math.Max(1, Math.Min(12, (int)resp.Headers.RetryAfter.Delta.Value.TotalSeconds));
-                            log?.Invoke("Open-Meteo API vrátilo 429 (Too Many Requests). Čekám " + waitSec + " s a opakuji pokus...");
-                            await Task.Delay(waitSec * 1000, ct).ConfigureAwait(false);
-                            continue;
-                        }
-                        throw new HttpRateLimitException("Překročen limit bezplatného Open-Meteo API (429 Too Many Requests). Zkuste v Nastavení režim 'Alternativní zdroje (MET Norway + Bright Sky)' nebo vlastní klíč.");
-                    }
-                    resp.EnsureSuccessStatusCode();
-                    return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                }
+                return await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_httpClient, url, ct, log, maxAttempts: 3).ConfigureAwait(false);
             }
-            throw new HttpRateLimitException("Překročen limit bezplatného Open-Meteo API (429).");
+            catch (OpenMeteoRateLimitException ex)
+            {
+                throw new HttpRateLimitException(ex.Message);
+            }
         }
 
         private static async Task FetchModelRunTimesAsync(List<WeatherModelInfo> models, ForecastResult result, Action<string> log, CancellationToken ct)

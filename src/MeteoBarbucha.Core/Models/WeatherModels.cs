@@ -5,7 +5,7 @@ namespace MeteoBarbucha.Core.Models
 {
     public static class AppVersionInfo
     {
-        public const string CurrentVersion = "2.0.0-dev.3";
+        public const string CurrentVersion = "2.0.0-dev.4";
         public const string ReleaseDate = "17.12.2026";
         public const string DefaultManifestUrl = "https://api.github.com/repos/tomkvapil/MeteoBarbucha/releases/latest";
     }
@@ -28,6 +28,7 @@ namespace MeteoBarbucha.Core.Models
         public const string JmaSeamless = "jma_seamless";
         public const string MetNo = "metno_seamless";
         public const string BrightSky = "brightsky_dwd";
+        public const string GeoSphereArome1km = "geosphere_arome_1km";
     }
 
     public class WeatherModelInfo

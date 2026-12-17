@@ -133,6 +133,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
 
             _isInitializingSettings = false;
+            Period.PeriodChanged += OnPeriodChanged;
             Period.RollingWindowChanged += OnRollingWindowChanged;
             Period.SettingsChanged += OnPeriodSettingsChanged;
         }
@@ -269,16 +270,30 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 return;
             }
 
-            var cts = new CancellationTokenSource();
-            _modelRefreshDebounceCts = cts;
-            _ = TriggerDebouncedModelRefreshAsync(cts);
+            ScheduleDebouncedAutoRefresh(420);
         }
 
-        private async Task TriggerDebouncedModelRefreshAsync(CancellationTokenSource cts)
+        private void OnPeriodChanged()
+        {
+            if (_isInitializingSettings || GetSelectedModels().Count == 0)
+                return;
+
+            ScheduleDebouncedAutoRefresh(280);
+        }
+
+        private void ScheduleDebouncedAutoRefresh(int delayMs)
+        {
+            CancelPendingModelRefresh();
+            var cts = new CancellationTokenSource();
+            _modelRefreshDebounceCts = cts;
+            _ = TriggerDebouncedModelRefreshAsync(cts, delayMs);
+        }
+
+        private async Task TriggerDebouncedModelRefreshAsync(CancellationTokenSource cts, int delayMs)
         {
             try
             {
-                await Task.Delay(420, cts.Token);
+                await Task.Delay(delayMs, cts.Token);
                 if (!cts.IsCancellationRequested && GetSelectedModels().Count > 0)
                     AutoRefreshRequested?.Invoke();
             }

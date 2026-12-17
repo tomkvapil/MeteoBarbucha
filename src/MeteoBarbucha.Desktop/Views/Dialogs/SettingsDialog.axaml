@@ -55,7 +55,7 @@
               <TextBlock Text="Preferovaný režim zdrojů dat:" FontSize="12.5" />
               <ComboBox x:Name="CmbDataSource" HorizontalAlignment="Stretch">
                 <ComboBoxItem Content="Automaticky (více zdrojů + záloha při 429)" />
-                <ComboBoxItem Content="Alternativní zdroje (MET Norway + Bright Sky)" />
+                <ComboBoxItem Content="Alternativní zdroje (GeoSphere AROME 1 km + MET Norway + Bright Sky)" />
                 <ComboBoxItem Content="Preferovat Meteologix API + Open-Meteo" />
                 <ComboBoxItem Content="Pouze Open-Meteo API" />
                 <ComboBoxItem Content="Pouze Meteologix / Kachelmann API" />

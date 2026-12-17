@@ -10,6 +10,7 @@ using MeteoBarbucha.Core.Infrastructure;
 using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Physics;
 using MeteoBarbucha.Core.Services;
+using MeteoBarbucha.Desktop.Controls;
 using MeteoBarbucha.Desktop.Infrastructure;
 using MeteoBarbucha.Desktop.ViewModels;
 using MeteoBarbucha.Rendering;
@@ -447,7 +448,7 @@ namespace MeteoBarbucha.Tests
         public void Dev2_CzechRiversGeoData_And_MainWindowTitle_AreClean()
         {
             Assert.True(CzechRiversGeoData.MajorRivers.Length >= 10);
-            Assert.Equal("2.0.0-dev.3", AppVersionInfo.CurrentVersion);
+            Assert.Equal("2.0.0-dev.4", AppVersionInfo.CurrentVersion);
         }
 
         [Fact]
@@ -490,6 +491,121 @@ namespace MeteoBarbucha.Tests
             {
                 MapBorderTheme.ApplyHexColors(MapBorderTheme.DefaultCzechOuterHex, MapBorderTheme.DefaultCzechRegionHex);
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task Dev3_PeriodChange_AutoRefreshesCzechMapsAndShiftOverview()
+        {
+            var sharedPeriod = new PeriodSelectorViewModel(() => new DateTime(2026, 12, 17, 15, 0, 0));
+            using var tileCache = new CuzkTileCacheManager();
+            var czechVm = new CzechMapsViewModel(new AppSettingsV2(), tileCache, sharedPeriod);
+            var shiftVm = new ShiftOverviewViewModel(new AppSettingsV2(), tileCache, sharedPeriod, () => czechVm.GetSelectedModels());
+
+            int czechAutoCount = 0;
+            int shiftAutoCount = 0;
+            czechVm.AutoRefreshRequested += () => Interlocked.Increment(ref czechAutoCount);
+            shiftVm.AutoRefreshRequested += () => Interlocked.Increment(ref shiftAutoCount);
+
+            // Rapidly switching periods should debounce cleanly into a single auto-refresh per active ViewModel
+            sharedPeriod.SelectDays(1);
+            sharedPeriod.SelectDays(5);
+            await Task.Delay(420);
+
+            Assert.Equal(1, Volatile.Read(ref czechAutoCount));
+            Assert.Equal(1, Volatile.Read(ref shiftAutoCount));
+
+            // Switching shift preset group also triggers automatic map update
+            sharedPeriod.SetMode(PeriodSelectionMode.Presets);
+            sharedPeriod.SelectedGroupIndex = 1;
+            await Task.Delay(420);
+
+            Assert.Equal(2, Volatile.Read(ref czechAutoCount));
+            Assert.Equal(2, Volatile.Read(ref shiftAutoCount));
+        }
+
+        [Fact]
+        public void Perf_SynopticSixLargeChartsScroll_BeforeVsAfter_Under15msPerFrame()
+        {
+            // Real synoptic PNG sizes across all 6 services (DWD EU, DWD CE, CHMI, UKMO, KNMI, Met Eireann)
+            var sizes = new (int W, int H)[]
+            {
+                (3308, 2339),
+                (2339, 1654),
+                (1600, 1200),
+                (1536, 1080),
+                (1350, 900),
+                (1500, 1000)
+            };
+
+            var rawBitmaps = new List<SKBitmap>();
+            var displayBitmaps = new List<SKBitmap>();
+            var viewports = new List<SkiaViewportControl>();
+            try
+            {
+                foreach (var (w, h) in sizes)
+                {
+                    var raw = new SKBitmap(w, h, SKColorType.Bgra8888, SKAlphaType.Premul);
+                    using (var c = new SKCanvas(raw))
+                    {
+                        c.Clear(new SKColor(235, 240, 246));
+                        using var p = new SKPaint { Color = SKColors.Navy, StrokeWidth = 3, Style = SKPaintStyle.Stroke };
+                        c.DrawRect(20, 20, w - 40, h - 40, p);
+                    }
+                    rawBitmaps.Add(raw);
+
+                    // Clone for PrepareDisplayBitmap (which disposes its input when downscaling)
+                    var copy = raw.Copy();
+                    var opt = SynopticViewModel.PrepareDisplayBitmap(copy, maxDimension: 1800);
+                    Assert.True(Math.Max(opt.Width, opt.Height) <= 1800);
+                    displayBitmaps.Add(opt);
+
+                    var vp = new SkiaViewportControl { RequireCtrlForWheelZoom = true };
+                    vp.SetBitmap(opt, takeOwnership: false);
+                    viewports.Add(vp);
+                }
+
+                using var surface = SKSurface.Create(new SKImageInfo(560, 360, SKColorType.Bgra8888, SKAlphaType.Premul));
+                var rect = new SKRect(0, 0, 560, 360);
+
+                // Measure OLD path: SKImage.FromBitmap + SKMipmapMode.Linear per frame on raw full-res charts
+                var oldSampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+                var swOld = Stopwatch.StartNew();
+                const int oldFrames = 3;
+                for (int f = 0; f < oldFrames; f++)
+                {
+                    foreach (var bmp in rawBitmaps)
+                    {
+                        using var img = SKImage.FromBitmap(bmp);
+                        surface.Canvas.DrawImage(img, rect, oldSampling);
+                    }
+                }
+                swOld.Stop();
+                double oldMsPerFrame = swOld.Elapsed.TotalMilliseconds / oldFrames;
+
+                // Warmup + measure NEW path: 6 SkiaViewportControls with cached SKImage + 1800px display bitmaps
+                foreach (var vp in viewports)
+                    vp.RenderFrameForTest(surface.Canvas, rect);
+
+                var swNew = Stopwatch.StartNew();
+                const int newFrames = 20;
+                for (int f = 0; f < newFrames; f++)
+                {
+                    foreach (var vp in viewports)
+                        vp.RenderFrameForTest(surface.Canvas, rect);
+                }
+                swNew.Stop();
+                double newMsPerFrame = swNew.Elapsed.TotalMilliseconds / newFrames;
+
+                _output.WriteLine($"[PERF] Synoptic 6-chart scroll frame: BEFORE={oldMsPerFrame:0.0} ms/frame ({1000.0 / Math.Max(0.1, oldMsPerFrame):0.0} FPS) -> AFTER={newMsPerFrame:0.00} ms/frame ({1000.0 / Math.Max(0.05, newMsPerFrame):0} FPS) | speedup={oldMsPerFrame / Math.Max(0.05, newMsPerFrame):0.0}x");
+                Assert.True(newMsPerFrame < 15.0, $"Synoptika 6 karet byla příliš pomalá: {newMsPerFrame:0.00} ms/snímek (limit 15 ms)");
+                Assert.True(newMsPerFrame < oldMsPerFrame, $"Nový renderer ({newMsPerFrame:0.00} ms) nebyl rychlejší než starý ({oldMsPerFrame:0.0} ms)");
+            }
+            finally
+            {
+                foreach (var vp in viewports) vp.Dispose();
+                foreach (var b in displayBitmaps) b.Dispose();
+                foreach (var b in rawBitmaps) b.Dispose();
             }
         }
 

@@ -56,10 +56,15 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             _mainVm.UiThreadInvoker = a => Dispatcher.UIThread.Post(a);
             StationsDiagnostics.UiThreadInvoker = a => Dispatcher.UIThread.Post(a);
 
-            // Auto-refresh Mode 1 (Mapy ČR) immediately whenever the user switches the weather parameter
+            // Auto-refresh Mode 1 (Mapy ČR) & Mode 2 (Přehled směny) whenever parameter, models, or period change
             CzechMaps.AutoRefreshRequested += () => Dispatcher.UIThread.Post(() =>
             {
                 if (_mainVm.ActiveMode == WorkspaceMode.CzechMaps)
+                    _ = _mainVm.RefreshAsync();
+            });
+            ShiftOverview.AutoRefreshRequested += () => Dispatcher.UIThread.Post(() =>
+            {
+                if (_mainVm.ActiveMode == WorkspaceMode.ShiftOverview)
                     _ = _mainVm.RefreshAsync();
             });
 

@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0-dev.3",
+  "version": "2.0.0-dev.4",
   "downloadUrl": "https://github.com/tomkvapil/MeteoBarbucha/releases/latest/download/MeteoBarbucha.exe",
-  "notes": "Verze 2.0.0-dev.3 (.NET 10 + Avalonia UI 11 + SkiaSharp): oprava artefaktů mapy ČR a plné pokrytí všech 14 krajů, přesné 1:10m hranice sousedních států dotažené do všech 4 trojmezí (Mapy ČR, Směna, Radar, Výstrahy i Družice ČHMÚ), fungující Ansámbl medián, přepínač Kraje / Kraje + ORP, tlačítko Zrušit výběr a automatické načítání při změně parametrů i modelů, přepracovaný Termodiagram (indexy vpravo, jednotná spodní 1h časová osa s výběrem času a rychlostí 1×/2×/4×), samostatný Živý provozní log pod Výstrahami, všech ~550 vodních profilů ČHMÚ dle povodí, uživatelské nastavení barev obrysů ČR a krajů, export PNG jedním kliknutím a zjednodušená distribuce na samostatný MeteoBarbucha.exe."
+  "notes": "Verze 2.0.0-dev.4 (.NET 10 + Avalonia UI 11 + SkiaSharp): automatická aktualizace náhledových map při přepnutí časového období (Mapy ČR i Přehled směny), 12,4× zrychlení posouvání v Synoptice Evropy (6 karet: 69,9 ms -> 5,62 ms / 178 FPS, cachovaný SKImage, kolečko = posun, Ctrl+kolečko = zoom), odstranění HTTP 429 v Bodovém inspektoru přes sdílený OpenMeteoRateLimiter + dávkový dotaz Termodiagramu + sdílenou paměťovou cache s Nulovou izotermou, integrace nezávislého otevřeného zdroje GeoSphere Austria AROME 1 km (100 % ČR mimo Open-Meteo, vč. CAPE, snowlmt a 429 zálohy) a aktualizace GitHub Actions na Node.js 24."
 }

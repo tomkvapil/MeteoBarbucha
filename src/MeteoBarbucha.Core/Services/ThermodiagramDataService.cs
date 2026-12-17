@@ -30,6 +30,9 @@ namespace MeteoBarbucha.Core.Services
         public double?[] CapeSeries { get; set; }
         public double?[] CinSeries { get; set; }
         public double?[] FreezingSeries { get; set; }
+        public double?[] SurfaceTempSeries { get; set; }
+        public double?[] SurfaceDewPointSeries { get; set; }
+        public double?[] SurfacePressureSeries { get; set; }
         public string LoadError { get; set; }
 
         public int GetTimeIndexForIso(string isoTime)
@@ -167,11 +170,58 @@ namespace MeteoBarbucha.Core.Services
 
         private static readonly HttpClient _http = HttpNetworkHelper.CreateHttpClient(TimeSpan.FromSeconds(24));
 
+        private sealed class CachedSoundingEntry
+        {
+            public ModelSoundingData Data;
+            public DateTime CachedAtUtc;
+        }
+
+        private static readonly object _soundingCacheLock = new object();
+        private static readonly Dictionary<string, CachedSoundingEntry> _soundingCache =
+            new Dictionary<string, CachedSoundingEntry>(StringComparer.OrdinalIgnoreCase);
+        private static readonly TimeSpan SoundingCacheTtl = TimeSpan.FromMinutes(20);
+
+        private static string BuildSoundingCacheKey(double lat, double lon, string apiModelId)
+            => string.Format(CultureInfo.InvariantCulture, "{0:0.00}|{1:0.00}|{2}", lat, lon, apiModelId ?? "");
+
+        private static ModelSoundingData TryGetCachedSounding(double lat, double lon, string apiModelId)
+        {
+            string key = BuildSoundingCacheKey(lat, lon, apiModelId);
+            lock (_soundingCacheLock)
+            {
+                if (_soundingCache.TryGetValue(key, out var entry) &&
+                    entry?.Data != null &&
+                    (DateTime.UtcNow - entry.CachedAtUtc) <= SoundingCacheTtl)
+                {
+                    return entry.Data;
+                }
+            }
+            return null;
+        }
+
+        private static void StoreCachedSounding(double lat, double lon, ModelSoundingData data)
+        {
+            if (data == null || data.Times == null || data.Times.Count == 0 || !string.IsNullOrEmpty(data.LoadError))
+                return;
+            string key = BuildSoundingCacheKey(lat, lon, data.ApiModelId);
+            lock (_soundingCacheLock)
+            {
+                if (_soundingCache.Count > 48)
+                    _soundingCache.Clear();
+                _soundingCache[key] = new CachedSoundingEntry { Data = data, CachedAtUtc = DateTime.UtcNow };
+            }
+        }
+
         public static string ResolveApiModel(string modelKey, out string proxyNote)
         {
             if (modelKey == ModelIds.AladinCz)
             {
                 proxyNote = "Zdroj výškových hladin: ALADIN Central Europe 2 km";
+                return ModelIds.AladinCe;
+            }
+            if (modelKey == ModelIds.GeoSphereArome1km)
+            {
+                proxyNote = "Zástupný výškový profil: ALADIN Central Europe 2 km (GeoSphere AROME 1 km je přízemní)";
                 return ModelIds.AladinCe;
             }
             if (modelKey == ModelIds.BrightSky)
@@ -227,6 +277,239 @@ namespace MeteoBarbucha.Core.Services
             return name.Length > 14 ? name.Substring(0, 14) : name;
         }
 
+        /// <summary>
+        /// Fetches multiple vertical sounding profiles in ONE combined Open-Meteo HTTP request
+        /// (reduces HTTP burst load by 3–4× vs parallel per-model calls and shares the result with ZeroIsotherm).
+        /// </summary>
+        public static async Task<List<ModelSoundingData>> FetchMultipleProfilesAsync(
+            double lat,
+            double lon,
+            IReadOnlyList<(string ModelKey, string DisplayName, RgbaColor Color)> requests,
+            CancellationToken ct = default,
+            string openMeteoCustomKeyOrUrl = null)
+        {
+            var results = new List<ModelSoundingData>();
+            if (requests == null || requests.Count == 0)
+                return results;
+
+            // Check in-memory cache first; only fetch missing models
+            var missing = new List<(string ModelKey, string ApiModelId, string ProxyNote, string DisplayName, RgbaColor Color)>();
+            var resolvedList = new List<(string ModelKey, string ApiModelId, string ProxyNote, string DisplayName, RgbaColor Color)>();
+            var byApiModel = new Dictionary<string, ModelSoundingData>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var r in requests)
+            {
+                string apiModel = ResolveApiModel(r.ModelKey, out string proxyNote);
+                var item = (r.ModelKey, apiModel, proxyNote, r.DisplayName ?? apiModel, r.Color);
+                resolvedList.Add(item);
+
+                var cached = TryGetCachedSounding(lat, lon, apiModel);
+                if (cached != null)
+                {
+                    byApiModel[apiModel] = cached;
+                }
+                else if (!missing.Exists(m => string.Equals(m.ApiModelId, apiModel, StringComparison.OrdinalIgnoreCase)))
+                {
+                    missing.Add(item);
+                }
+            }
+
+            if (missing.Count == 1)
+            {
+                var m = missing[0];
+                var one = await FetchProfileAsync(lat, lon, m.ModelKey, ct, null, m.DisplayName, m.Color, openMeteoCustomKeyOrUrl).ConfigureAwait(false);
+                byApiModel[m.ApiModelId] = one;
+            }
+            else if (missing.Count > 1)
+            {
+                int maxDays = 5;
+                foreach (var m in missing)
+                    maxDays = Math.Max(maxDays, Math.Min(7, GetRecommendedHorizonDays(m.ApiModelId, 6)));
+
+                var vars = BuildSoundingQueryVariables();
+                var apiIds = new List<string>(missing.Count);
+                foreach (var m in missing) apiIds.Add(m.ApiModelId);
+
+                string query = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "latitude={0:0.00}&longitude={1:0.00}&hourly={2}&models={3}&timezone=Europe%2FPrague&forecast_days={4}",
+                    lat, lon, string.Join(",", vars), string.Join(",", apiIds), maxDays);
+                string url = WeatherService.BuildOpenMeteoForecastUrl(query, openMeteoCustomKeyOrUrl);
+
+                string json = DiskCache.TryGet(url);
+                if (string.IsNullOrEmpty(json))
+                {
+                    try
+                    {
+                        json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, maxAttempts: 3).ConfigureAwait(false);
+                        DiskCache.Put(url, json);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        json = DiskCache.TryGetStale(url, out _);
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(json))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(json);
+                        if (HttpNetworkHelper.TryGetProperty(doc.RootElement, "hourly", out JsonElement hourly))
+                        {
+                            foreach (var m in missing)
+                            {
+                                var parsed = ParseSingleModelFromHourly(hourly, m.ModelKey, m.ApiModelId, m.ProxyNote, m.DisplayName, m.Color, isSingleModel: false);
+                                StoreCachedSounding(lat, lon, parsed);
+                                byApiModel[m.ApiModelId] = parsed;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Fallback below if combined JSON parse fails
+                    }
+                }
+
+                // Fallback sequentially via shared rate limiter for any still-missing model
+                foreach (var m in missing)
+                {
+                    if (!byApiModel.ContainsKey(m.ApiModelId))
+                    {
+                        var one = await FetchProfileAsync(lat, lon, m.ModelKey, ct, null, m.DisplayName, m.Color, openMeteoCustomKeyOrUrl).ConfigureAwait(false);
+                        byApiModel[m.ApiModelId] = one;
+                    }
+                }
+            }
+
+            foreach (var item in resolvedList)
+            {
+                if (byApiModel.TryGetValue(item.ApiModelId, out var src) && src != null)
+                {
+                    results.Add(CloneWithMeta(src, item.ModelKey, item.DisplayName, item.Color, item.ProxyNote));
+                }
+            }
+
+            return results;
+        }
+
+        private static List<string> BuildSoundingQueryVariables()
+        {
+            var vars = new List<string>
+            {
+                "cape", "convective_inhibition", "freezing_level_height",
+                "temperature_2m", "dew_point_2m", "surface_pressure"
+            };
+            foreach (int p in Levels)
+            {
+                vars.Add("temperature_" + p + "hPa");
+                vars.Add("relative_humidity_" + p + "hPa");
+                vars.Add("wind_speed_" + p + "hPa");
+                vars.Add("wind_direction_" + p + "hPa");
+                vars.Add("geopotential_height_" + p + "hPa");
+            }
+            return vars;
+        }
+
+        private static ModelSoundingData ParseSingleModelFromHourly(
+            JsonElement hourly,
+            string modelKey,
+            string apiModelId,
+            string proxyNote,
+            string displayName,
+            RgbaColor color,
+            bool isSingleModel)
+        {
+            var data = new ModelSoundingData
+            {
+                ModelKey = modelKey ?? apiModelId,
+                ApiModelId = apiModelId,
+                DisplayName = displayName ?? apiModelId,
+                ShortName = MakeShortModelLabel(displayName ?? apiModelId),
+                ProxyNote = proxyNote,
+                LineColor = color
+            };
+
+            if (!HttpNetworkHelper.TryGetProperty(hourly, "time", out JsonElement timeArr) ||
+                timeArr.ValueKind != JsonValueKind.Array || timeArr.GetArrayLength() == 0)
+            {
+                data.LoadError = "Chybí časová osa sondáže.";
+                return data;
+            }
+
+            foreach (JsonElement t in timeArr.EnumerateArray())
+                data.Times.Add(t.GetString());
+
+            data.CapeSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "cape", apiModelId, isSingleModel);
+            data.CinSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "convective_inhibition", apiModelId, isSingleModel);
+            data.FreezingSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "freezing_level_height", apiModelId, isSingleModel);
+            data.SurfaceTempSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_2m", apiModelId, isSingleModel);
+            data.SurfaceDewPointSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "dew_point_2m", apiModelId, isSingleModel);
+            data.SurfacePressureSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "surface_pressure", apiModelId, isSingleModel);
+
+            foreach (int p in Levels)
+            {
+                data.TempByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_" + p + "hPa", apiModelId, isSingleModel);
+                data.RhByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "relative_humidity_" + p + "hPa", apiModelId, isSingleModel);
+                data.WindByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_" + p + "hPa", apiModelId, isSingleModel);
+                data.WindDirByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_direction_" + p + "hPa", apiModelId, isSingleModel);
+                data.GphByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "geopotential_height_" + p + "hPa", apiModelId, isSingleModel);
+            }
+
+            int lastValidIdx = -1;
+            for (int ti = data.Times.Count - 1; ti >= 0; ti--)
+            {
+                int validLvls = 0;
+                foreach (int p in Levels)
+                    if (data.GetTemp(p, ti).HasValue) validLvls++;
+                if (validLvls >= 2) { lastValidIdx = ti; break; }
+            }
+            if (lastValidIdx < 0)
+            {
+                data.LoadError = "Model neposkytuje výškové hladiny.";
+                data.Times.Clear();
+                return data;
+            }
+            if (lastValidIdx + 1 < data.Times.Count)
+                data.Times.RemoveRange(lastValidIdx + 1, data.Times.Count - (lastValidIdx + 1));
+
+            for (int i = 0; i < data.Times.Count; i++)
+                data.TimeIndex[data.Times[i]] = i;
+
+            return data;
+        }
+
+        private static ModelSoundingData CloneWithMeta(ModelSoundingData src, string modelKey, string displayName, RgbaColor color, string proxyNote)
+        {
+            return new ModelSoundingData
+            {
+                ModelKey = modelKey ?? src.ModelKey,
+                ApiModelId = src.ApiModelId,
+                DisplayName = displayName ?? src.DisplayName,
+                ShortName = MakeShortModelLabel(displayName ?? src.DisplayName),
+                ProxyNote = proxyNote ?? src.ProxyNote,
+                LineColor = color,
+                Times = src.Times,
+                TimeIndex = src.TimeIndex,
+                TempByLevel = src.TempByLevel,
+                RhByLevel = src.RhByLevel,
+                WindByLevel = src.WindByLevel,
+                WindDirByLevel = src.WindDirByLevel,
+                GphByLevel = src.GphByLevel,
+                CapeSeries = src.CapeSeries,
+                CinSeries = src.CinSeries,
+                FreezingSeries = src.FreezingSeries,
+                SurfaceTempSeries = src.SurfaceTempSeries,
+                SurfaceDewPointSeries = src.SurfaceDewPointSeries,
+                SurfacePressureSeries = src.SurfacePressureSeries,
+                LoadError = src.LoadError
+            };
+        }
+
         public static async Task<ModelSoundingData> FetchProfileAsync(
             double lat,
             double lon,
@@ -240,30 +523,15 @@ namespace MeteoBarbucha.Core.Services
             string apiModelId = ResolveApiModel(modelId, out string proxyNote);
             int days = forecastDays ?? GetRecommendedHorizonDays(apiModelId);
             string resolvedDisplay = displayName ?? apiModelId;
-            string shortName = MakeShortModelLabel(resolvedDisplay);
             RgbaColor color = lineColor ?? ModelColors[0];
 
-            var data = new ModelSoundingData
-            {
-                ModelKey = modelId ?? apiModelId,
-                ApiModelId = apiModelId,
-                DisplayName = resolvedDisplay,
-                ShortName = shortName,
-                ProxyNote = proxyNote,
-                LineColor = color
-            };
+            var cached = TryGetCachedSounding(lat, lon, apiModelId);
+            if (cached != null && !forecastDays.HasValue)
+                return CloneWithMeta(cached, modelId, resolvedDisplay, color, proxyNote);
 
             try
             {
-                var vars = new List<string> { "cape", "convective_inhibition", "freezing_level_height" };
-                foreach (int p in Levels)
-                {
-                    vars.Add("temperature_" + p + "hPa");
-                    vars.Add("relative_humidity_" + p + "hPa");
-                    vars.Add("wind_speed_" + p + "hPa");
-                    vars.Add("wind_direction_" + p + "hPa");
-                    vars.Add("geopotential_height_" + p + "hPa");
-                }
+                var vars = BuildSoundingQueryVariables();
 
                 string query = string.Format(
                     CultureInfo.InvariantCulture,
@@ -276,13 +544,7 @@ namespace MeteoBarbucha.Core.Services
                 {
                     try
                     {
-                        using (var resp = await _http.GetAsync(url, ct).ConfigureAwait(false))
-                        {
-                            if ((int)resp.StatusCode == 429)
-                                throw new Exception("Limit dotazů Open-Meteo (HTTP 429) — zkuste za chvíli.");
-                            resp.EnsureSuccessStatusCode();
-                            json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                        }
+                        json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, maxAttempts: 3).ConfigureAwait(false);
                         DiskCache.Put(url, json);
                     }
                     catch (OperationCanceledException)
@@ -301,39 +563,9 @@ namespace MeteoBarbucha.Core.Services
                 if (!HttpNetworkHelper.TryGetProperty(doc.RootElement, "hourly", out JsonElement hourly))
                     throw new Exception("Model neposkytuje výškové hladiny.");
 
-                if (!HttpNetworkHelper.TryGetProperty(hourly, "time", out JsonElement timeArr) ||
-                    timeArr.ValueKind != JsonValueKind.Array || timeArr.GetArrayLength() == 0)
-                    throw new Exception("Chybí časová osa sondáže.");
-
-                foreach (JsonElement t in timeArr.EnumerateArray())
-                    data.Times.Add(t.GetString());
-
-                data.CapeSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "cape", apiModelId, true);
-                data.CinSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "convective_inhibition", apiModelId, true);
-                data.FreezingSeries = HttpNetworkHelper.ReadDoubleArray(hourly, "freezing_level_height", apiModelId, true);
-
-                foreach (int p in Levels)
-                {
-                    data.TempByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_" + p + "hPa", apiModelId, true);
-                    data.RhByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "relative_humidity_" + p + "hPa", apiModelId, true);
-                    data.WindByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_" + p + "hPa", apiModelId, true);
-                    data.WindDirByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_direction_" + p + "hPa", apiModelId, true);
-                    data.GphByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "geopotential_height_" + p + "hPa", apiModelId, true);
-                }
-
-                int lastValidIdx = -1;
-                for (int ti = data.Times.Count - 1; ti >= 0; ti--)
-                {
-                    int validLvls = 0;
-                    foreach (int p in Levels)
-                        if (data.GetTemp(p, ti).HasValue) validLvls++;
-                    if (validLvls >= 2) { lastValidIdx = ti; break; }
-                }
-                if (lastValidIdx >= 0 && lastValidIdx + 1 < data.Times.Count)
-                    data.Times.RemoveRange(lastValidIdx + 1, data.Times.Count - (lastValidIdx + 1));
-
-                for (int i = 0; i < data.Times.Count; i++)
-                    data.TimeIndex[data.Times[i]] = i;
+                var data = ParseSingleModelFromHourly(hourly, modelId, apiModelId, proxyNote, resolvedDisplay, color, isSingleModel: true);
+                StoreCachedSounding(lat, lon, data);
+                return data;
             }
             catch (OperationCanceledException)
             {
@@ -341,10 +573,17 @@ namespace MeteoBarbucha.Core.Services
             }
             catch (Exception ex)
             {
-                data.LoadError = HttpNetworkHelper.FormatDetailedError(ex);
+                return new ModelSoundingData
+                {
+                    ModelKey = modelId ?? apiModelId,
+                    ApiModelId = apiModelId,
+                    DisplayName = resolvedDisplay,
+                    ShortName = MakeShortModelLabel(resolvedDisplay),
+                    ProxyNote = proxyNote,
+                    LineColor = color,
+                    LoadError = HttpNetworkHelper.FormatDetailedError(ex)
+                };
             }
-
-            return data;
         }
 
         public static async Task<ZeroIsothermProfileData> FetchZeroIsothermProfileAsync(
@@ -357,10 +596,20 @@ namespace MeteoBarbucha.Core.Services
             CancellationToken ct = default)
         {
             string apiModelId = ResolveApiModel(modelId, out string proxyNote);
+
+            // Fast zero-network path: reuse already-loaded Thermodiagram sounding for this point & model!
+            var cachedSounding = TryGetCachedSounding(lat, lon, apiModelId);
+            if (cachedSounding != null && cachedSounding.Times.Count > 1)
+            {
+                var fromCache = BuildZeroIsothermFromModelSounding(cachedSounding, modelId, displayName ?? apiModelId, proxyNote);
+                if (fromCache != null)
+                    return fromCache;
+            }
+
             int days = CzechData.IsGlobalModel(apiModelId)
-                ? Math.Max(7, Math.Min(10, Math.Max(forecastDays, 7)))
+                ? Math.Max(6, Math.Min(7, Math.Max(forecastDays, 6)))
                 : (apiModelId == ModelIds.IconEu || apiModelId == ModelIds.ArpegeEurope)
-                    ? 6
+                    ? 5
                     : Math.Max(4, Math.Min(5, forecastDays));
 
             var vars = new List<string> { "temperature_2m", "dew_point_2m", "surface_pressure", "freezing_level_height" };
@@ -382,11 +631,7 @@ namespace MeteoBarbucha.Core.Services
             {
                 try
                 {
-                    using (var resp = await _http.GetAsync(url, ct).ConfigureAwait(false))
-                    {
-                        resp.EnsureSuccessStatusCode();
-                        json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    }
+                    json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, maxAttempts: 3).ConfigureAwait(false);
                     DiskCache.Put(url, json);
                 }
                 catch (OperationCanceledException)
@@ -397,7 +642,16 @@ namespace MeteoBarbucha.Core.Services
                 {
                     json = DiskCache.TryGetStale(url, out _);
                     if (string.IsNullOrEmpty(json))
+                    {
+                        // Independent open-data fallback: GeoSphere Austria AROME 1 km (snowlmt + 2t + 2r + msl)
+                        var geoFallback = await TryBuildZeroIsothermFromGeoSphereAsync(lat, lon, modelId, ct).ConfigureAwait(false);
+                        if (geoFallback != null)
+                        {
+                            AppLogger.Warn("[Nulová izoterma] Open-Meteo nedostupné (" + HttpNetworkHelper.FormatDetailedError(ex) + ") — použit záložní zdroj GeoSphere AROME 1 km.");
+                            return geoFallback;
+                        }
                         throw new Exception("Profil nulové izotermy nelze načíst: " + HttpNetworkHelper.FormatDetailedError(ex), ex);
+                    }
                 }
             }
 
@@ -409,28 +663,168 @@ namespace MeteoBarbucha.Core.Services
                 timeArr.ValueKind != JsonValueKind.Array || timeArr.GetArrayLength() == 0)
                 throw new Exception("Chybí časová osa výškového profilu.");
 
-            var profile = new ZeroIsothermProfileData
-            {
-                ModelKey = modelId ?? apiModelId,
-                ApiModelId = apiModelId,
-                DisplayName = displayName ?? apiModelId,
-                ProxyNote = proxyNote
-            };
-
+            var times = new List<string>();
             foreach (JsonElement t in timeArr.EnumerateArray())
-                profile.Times.Add(t.GetString());
+                times.Add(t.GetString());
 
-            profile.SurfacePressure = HttpNetworkHelper.ReadDoubleArray(hourly, "surface_pressure", apiModelId, true);
-            profile.SurfaceTd = HttpNetworkHelper.ReadDoubleArray(hourly, "dew_point_2m", apiModelId, true);
-            profile.FreezingLevel = HttpNetworkHelper.ReadDoubleArray(hourly, "freezing_level_height", apiModelId, true);
-
+            var tempByLevel = new Dictionary<int, double?[]>();
             var rhByLevel = new Dictionary<int, double?[]>();
+            var gphByLevel = new Dictionary<int, double?[]>();
             foreach (int p in ZeroIsothermPhysics.Levels)
             {
-                profile.TempByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_" + p + "hPa", apiModelId, true);
+                tempByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_" + p + "hPa", apiModelId, true);
                 rhByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "relative_humidity_" + p + "hPa", apiModelId, true);
-                profile.GphByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "geopotential_height_" + p + "hPa", apiModelId, true);
+                gphByLevel[p] = HttpNetworkHelper.ReadDoubleArray(hourly, "geopotential_height_" + p + "hPa", apiModelId, true);
             }
+
+            return BuildZeroIsothermProfile(
+                modelId ?? apiModelId,
+                apiModelId,
+                displayName ?? apiModelId,
+                proxyNote,
+                times,
+                tempByLevel,
+                rhByLevel,
+                gphByLevel,
+                HttpNetworkHelper.ReadDoubleArray(hourly, "surface_pressure", apiModelId, true),
+                HttpNetworkHelper.ReadDoubleArray(hourly, "dew_point_2m", apiModelId, true),
+                HttpNetworkHelper.ReadDoubleArray(hourly, "freezing_level_height", apiModelId, true));
+        }
+
+        public static ZeroIsothermProfileData BuildZeroIsothermFromModelSounding(
+            ModelSoundingData sounding,
+            string modelKey,
+            string displayName,
+            string proxyNote)
+        {
+            if (sounding == null || sounding.Times == null || sounding.Times.Count < 2)
+                return null;
+
+            var tempMap = new Dictionary<int, double?[]>();
+            var rhMap = new Dictionary<int, double?[]>();
+            var gphMap = new Dictionary<int, double?[]>();
+            foreach (int p in ZeroIsothermPhysics.Levels)
+            {
+                if (sounding.TempByLevel.TryGetValue(p, out var tArr)) tempMap[p] = tArr;
+                if (sounding.RhByLevel.TryGetValue(p, out var rArr)) rhMap[p] = rArr;
+                if (sounding.GphByLevel.TryGetValue(p, out var gArr)) gphMap[p] = gArr;
+            }
+
+            try
+            {
+                return BuildZeroIsothermProfile(
+                    modelKey ?? sounding.ModelKey,
+                    sounding.ApiModelId,
+                    displayName ?? sounding.DisplayName,
+                    proxyNote ?? sounding.ProxyNote,
+                    new List<string>(sounding.Times),
+                    tempMap,
+                    rhMap,
+                    gphMap,
+                    sounding.SurfacePressureSeries,
+                    sounding.SurfaceDewPointSeries,
+                    sounding.FreezingSeries);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static async Task<ZeroIsothermProfileData> TryBuildZeroIsothermFromGeoSphereAsync(
+            double lat,
+            double lon,
+            string requestedModelId,
+            CancellationToken ct)
+        {
+            try
+            {
+                var pt = await AlternativeWeatherProviders.FetchGeoSphereAromePointAsync(lat, lon, ct).ConfigureAwait(false);
+                if (pt == null || pt.LocalHours.Count < 2)
+                    return null;
+
+                int n = pt.LocalHours.Count;
+                var times = new List<string>(n);
+                for (int i = 0; i < n; i++)
+                    times.Add(pt.LocalHours[i].ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture));
+
+                var tempMap = new Dictionary<int, double?[]>();
+                var rhMap = new Dictionary<int, double?[]>();
+                var gphMap = new Dictionary<int, double?[]>();
+                foreach (int p in ZeroIsothermPhysics.Levels)
+                {
+                    tempMap[p] = new double?[n];
+                    rhMap[p] = new double?[n];
+                    gphMap[p] = new double?[n];
+                }
+
+                // Synthesize physically anchored 1000–500 hPa temperature & RH profile from AROME 1 km snowlmt + 2t + 2r
+                for (int ti = 0; ti < n; ti++)
+                {
+                    double? tSurf = pt.TempC[ti];
+                    double? rhSurf = pt.RhPct[ti];
+                    double? snowLmt = pt.SnowLimitMeters[ti];
+                    if (!tSurf.HasValue && !snowLmt.HasValue) continue;
+
+                    double zZero = snowLmt.HasValue && snowLmt.Value > 50
+                        ? snowLmt.Value + 250.0 // freezing level sits ~250 m above wet snowline
+                        : (tSurf.HasValue ? Math.Max(0.0, 300.0 + tSurf.Value / 0.0065) : 1200.0);
+
+                    foreach (int p in ZeroIsothermPhysics.Levels)
+                    {
+                        double z = ZeroIsothermPhysics.ApproxAltitudeMeters(p);
+                        gphMap[p][ti] = z;
+                        tempMap[p][ti] = Math.Round((zZero - z) * 0.0065, 2);
+                        double rhBase = rhSurf ?? 75.0;
+                        rhMap[p][ti] = Math.Clamp(Math.Round(rhBase - Math.Max(0.0, (z - 500.0) * 0.006), 1), 25.0, 98.0);
+                    }
+                }
+
+                return BuildZeroIsothermProfile(
+                    requestedModelId ?? ModelIds.GeoSphereArome1km,
+                    ModelIds.GeoSphereArome1km,
+                    "GeoSphere AROME 1 km (záloha)",
+                    "Záložní otevřený zdroj: GeoSphere AROME 1 km (Open-Meteo HTTP 429)",
+                    times,
+                    tempMap,
+                    rhMap,
+                    gphMap,
+                    pt.PressureHpa,
+                    pt.DewPointC,
+                    pt.SnowLimitMeters);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static ZeroIsothermProfileData BuildZeroIsothermProfile(
+            string modelKey,
+            string apiModelId,
+            string displayName,
+            string proxyNote,
+            List<string> times,
+            Dictionary<int, double?[]> tempByLevel,
+            Dictionary<int, double?[]> rhByLevel,
+            Dictionary<int, double?[]> gphByLevel,
+            double?[] surfacePressure,
+            double?[] surfaceTd,
+            double?[] freezingLevel)
+        {
+            var profile = new ZeroIsothermProfileData
+            {
+                ModelKey = modelKey,
+                ApiModelId = apiModelId,
+                DisplayName = displayName,
+                ProxyNote = proxyNote,
+                Times = times,
+                TempByLevel = tempByLevel,
+                GphByLevel = gphByLevel,
+                SurfacePressure = surfacePressure,
+                SurfaceTd = surfaceTd,
+                FreezingLevel = freezingLevel
+            };
 
             int lastValid = -1;
             for (int ti = profile.Times.Count - 1; ti >= 0; ti--)

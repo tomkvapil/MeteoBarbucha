@@ -99,6 +99,9 @@ namespace MeteoBarbucha.Desktop.Controls
         public static readonly StyledProperty<bool> IsZoomPanEnabledProperty =
             AvaloniaProperty.Register<SkiaViewportControl, bool>(nameof(IsZoomPanEnabled), true);
 
+        public static readonly StyledProperty<bool> RequireCtrlForWheelZoomProperty =
+            AvaloniaProperty.Register<SkiaViewportControl, bool>(nameof(RequireCtrlForWheelZoom), false);
+
         public static readonly StyledProperty<GeoPoint?> HoverWorldCoordinateProperty =
             AvaloniaProperty.Register<SkiaViewportControl, GeoPoint?>(nameof(HoverWorldCoordinate), null);
 
@@ -110,6 +113,7 @@ namespace MeteoBarbucha.Desktop.Controls
 
         private readonly object _renderLock = new object();
         private SKBitmap _bitmap;
+        private SKImage _cachedImage;
         private bool _ownsBitmap;
         private Action<SKCanvas, SKRect, SkiaViewportState> _renderCallback;
         private Func<Point, Size, SkiaViewportState, GeoPoint?> _screenToWorldConverter;
@@ -147,6 +151,16 @@ namespace MeteoBarbucha.Desktop.Controls
         {
             get => GetValue(IsZoomPanEnabledProperty);
             set => SetValue(IsZoomPanEnabledProperty, value);
+        }
+
+        /// <summary>
+        /// When true (used inside vertical ScrollViewers such as Synoptic Evropa), plain mouse wheel
+        /// scrolls the parent ScrollViewer smoothly while Ctrl+Wheel zooms the chart.
+        /// </summary>
+        public bool RequireCtrlForWheelZoom
+        {
+            get => GetValue(RequireCtrlForWheelZoomProperty);
+            set => SetValue(RequireCtrlForWheelZoomProperty, value);
         }
 
         public GeoPoint? HoverWorldCoordinate
@@ -234,22 +248,39 @@ namespace MeteoBarbucha.Desktop.Controls
         public void SetBitmap(SKBitmap bitmap, bool takeOwnership = false)
         {
             SKBitmap oldOwned = null;
+            SKImage oldImage = null;
+            SKImage newImage = null;
+            bool valid = IsBitmapValid(bitmap);
+            if (valid)
+            {
+                try { newImage = SKImage.FromBitmap(bitmap); }
+                catch { newImage = null; }
+            }
+
             lock (_renderLock)
             {
                 if (_disposed)
                 {
-                    if (takeOwnership && IsBitmapValid(bitmap))
+                    if (newImage != null)
+                        try { newImage.Dispose(); } catch { }
+                    if (takeOwnership && valid)
                         bitmap.Dispose();
                     return;
                 }
 
                 if (_ownsBitmap && _bitmap != null && !ReferenceEquals(_bitmap, bitmap))
                     oldOwned = _bitmap;
+                oldImage = _cachedImage;
 
-                _bitmap = IsBitmapValid(bitmap) ? bitmap : null;
+                _bitmap = valid ? bitmap : null;
+                _cachedImage = newImage;
                 _ownsBitmap = _bitmap != null && takeOwnership;
             }
 
+            if (oldImage != null)
+            {
+                try { oldImage.Dispose(); } catch { }
+            }
             if (oldOwned != null)
             {
                 try { oldOwned.Dispose(); } catch { }
@@ -400,6 +431,11 @@ namespace MeteoBarbucha.Desktop.Controls
         {
             base.OnPointerWheelChanged(e);
             if (!IsZoomPanEnabled)
+                return;
+
+            // Inside vertical ScrollViewers (e.g. Synoptic 6-chart grid), let plain wheel scroll the page
+            // smoothly and reserve Ctrl+Wheel for zooming individual maps.
+            if (RequireCtrlForWheelZoom && !e.KeyModifiers.HasFlag(KeyModifiers.Control))
                 return;
 
             double deltaY = e.Delta.Y;
@@ -562,13 +598,22 @@ namespace MeteoBarbucha.Desktop.Controls
                     // progressively add district/ORP layers at higher zoom levels without pixelation.
                     _renderCallback(canvas, rect, state);
                 }
+                else if (_cachedImage != null)
+                {
+                    canvas.Translate((float)state.PanX, (float)state.PanY);
+                    canvas.Scale((float)state.ZoomLevel, (float)state.ZoomLevel);
+
+                    SKRect dest = ComputeAspectFitRect(_cachedImage.Width, _cachedImage.Height, rect);
+                    var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
+                    canvas.DrawImage(_cachedImage, dest, sampling);
+                }
                 else if (IsBitmapValid(_bitmap))
                 {
                     canvas.Translate((float)state.PanX, (float)state.PanY);
                     canvas.Scale((float)state.ZoomLevel, (float)state.ZoomLevel);
 
                     SKRect dest = ComputeAspectFitRect(_bitmap.Width, _bitmap.Height, rect);
-                    var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+                    var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
                     using (var image = SKImage.FromBitmap(_bitmap))
                     {
                         if (image != null)
@@ -615,9 +660,18 @@ namespace MeteoBarbucha.Desktop.Controls
             _isDragging = false;
         }
 
+        /// <summary>
+        /// Renders the current viewport content directly into an external SKCanvas (used by benchmarks/tests).
+        /// </summary>
+        public void RenderFrameForTest(SKCanvas canvas, SKRect rect)
+        {
+            RenderIntoSkia(canvas, rect, BuildState(null, null));
+        }
+
         public void Dispose()
         {
             SKBitmap toDispose = null;
+            SKImage imageToDispose = null;
             lock (_renderLock)
             {
                 if (_disposed)
@@ -626,10 +680,16 @@ namespace MeteoBarbucha.Desktop.Controls
                 _renderCallback = null;
                 if (_ownsBitmap && _bitmap != null)
                     toDispose = _bitmap;
+                imageToDispose = _cachedImage;
+                _cachedImage = null;
                 _bitmap = null;
                 _ownsBitmap = false;
             }
 
+            if (imageToDispose != null)
+            {
+                try { imageToDispose.Dispose(); } catch { }
+            }
             if (toDispose != null)
             {
                 try { toDispose.Dispose(); } catch { }

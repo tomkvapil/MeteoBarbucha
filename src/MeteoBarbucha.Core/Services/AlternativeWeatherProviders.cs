@@ -16,6 +16,25 @@ namespace MeteoBarbucha.Core.Services
     {
         public const string MetNoId = ModelIds.MetNo;
         public const string BrightSkyId = ModelIds.BrightSky;
+        public const string GeoSphereAromeId = ModelIds.GeoSphereArome1km;
+
+        private const string GeoSphereAromeBaseUrl =
+            "https://dataset.api.hub.geosphere.at/v1/timeseries/forecast/nwp-v2-1h-1km";
+        private const string GeoSphereAromeParams =
+            "2t,2r,tp,sf,10u,10v,10fg,tcc,cape,snowlmt,sund,ssrd,sy,msl";
+
+        public sealed class GeoSpherePointSeries
+        {
+            public string RunLabel { get; set; }
+            public DateTime? RunUtc { get; set; }
+            public List<DateTime> LocalHours { get; set; } = new List<DateTime>();
+            public double?[] TempC { get; set; }
+            public double?[] RhPct { get; set; }
+            public double?[] DewPointC { get; set; }
+            public double?[] PressureHpa { get; set; }
+            public double?[] SnowLimitMeters { get; set; }
+            public double?[] CapeJkg { get; set; }
+        }
 
         private static readonly HttpClient _http = HttpNetworkHelper.CreateHttpClient(
             TimeSpan.FromSeconds(25),
@@ -36,6 +55,9 @@ namespace MeteoBarbucha.Core.Services
             public double? SnowCm;
             public double? SolarWm2;
             public double? WmoCode;
+            public double? CapeJkg;
+            public double? FreezingLevelMeters;
+            public double? PressureHpa;
         }
 
         private class SamplePoint
@@ -55,7 +77,7 @@ namespace MeteoBarbucha.Core.Services
             var list = new List<WeatherModelInfo>();
             foreach (var m in CzechData.AvailableModels)
             {
-                if (m.Id == MetNoId || m.Id == BrightSkyId)
+                if (m.Id == GeoSphereAromeId || m.Id == MetNoId || m.Id == BrightSkyId)
                     list.Add(m);
             }
             return list;
@@ -63,6 +85,25 @@ namespace MeteoBarbucha.Core.Services
 
         public static string GetDerivedParameterNote(string modelId, CzechWeatherParameter param)
         {
+            if (modelId == GeoSphereAromeId)
+            {
+                switch (param)
+                {
+                    case CzechWeatherParameter.FreezingLevelHeight:
+                        return "GeoSphere AROME 1 km (snowlmt)";
+                    case CzechWeatherParameter.DewPoint2m:
+                        return "odvozeno z 2t a 2r (AROME 1 km)";
+                    case CzechWeatherParameter.SignificantWeather:
+                        return "převod ze symbolů GeoSphere";
+                    case CzechWeatherParameter.UtciMax:
+                    case CzechWeatherParameter.UtciMin:
+                        return "vypočteno z 2t, 2r, větru a ssrd";
+                    case CzechWeatherParameter.WinterRoadIndex:
+                        return "odvozeno z AROME 1 km";
+                    default:
+                        return "přímé OpenData GeoSphere AT";
+                }
+            }
             switch (param)
             {
                 case CzechWeatherParameter.Snowfall:
@@ -143,9 +184,12 @@ namespace MeteoBarbucha.Core.Services
             {
                 ct.ThrowIfCancellationRequested();
 
-                if (paramInfo.Parameter == CzechWeatherParameter.Temperature850hPa ||
-                    paramInfo.Parameter == CzechWeatherParameter.Cape ||
-                    paramInfo.Parameter == CzechWeatherParameter.FreezingLevelHeight)
+                bool unsupported = paramInfo.Parameter == CzechWeatherParameter.Temperature850hPa ||
+                    (model.Id != GeoSphereAromeId &&
+                     (paramInfo.Parameter == CzechWeatherParameter.Cape ||
+                      paramInfo.Parameter == CzechWeatherParameter.FreezingLevelHeight));
+
+                if (unsupported)
                 {
                     EnsureModelAdded(result, model);
                     foreach (var r in CzechData.Regions)
@@ -181,89 +225,155 @@ namespace MeteoBarbucha.Core.Services
                 log?.Invoke("Načítám " + model.DisplayName + " (" + totalPts + " bodů ČR)...");
                 progress?.Invoke(0, totalPts, "Stahuji " + model.DisplayName + ": 0 / " + totalPts + " bodů...");
 
-                foreach (var sp in samples)
+                if (model.Id == GeoSphereAromeId)
                 {
-                    var sample = sp;
-                    tasks.Add(Task.Run(async () =>
+                    // GeoSphere Austria nwp-v2-1h-1km supports multi-point batching (~24 pts per GET in ~1.4s!)
+                    const int batchSize = 24;
+                    for (int offset = 0; offset < samples.Count; offset += batchSize)
                     {
-                        await sem.WaitAsync(ct).ConfigureAwait(false);
-                        try
+                        ct.ThrowIfCancellationRequested();
+                        int count = Math.Min(batchSize, samples.Count - offset);
+                        var chunk = samples.GetRange(offset, count);
+                        var urlSb = new System.Text.StringBuilder(GeoSphereAromeBaseUrl);
+                        urlSb.Append("?parameters=").Append(GeoSphereAromeParams);
+                        foreach (var sp in chunk)
                         {
-                            string url;
-                            if (model.Id == MetNoId)
-                            {
-                                url = string.Format(
-                                    CultureInfo.InvariantCulture,
-                                    "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat={0:0.0000}&lon={1:0.0000}",
-                                    sample.Latitude, sample.Longitude);
-                            }
-                            else
-                            {
-                                url = string.Format(
-                                    CultureInfo.InvariantCulture,
-                                    "https://api.brightsky.dev/weather?lat={0:0.0000}&lon={1:0.0000}&date={2}&last_date={3}",
-                                    sample.Latitude, sample.Longitude, bsStartDate, bsLastDate);
-                            }
+                            urlSb.Append(string.Format(
+                                CultureInfo.InvariantCulture,
+                                "&lat_lon={0:0.0000},{1:0.0000}",
+                                sp.Latitude, sp.Longitude));
+                        }
+                        string batchUrl = urlSb.ToString();
 
-                            string json = DiskCache.TryGet(url);
+                        string json = DiskCache.TryGet(batchUrl);
+                        if (!string.IsNullOrEmpty(json))
+                        {
+                            cacheHits += count;
+                        }
+                        else
+                        {
+                            json = await FetchStringSafeAsync(batchUrl, ct).ConfigureAwait(false);
                             if (!string.IsNullOrEmpty(json))
                             {
-                                Interlocked.Increment(ref cacheHits);
+                                DiskCache.Put(batchUrl, json);
+                                netCalls++;
                             }
                             else
                             {
-                                json = await FetchStringSafeAsync(url, ct).ConfigureAwait(false);
-                                if (!string.IsNullOrEmpty(json))
+                                string staleJson = DiskCache.TryGetStale(batchUrl, out DateTime staleAt);
+                                if (!string.IsNullOrEmpty(staleJson))
                                 {
-                                    DiskCache.Put(url, json);
-                                    Interlocked.Increment(ref netCalls);
+                                    json = staleJson;
+                                    offlineHits += count;
+                                    if (staleAt < oldestOffline) oldestOffline = staleAt;
+                                }
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(json))
+                        {
+                            var parsedList = ParseGeoSphereAromeBatchJson(json, out string extractedRun, out DateTime? extractedUtc);
+                            if (runTimeStr == null && !string.IsNullOrEmpty(extractedRun))
+                            {
+                                runTimeStr = extractedRun;
+                                runTimeUtc = extractedUtc;
+                            }
+                            for (int bi = 0; bi < chunk.Count && bi < parsedList.Count; bi++)
+                            {
+                                chunk[bi].RecordsByModel[model.Id] = parsedList[bi];
+                            }
+                        }
+
+                        completedPts += count;
+                        progress?.Invoke(completedPts, totalPts, "Stahuji " + model.DisplayName + ": " + completedPts + " / " + totalPts + " bodů...");
+                    }
+                }
+                else
+                {
+                    foreach (var sp in samples)
+                    {
+                        var sample = sp;
+                        tasks.Add(Task.Run(async () =>
+                        {
+                            await sem.WaitAsync(ct).ConfigureAwait(false);
+                            try
+                            {
+                                string url;
+                                if (model.Id == MetNoId)
+                                {
+                                    url = string.Format(
+                                        CultureInfo.InvariantCulture,
+                                        "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat={0:0.0000}&lon={1:0.0000}",
+                                        sample.Latitude, sample.Longitude);
                                 }
                                 else
                                 {
-                                    string staleJson = DiskCache.TryGetStale(url, out DateTime staleAt);
-                                    if (!string.IsNullOrEmpty(staleJson))
+                                    url = string.Format(
+                                        CultureInfo.InvariantCulture,
+                                        "https://api.brightsky.dev/weather?lat={0:0.0000}&lon={1:0.0000}&date={2}&last_date={3}",
+                                        sample.Latitude, sample.Longitude, bsStartDate, bsLastDate);
+                                }
+
+                                string json = DiskCache.TryGet(url);
+                                if (!string.IsNullOrEmpty(json))
+                                {
+                                    Interlocked.Increment(ref cacheHits);
+                                }
+                                else
+                                {
+                                    json = await FetchStringSafeAsync(url, ct).ConfigureAwait(false);
+                                    if (!string.IsNullOrEmpty(json))
                                     {
-                                        json = staleJson;
-                                        Interlocked.Increment(ref offlineHits);
-                                        lock (runLock)
+                                        DiskCache.Put(url, json);
+                                        Interlocked.Increment(ref netCalls);
+                                    }
+                                    else
+                                    {
+                                        string staleJson = DiskCache.TryGetStale(url, out DateTime staleAt);
+                                        if (!string.IsNullOrEmpty(staleJson))
                                         {
-                                            if (staleAt < oldestOffline)
-                                                oldestOffline = staleAt;
+                                            json = staleJson;
+                                            Interlocked.Increment(ref offlineHits);
+                                            lock (runLock)
+                                            {
+                                                if (staleAt < oldestOffline)
+                                                    oldestOffline = staleAt;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (!string.IsNullOrEmpty(json))
+                                {
+                                    string extractedRun;
+                                    DateTime? extractedUtc;
+                                    List<HourlyRecord> recs = model.Id == MetNoId
+                                        ? ParseMetNoJson(json, sample.Latitude, sample.Longitude, out extractedRun, out extractedUtc)
+                                        : ParseBrightSkyJson(json, sample.Latitude, sample.Longitude, out extractedRun, out extractedUtc);
+
+                                    lock (runLock)
+                                    {
+                                        sample.RecordsByModel[model.Id] = recs;
+                                        if (runTimeStr == null && !string.IsNullOrEmpty(extractedRun))
+                                        {
+                                            runTimeStr = extractedRun;
+                                            runTimeUtc = extractedUtc;
                                         }
                                     }
                                 }
                             }
-
-                            if (!string.IsNullOrEmpty(json))
+                            finally
                             {
-                                string extractedRun;
-                                DateTime? extractedUtc;
-                                List<HourlyRecord> recs = model.Id == MetNoId
-                                    ? ParseMetNoJson(json, sample.Latitude, sample.Longitude, out extractedRun, out extractedUtc)
-                                    : ParseBrightSkyJson(json, sample.Latitude, sample.Longitude, out extractedRun, out extractedUtc);
-
-                                lock (runLock)
-                                {
-                                    sample.RecordsByModel[model.Id] = recs;
-                                    if (runTimeStr == null && !string.IsNullOrEmpty(extractedRun))
-                                    {
-                                        runTimeStr = extractedRun;
-                                        runTimeUtc = extractedUtc;
-                                    }
-                                }
+                                int done = Interlocked.Increment(ref completedPts);
+                                if (progress != null && (done % 4 == 0 || done == totalPts))
+                                    progress(done, totalPts, "Stahuji " + model.DisplayName + ": " + done + " / " + totalPts + " bodů...");
+                                sem.Release();
                             }
-                        }
-                        finally
-                        {
-                            int done = Interlocked.Increment(ref completedPts);
-                            if (progress != null && (done % 4 == 0 || done == totalPts))
-                                progress(done, totalPts, "Stahuji " + model.DisplayName + ": " + done + " / " + totalPts + " bodů...");
-                            sem.Release();
-                        }
-                    }, ct));
-                }
+                        }, ct));
+                    }
 
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                    await Task.WhenAll(tasks).ConfigureAwait(false);
+                }
 
                 int validSamples = 0;
                 bool isWindParam = (paramInfo.Parameter == CzechWeatherParameter.WindSpeed10m ||
@@ -542,6 +652,8 @@ namespace MeteoBarbucha.Core.Services
                 case CzechWeatherParameter.SunshineDuration: return r.SunshinePctOfHour;
                 case CzechWeatherParameter.WindGusts10m: return r.GustKmh ?? r.WindKmh;
                 case CzechWeatherParameter.WindSpeed10m: return r.WindKmh;
+                case CzechWeatherParameter.Cape: return r.CapeJkg;
+                case CzechWeatherParameter.FreezingLevelHeight: return r.FreezingLevelMeters;
                 case CzechWeatherParameter.SignificantWeather: return r.WmoCode;
                 case CzechWeatherParameter.UtciMax:
                 case CzechWeatherParameter.UtciMin:
@@ -986,6 +1098,240 @@ namespace MeteoBarbucha.Core.Services
                 }
             }
 
+            if (!cloudPct.HasValue) return 1;
+            if (cloudPct.Value < 15) return 0;
+            if (cloudPct.Value < 55) return 1;
+            if (cloudPct.Value < 85) return 2;
+            return 3;
+        }
+
+        /// <summary>
+        /// Fetches a single-point hourly series directly from GeoSphere Austria AROME 1 km OpenData
+        /// (zero load on Open-Meteo; used both as direct provider and as 429 fallback for Zero Isotherm).
+        /// </summary>
+        public static async Task<GeoSpherePointSeries> FetchGeoSphereAromePointAsync(
+            double lat,
+            double lon,
+            CancellationToken ct = default)
+        {
+            string url = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}?parameters={1}&lat_lon={2:0.0000},{3:0.0000}",
+                GeoSphereAromeBaseUrl, GeoSphereAromeParams, lat, lon);
+
+            string json = DiskCache.TryGet(url);
+            if (string.IsNullOrEmpty(json))
+            {
+                json = await FetchStringSafeAsync(url, ct).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(json))
+                    DiskCache.Put(url, json);
+                else
+                    json = DiskCache.TryGetStale(url, out _);
+            }
+            if (string.IsNullOrEmpty(json))
+                return null;
+
+            var batch = ParseGeoSphereAromeBatchJson(json, out string runLbl, out DateTime? runUtc);
+            if (batch == null || batch.Count == 0 || batch[0].Count == 0)
+                return null;
+
+            var recs = batch[0];
+            int n = recs.Count;
+            var res = new GeoSpherePointSeries
+            {
+                RunLabel = runLbl,
+                RunUtc = runUtc,
+                TempC = new double?[n],
+                RhPct = new double?[n],
+                DewPointC = new double?[n],
+                PressureHpa = new double?[n],
+                SnowLimitMeters = new double?[n],
+                CapeJkg = new double?[n]
+            };
+            for (int i = 0; i < n; i++)
+            {
+                res.LocalHours.Add(recs[i].LocalHour);
+                res.TempC[i] = recs[i].TempC;
+                res.RhPct[i] = recs[i].RhPct;
+                res.DewPointC[i] = recs[i].DewPointC;
+                res.PressureHpa[i] = recs[i].PressureHpa;
+                res.SnowLimitMeters[i] = recs[i].FreezingLevelMeters;
+                res.CapeJkg[i] = recs[i].CapeJkg;
+            }
+            return res;
+        }
+
+        private static List<List<HourlyRecord>> ParseGeoSphereAromeBatchJson(
+            string json,
+            out string runTimeFormatted,
+            out DateTime? runUtc)
+        {
+            runTimeFormatted = null;
+            runUtc = null;
+            var results = new List<List<HourlyRecord>>();
+            if (string.IsNullOrEmpty(json)) return results;
+
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+
+            string refTimeStr = HttpNetworkHelper.GetString(root, "reference_time");
+            if (!string.IsNullOrEmpty(refTimeStr) &&
+                DateTime.TryParse(refTimeStr, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime parsedRunUtc))
+            {
+                runUtc = parsedRunUtc;
+                runTimeFormatted = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0:dd.MM.yyyy HH:mm} ({1:HH}Z)",
+                    parsedRunUtc.ToLocalTime(), parsedRunUtc);
+            }
+
+            if (!HttpNetworkHelper.TryGetProperty(root, "timestamps", out JsonElement tsArr) ||
+                tsArr.ValueKind != JsonValueKind.Array)
+                return results;
+
+            var localHours = new List<DateTime>(tsArr.GetArrayLength());
+            foreach (JsonElement tsEl in tsArr.EnumerateArray())
+            {
+                string ts = tsEl.GetString();
+                if (!string.IsNullOrEmpty(ts) &&
+                    DateTime.TryParse(ts, CultureInfo.InvariantCulture,
+                        DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime utcDt))
+                {
+                    DateTime loc = utcDt.ToLocalTime();
+                    localHours.Add(new DateTime(loc.Year, loc.Month, loc.Day, loc.Hour, 0, 0));
+                }
+                else
+                {
+                    localHours.Add(DateTime.MinValue);
+                }
+            }
+
+            if (!HttpNetworkHelper.TryGetProperty(root, "features", out JsonElement featArr) ||
+                featArr.ValueKind != JsonValueKind.Array)
+                return results;
+
+            foreach (JsonElement feat in featArr.EnumerateArray())
+            {
+                var recs = new List<HourlyRecord>(localHours.Count);
+                if (!HttpNetworkHelper.TryGetProperty(feat, "properties", out JsonElement props) ||
+                    !HttpNetworkHelper.TryGetProperty(props, "parameters", out JsonElement pObj))
+                {
+                    results.Add(recs);
+                    continue;
+                }
+
+                double?[] t2m = ReadGeoSphereParamArray(pObj, "2t");
+                double?[] rh2m = ReadGeoSphereParamArray(pObj, "2r");
+                double?[] tp = ReadGeoSphereParamArray(pObj, "tp");
+                double?[] sf = ReadGeoSphereParamArray(pObj, "sf");
+                double?[] u10 = ReadGeoSphereParamArray(pObj, "10u");
+                double?[] v10 = ReadGeoSphereParamArray(pObj, "10v");
+                double?[] fg10 = ReadGeoSphereParamArray(pObj, "10fg");
+                double?[] tcc = ReadGeoSphereParamArray(pObj, "tcc");
+                double?[] cape = ReadGeoSphereParamArray(pObj, "cape");
+                double?[] snowlmt = ReadGeoSphereParamArray(pObj, "snowlmt");
+                double?[] sund = ReadGeoSphereParamArray(pObj, "sund");
+                double?[] ssrd = ReadGeoSphereParamArray(pObj, "ssrd");
+                double?[] sy = ReadGeoSphereParamArray(pObj, "sy");
+                double?[] msl = ReadGeoSphereParamArray(pObj, "msl");
+
+                for (int i = 0; i < localHours.Count; i++)
+                {
+                    if (localHours[i] == DateTime.MinValue) continue;
+                    double? t = SafeAt(t2m, i);
+                    double? rh = SafeAt(rh2m, i);
+                    double? td = ComputeDewPointC(t, rh);
+
+                    double? u = SafeAt(u10, i);
+                    double? v = SafeAt(v10, i);
+                    double? windKmh = null;
+                    double? windDir = null;
+                    if (u.HasValue && v.HasValue)
+                    {
+                        windKmh = Math.Round(Math.Sqrt(u.Value * u.Value + v.Value * v.Value) * 3.6, 2);
+                        windDir = Math.Round((Math.Atan2(-u.Value, -v.Value) * 180.0 / Math.PI + 360.0) % 360.0, 0);
+                    }
+                    double? gustMs = SafeAt(fg10, i);
+                    double? gustKmh = gustMs.HasValue ? (double?)Math.Round(gustMs.Value * 3.6, 2) : windKmh;
+
+                    double? precip = SafeAt(tp, i);
+                    if (precip.HasValue && precip.Value < 0) precip = 0.0;
+                    double? snowKg = SafeAt(sf, i);
+                    double? snowCm = snowKg.HasValue
+                        ? (double?)Math.Round(Math.Max(0.0, snowKg.Value), 2)
+                        : ComputeSnowCm(precip, t, null);
+
+                    double? sunSec = SafeAt(sund, i);
+                    double? sunPct = sunSec.HasValue
+                        ? (double?)SunshineCalculator.SecondsToHourPct(sunSec.Value)
+                        : null;
+
+                    double? cloud = SafeAt(tcc, i);
+                    double? wmo = MapGeoSphereSymbolToWmo(SafeAt(sy, i), cloud, precip, snowCm);
+                    double? mslPa = SafeAt(msl, i);
+
+                    recs.Add(new HourlyRecord
+                    {
+                        LocalHour = localHours[i],
+                        TempC = t.HasValue ? (double?)Math.Round(t.Value, 2) : null,
+                        RhPct = rh.HasValue ? (double?)Math.Round(rh.Value, 1) : null,
+                        DewPointC = td.HasValue ? (double?)Math.Round(td.Value, 2) : null,
+                        WindKmh = windKmh,
+                        GustKmh = gustKmh,
+                        WindDirDeg = windDir,
+                        CloudPct = cloud.HasValue ? (double?)Math.Round(cloud.Value, 1) : null,
+                        SunshinePctOfHour = sunPct,
+                        PrecipMm = precip.HasValue ? (double?)Math.Round(precip.Value, 2) : null,
+                        SnowCm = snowCm,
+                        SolarWm2 = SafeAt(ssrd, i),
+                        WmoCode = wmo,
+                        CapeJkg = SafeAt(cape, i) is double cVal ? (double?)Math.Round(Math.Max(0.0, cVal), 1) : null,
+                        FreezingLevelMeters = SafeAt(snowlmt, i) is double slVal ? (double?)Math.Round(Math.Max(0.0, slVal), 0) : null,
+                        PressureHpa = mslPa.HasValue ? (double?)Math.Round(mslPa.Value / 100.0, 1) : null
+                    });
+                }
+
+                results.Add(recs);
+            }
+
+            return results;
+        }
+
+        private static double?[] ReadGeoSphereParamArray(JsonElement pObj, string key)
+        {
+            if (!HttpNetworkHelper.TryGetProperty(pObj, key, out JsonElement entry) ||
+                !HttpNetworkHelper.TryGetProperty(entry, "data", out JsonElement arr) ||
+                arr.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var res = new double?[arr.GetArrayLength()];
+            int i = 0;
+            foreach (JsonElement el in arr.EnumerateArray())
+                res[i++] = HttpNetworkHelper.GetNullableDouble(el);
+            return res;
+        }
+
+        private static double? SafeAt(double?[] arr, int idx)
+            => arr != null && idx >= 0 && idx < arr.Length ? arr[idx] : null;
+
+        private static double? MapGeoSphereSymbolToWmo(double? sy, double? cloudPct, double? precipMm, double? snowCm)
+        {
+            if (sy.HasValue)
+            {
+                int code = (int)Math.Round(sy.Value);
+                if (code >= 20) return 95; // thunderstorm
+                if (snowCm.HasValue && snowCm.Value >= 0.1) return 73;
+                if (precipMm.HasValue && precipMm.Value >= 0.2)
+                    return precipMm.Value >= 4.0 ? 65 : precipMm.Value >= 0.8 ? 63 : 61;
+                if (code == 1) return 0;
+                if (code == 2) return 1;
+                if (code == 3) return 2;
+                if (code == 4 || code == 5) return 3;
+                if (code == 6 || code == 7) return 45;
+            }
+            if (snowCm.HasValue && snowCm.Value >= 0.1) return 73;
+            if (precipMm.HasValue && precipMm.Value >= 0.2) return 61;
             if (!cloudPct.HasValue) return 1;
             if (cloudPct.Value < 15) return 0;
             if (cloudPct.Value < 55) return 1;

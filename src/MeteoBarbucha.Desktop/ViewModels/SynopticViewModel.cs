@@ -61,7 +61,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             foreach (var s in SynopticChartsService.SupportedServices)
             {
-                bool on = s.Id == "chmi" || s.Id == "dwd_eu" || s.Id == "ukmo";
+                bool on = s.Id == SynopticChartsService.ChmiId
+                    || s.Id == SynopticChartsService.DwdEuropeId
+                    || s.Id == SynopticChartsService.UkmoId;
                 Services.Add(new SynopticServiceToggle(s, on));
             }
             foreach (var b in SynopticChartsService.BulletinDescriptors)
@@ -184,18 +186,53 @@ namespace MeteoBarbucha.Desktop.ViewModels
             {
                 byte[] bytes = await SynopticChartsService.DownloadChartImageBytesAsync(url, ct).ConfigureAwait(false);
                 if (bytes == null || bytes.Length < 100) return null;
-                var bmp = SKBitmap.Decode(bytes);
-                if (bmp != null)
+                var raw = SKBitmap.Decode(bytes);
+                if (raw != null)
                 {
+                    var bmp = PrepareDisplayBitmap(raw, maxDimension: 1800);
                     lock (_imageCache) _imageCache[url] = bmp;
+                    return bmp;
                 }
-                return bmp;
+                return null;
             }
             catch (Exception ex)
             {
                 AppLogger.Warn("[Synoptika obrázek] " + ex.Message);
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Downscales huge synoptic PNGs (e.g. DWD 3308x2339 = 31 MB uncompressed) once at decode time
+        /// to a crisp max-1800px display bitmap so scrolling 6 simultaneous maps stays smooth at 60+ FPS.
+        /// </summary>
+        public static SKBitmap PrepareDisplayBitmap(SKBitmap raw, int maxDimension = 1800)
+        {
+            if (raw == null || raw.Width <= 0 || raw.Height <= 0)
+                return raw;
+
+            int longest = Math.Max(raw.Width, raw.Height);
+            if (longest <= maxDimension)
+                return raw;
+
+            double scale = (double)maxDimension / longest;
+            int targetW = Math.Max(1, (int)Math.Round(raw.Width * scale));
+            int targetH = Math.Max(1, (int)Math.Round(raw.Height * scale));
+
+            var info = new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Premul);
+            var resized = new SKBitmap(info);
+            using (var canvas = new SKCanvas(resized))
+            using (var srcImg = SKImage.FromBitmap(raw))
+            {
+                canvas.Clear(SKColors.White);
+                if (srcImg != null)
+                {
+                    var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+                    canvas.DrawImage(srcImg, new SKRect(0, 0, targetW, targetH), sampling);
+                }
+            }
+            raw.Dispose();
+            return resized;
         }
 
         public void Dispose()

@@ -70,7 +70,7 @@ namespace MeteoBarbucha.Core.Geo
         public static bool IsOpenMeteoModel(string modelId)
         {
             if (string.IsNullOrEmpty(modelId)) return false;
-            if (modelId == ModelIds.MetNo || modelId == ModelIds.BrightSky)
+            if (modelId == ModelIds.MetNo || modelId == ModelIds.BrightSky || modelId == ModelIds.GeoSphereArome1km)
                 return false;
             if (modelId == ModelIds.ImgwCosmo || modelId.StartsWith("imgw_cosmo", StringComparison.OrdinalIgnoreCase))
                 return false;
@@ -83,6 +83,7 @@ namespace MeteoBarbucha.Core.Geo
         {
             return modelId == ModelIds.AladinCz ||
                    modelId == ModelIds.AladinCe ||
+                   modelId == ModelIds.GeoSphereArome1km ||
                    modelId == ModelIds.ClaefAustria ||
                    modelId == ModelIds.IconD2 ||
                    modelId == ModelIds.IconD2Ruc ||
@@ -93,7 +94,8 @@ namespace MeteoBarbucha.Core.Geo
 
         public static bool IsNeighborCountryModel(string modelId)
         {
-            return modelId == ModelIds.ClaefAustria ||
+            return modelId == ModelIds.GeoSphereArome1km ||
+                   modelId == ModelIds.ClaefAustria ||
                    modelId == ModelIds.AladinCe ||
                    modelId == ModelIds.IconD2 ||
                    modelId == ModelIds.IconD2Ruc ||
@@ -344,7 +346,8 @@ namespace MeteoBarbucha.Core.Geo
             new WeatherModelInfo { Id = ModelIds.UkmoSeamless, DisplayName = "UKMO Seamless", Provider = "Met Office" },
             new WeatherModelInfo { Id = ModelIds.JmaSeamless, DisplayName = "JMA Seamless", Provider = "JMA" },
             new WeatherModelInfo { Id = ModelIds.MetNo, DisplayName = "MET Norway (YR.no / ECMWF)", Provider = "MET Norway" },
-            new WeatherModelInfo { Id = ModelIds.BrightSky, DisplayName = "Bright Sky (DWD Open Data)", Provider = "DWD / BrightSky" }
+            new WeatherModelInfo { Id = ModelIds.BrightSky, DisplayName = "Bright Sky (DWD Open Data)", Provider = "DWD / BrightSky" },
+            new WeatherModelInfo { Id = ModelIds.GeoSphereArome1km, DisplayName = "GeoSphere AROME (1 km přímý)", Provider = "GeoSphere AT OpenData" }
         };
 
         public static readonly GeoPoint[] CzechBorderLatLon = new GeoPoint[]

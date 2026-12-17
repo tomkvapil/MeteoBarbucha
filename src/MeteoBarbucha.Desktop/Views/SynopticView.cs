@@ -13,13 +13,14 @@ namespace MeteoBarbucha.Desktop.Views
     public sealed class SynopticView : UserControl
     {
         private readonly SynopticViewModel _vm;
-        private readonly ContentControl _mapsHost;
+        private readonly ScrollViewer _mapsScroll;
         private readonly Border _bulletinPanel;
         private readonly Button _btnAnalysis;
         private readonly Button _btnForecast;
         private readonly TextBlock _txtBulletinTitle;
         private readonly TextBlock _txtBulletinMeta;
         private readonly TextBox _txtBulletinBody;
+        private string _lastCardsSignature = "";
 
         public SynopticView(SynopticViewModel vm)
         {
@@ -61,8 +62,12 @@ namespace MeteoBarbucha.Desktop.Views
             bar.Child = barGrid;
 
             var body = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(10) };
-            _mapsHost = new ContentControl();
-            body.Children.Add(_mapsHost);
+            _mapsScroll = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            body.Children.Add(_mapsScroll);
 
             // Collapsible right panel with 6 live text bulletins
             var bStack = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*"), RowSpacing = 6 };
@@ -145,34 +150,66 @@ namespace MeteoBarbucha.Desktop.Views
 
             if (_vm.ActiveCards.Count == 0)
             {
-                _mapsHost.Content = new Border
+                if (_lastCardsSignature != "__empty__")
                 {
-                    Classes = { "CockpitCard" },
-                    Padding = new Thickness(18),
-                    Child = new TextBlock { Text = "Synoptické mapy (ČHMÚ, DWD, Met Office, KNMI, Met Éireann) — stiskněte Načíst (F5).", Classes = { "muted" } }
-                };
+                    _lastCardsSignature = "__empty__";
+                    _mapsScroll.Content = new Border
+                    {
+                        Classes = { "CockpitCard" },
+                        Padding = new Thickness(18),
+                        Child = new TextBlock { Text = "Synoptické mapy (ČHMÚ, DWD, Met Office, KNMI, Met Éireann) — stiskněte Načíst (F5).", Classes = { "muted" } }
+                    };
+                }
                 return;
             }
+
+            // Avoid rebuilding the ScrollViewer and viewports when only the text bulletin changed
+            var sigParts = new string[_vm.ActiveCards.Count];
+            for (int i = 0; i < _vm.ActiveCards.Count; i++)
+            {
+                var c = _vm.ActiveCards[i];
+                sigParts[i] = $"{c.ServiceId}|{c.Tag}|{c.Bitmap?.Handle.ToInt64() ?? 0}";
+            }
+            string signature = string.Join(";", sigParts);
+            if (signature == _lastCardsSignature)
+                return;
+            _lastCardsSignature = signature;
 
             var grid = new UniformGrid { Columns = _vm.ActiveCards.Count == 1 ? 1 : 2 };
             foreach (var card in _vm.ActiveCards)
             {
                 var panel = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-                panel.Children.Add(new TextBlock
+                var cardHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(6, 4) };
+                cardHeader.Children.Add(new TextBlock
                 {
                     Text = card.ServiceName + " — " + card.Tag,
                     FontSize = 12,
                     FontWeight = FontWeight.SemiBold,
-                    Margin = new Thickness(6, 4)
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 });
-                var vp = new SkiaViewportControl { MinHeight = 320 };
+                var hint = new TextBlock
+                {
+                    Text = "Ctrl+kolečko: zoom • 2×klik: reset",
+                    FontSize = 10,
+                    Classes = { "muted" },
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(hint, 1);
+                cardHeader.Children.Add(hint);
+                panel.Children.Add(cardHeader);
+
+                var vp = new SkiaViewportControl
+                {
+                    MinHeight = 320,
+                    RequireCtrlForWheelZoom = true
+                };
                 vp.SetBitmap(card.Bitmap, takeOwnership: false);
                 Grid.SetRow(vp, 1);
                 panel.Children.Add(vp);
                 grid.Children.Add(new Border { Classes = { "CockpitCard" }, Padding = new Thickness(4), Margin = new Thickness(4), Child = panel });
             }
 
-            _mapsHost.Content = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = grid };
+            _mapsScroll.Content = grid;
         }
     }
 }

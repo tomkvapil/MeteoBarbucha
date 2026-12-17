@@ -34,6 +34,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly AppSettingsV2 _settings;
         private readonly CuzkTileCacheManager _tileCache;
         private readonly Func<List<WeatherModelInfo>> _modelsProvider;
+        private CancellationTokenSource _periodRefreshDebounceCts;
 
         public PeriodSelectorViewModel Period { get; }
         public ObservableCollection<ShiftOverviewRow> Rows { get; } = new();
@@ -41,6 +42,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public ObservableCollection<string> SourceLabels { get; } = new();
 
         public event Action DataUpdated;
+        public event Action AutoRefreshRequested;
         public event Action<string> StatusReported;
 
         [ObservableProperty] private bool _isTableMode = true;
@@ -70,6 +72,39 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
             SourceKeys.Add(EnsembleStats.KeyMedian);
             SourceLabels.Add("Ansámbl — Medián");
+
+            Period.PeriodChanged += OnPeriodChanged;
+        }
+
+        private void OnPeriodChanged()
+        {
+            var prev = Interlocked.Exchange(ref _periodRefreshDebounceCts, null);
+            if (prev != null)
+            {
+                try { prev.Cancel(); } catch { }
+                prev.Dispose();
+            }
+            var cts = new CancellationTokenSource();
+            _periodRefreshDebounceCts = cts;
+            _ = TriggerDebouncedPeriodRefreshAsync(cts);
+        }
+
+        private async Task TriggerDebouncedPeriodRefreshAsync(CancellationTokenSource cts)
+        {
+            try
+            {
+                await Task.Delay(280, cts.Token);
+                if (!cts.IsCancellationRequested)
+                    AutoRefreshRequested?.Invoke();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _periodRefreshDebounceCts, null, cts);
+                cts.Dispose();
+            }
         }
 
         public void NotifyVisualRefresh() => DataUpdated?.Invoke();
