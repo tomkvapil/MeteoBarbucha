@@ -510,7 +510,8 @@ namespace MeteoBarbucha.Tests
             // Rapidly switching periods should debounce cleanly into a single auto-refresh per active ViewModel
             sharedPeriod.SelectDays(1);
             sharedPeriod.SelectDays(5);
-            await Task.Delay(420);
+            await WaitUntilAsync(() => Volatile.Read(ref czechAutoCount) >= 1 && Volatile.Read(ref shiftAutoCount) >= 1, 2500);
+            await Task.Delay(120);
 
             Assert.Equal(1, Volatile.Read(ref czechAutoCount));
             Assert.Equal(1, Volatile.Read(ref shiftAutoCount));
@@ -518,10 +519,18 @@ namespace MeteoBarbucha.Tests
             // Switching shift preset group also triggers automatic map update
             sharedPeriod.SetMode(PeriodSelectionMode.Presets);
             sharedPeriod.SelectedGroupIndex = 1;
-            await Task.Delay(420);
+            await WaitUntilAsync(() => Volatile.Read(ref czechAutoCount) >= 2 && Volatile.Read(ref shiftAutoCount) >= 2, 2500);
+            await Task.Delay(120);
 
             Assert.Equal(2, Volatile.Read(ref czechAutoCount));
             Assert.Equal(2, Volatile.Read(ref shiftAutoCount));
+        }
+
+        private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (!condition() && sw.ElapsedMilliseconds < timeoutMs)
+                await Task.Delay(25);
         }
 
         [Fact]
