@@ -107,10 +107,13 @@ namespace MeteoBarbucha.Desktop.Views
                 canvas.Save();
                 canvas.Translate((float)state.PanX, (float)state.PanY);
                 canvas.Scale((float)state.ZoomLevel, (float)state.ZoomLevel);
-                if (_vm.SourceMode == SatelliteSourceMode.EumetsatEurope)
-                    RadarSatelliteSkiaRenderer.RenderEuropeSatellite(canvas, rect, _vm.ActiveBitmap, true, _vm.CurrentTitle);
-                else
-                    RadarSatelliteSkiaRenderer.RenderChmiSatellite(canvas, rect, _vm.ActiveBitmap, _vm.ChmiDomain, _vm.CurrentTitle);
+                _vm.RenderActiveBitmap(bitmap =>
+                {
+                    if (_vm.SourceMode == SatelliteSourceMode.EumetsatEurope)
+                        RadarSatelliteSkiaRenderer.RenderEuropeSatellite(canvas, rect, bitmap, true, _vm.CurrentTitle);
+                    else
+                        RadarSatelliteSkiaRenderer.RenderChmiSatellite(canvas, rect, bitmap, _vm.ChmiDomain, _vm.CurrentTitle);
+                });
                 canvas.Restore();
             };
 

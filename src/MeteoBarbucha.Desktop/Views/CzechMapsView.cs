@@ -23,10 +23,19 @@ namespace MeteoBarbucha.Desktop.Views
 
             // 1. Parameter (16 pure Czech grid params only!)
             stack.Children.Add(new TextBlock { Text = "PARAMETR ČR (16 VELIČIN)", FontSize = 11, FontWeight = FontWeight.SemiBold, Classes = { "muted" } });
+            int initialParamIndex = 0;
+            for (int i = 0; i < vm.Parameters.Count; i++)
+            {
+                if (vm.Parameters[i].Parameter == vm.SelectedParameter)
+                {
+                    initialParamIndex = i;
+                    break;
+                }
+            }
             var cmbParam = new ComboBox
             {
                 ItemsSource = vm.Parameters,
-                SelectedIndex = 0,
+                SelectedIndex = initialParamIndex,
                 HorizontalAlignment = HorizontalAlignment.Stretch
             };
             cmbParam.SelectionChanged += (_, _) =>
@@ -35,6 +44,23 @@ namespace MeteoBarbucha.Desktop.Views
                 {
                     vm.SelectedParameter = pi.Parameter;
                     vm.RequestAutoRefreshForParameterChange();
+                }
+            };
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(CzechMapsViewModel.SelectedParameter))
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        for (int i = 0; i < vm.Parameters.Count; i++)
+                        {
+                            if (vm.Parameters[i].Parameter == vm.SelectedParameter && cmbParam.SelectedIndex != i)
+                            {
+                                cmbParam.SelectedIndex = i;
+                                break;
+                            }
+                        }
+                    });
                 }
             };
             stack.Children.Add(cmbParam);
@@ -201,6 +227,25 @@ namespace MeteoBarbucha.Desktop.Views
             }
         }
 
+        internal static bool ShouldApplyInitialSyncedTransform(
+            double syncedZoom,
+            double viewportZoom,
+            double viewportWidth,
+            double viewportHeight,
+            double currentPanX,
+            double currentPanY,
+            double normPanX,
+            double normPanY)
+        {
+            return syncedZoom > 1.001 &&
+                   Math.Abs(viewportZoom - syncedZoom) < 1e-3 &&
+                   viewportWidth > 1 &&
+                   viewportHeight > 1 &&
+                   Math.Abs(currentPanX) < 0.01 &&
+                   Math.Abs(currentPanY) < 0.01 &&
+                   (Math.Abs(normPanX) > 1e-4 || Math.Abs(normPanY) > 1e-4);
+        }
+
         private void SyncAllViewports(SkiaViewportControl source, double zoom, double normPanX, double normPanY)
         {
             if (_isSyncingViewports) return;
@@ -321,7 +366,9 @@ namespace MeteoBarbucha.Desktop.Views
             };
             vp.LayoutUpdated += (_, _) =>
             {
-                if (_syncedZoom > 1.001 && Math.Abs(vp.ZoomLevel - _syncedZoom) < 1e-3 && vp.Bounds.Width > 1 && Math.Abs(vp.PanX) < 0.01 && Math.Abs(_syncedNormPanX) > 1e-4)
+                if (ShouldApplyInitialSyncedTransform(
+                    _syncedZoom, vp.ZoomLevel, vp.Bounds.Width, vp.Bounds.Height,
+                    vp.PanX, vp.PanY, _syncedNormPanX, _syncedNormPanY))
                     vp.ApplySyncedTransform(_syncedZoom, _syncedNormPanX, _syncedNormPanY);
             };
             vp.ViewTransformChanged += (_, t) => SyncAllViewports(vp, t.Zoom, t.NormPanX, t.NormPanY);

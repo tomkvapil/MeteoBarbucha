@@ -305,8 +305,11 @@ namespace MeteoBarbucha.Tests
             Assert.NotEmpty(catalog.Analyses);
             Assert.NotEmpty(catalog.Forecasts);
 
-            // Download one real chart image as raw bytes (zero System.Drawing in Core)
-            byte[] imgBytes = await SynopticChartsService.DownloadChartImageBytesAsync(catalog.Analyses[0].ImageUrl);
+            // Download one real chart image as raw bytes (zero System.Drawing in Core).
+            // Prefer the primary ČHMÚ analysis (or newest analysis) so an archived DWD mirror hiccup does not flake live CI.
+            var preferredChart = catalog.Analyses.FirstOrDefault(a => a.ServiceId == SynopticChartsService.ChmiId)
+                ?? catalog.Analyses[catalog.Analyses.Count - 1];
+            byte[] imgBytes = await SynopticChartsService.DownloadChartImageBytesAsync(preferredChart.ImageUrl);
             Assert.NotNull(imgBytes);
             Assert.True(imgBytes.Length >= 512);
 

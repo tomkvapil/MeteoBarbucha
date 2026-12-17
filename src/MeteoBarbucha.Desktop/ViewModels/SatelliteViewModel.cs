@@ -20,6 +20,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
     {
         private readonly object _bmpLock = new();
         private SKBitmap _activeBitmap;
+        private int _requestGeneration;
+        private bool _disposed;
 
         public event Action DataUpdated;
         public event Action<string> StatusReported;
@@ -34,97 +36,231 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public List<ChmiSatelliteFrame> ChmiFrames { get; } = new();
 
-        public SKBitmap ActiveBitmap
+        public void RenderActiveBitmap(Action<SKBitmap> render)
         {
-            get { lock (_bmpLock) return _activeBitmap; }
+            if (render == null) return;
+
+            // Keep the bitmap alive for the entire synchronous draw. SetBitmap and Dispose
+            // use the same gate, so a render callback can never observe a disposed bitmap.
+            lock (_bmpLock)
+            {
+                if (!_disposed)
+                    render(_activeBitmap);
+            }
+        }
+
+        private int BeginRequest()
+        {
+            lock (_bmpLock)
+            {
+                if (_disposed) return -1;
+                return ++_requestGeneration;
+            }
+        }
+
+        private bool IsCurrentRequest(int generation)
+        {
+            lock (_bmpLock)
+                return !_disposed && generation >= 0 && generation == _requestGeneration;
         }
 
         [RelayCommand]
         public void SetSourceMode(SatelliteSourceMode mode)
         {
+            BeginRequest();
             SourceMode = mode;
             DataUpdated?.Invoke();
         }
 
         public async Task FetchAsync(CancellationToken ct = default)
         {
-            if (SourceMode == SatelliteSourceMode.EumetsatEurope)
+            int generation = BeginRequest();
+            if (generation < 0) return;
+
+            SatelliteSourceMode sourceMode = SourceMode;
+            EumetSatLayer eumetLayer = EumetLayer;
+            ChmiSatChannel chmiChannel = ChmiChannel;
+            string chmiDomain = ChmiDomain;
+
+            try
             {
-                string layerName = SatelliteService.GetEumetLayerDisplayNameCs(EumetLayer);
-                StatusReported?.Invoke("Stahuji celoevropský družicový snímek EUMETSAT (" + layerName + ")...");
-                var img = await SatelliteService.FetchEumetViewEuropeAsync(EumetLayer, 1080, 760, ct);
-                if (img != null && img.ImageBytes != null && img.ImageBytes.Length > 200)
+                if (sourceMode == SatelliteSourceMode.EumetsatEurope)
                 {
-                    SetBitmap(SKBitmap.Decode(img.ImageBytes));
-                    CurrentTitle = $"EUMETSAT Evropa • {layerName} ({img.SourceLabel})";
-                    TimelineUpdated?.Invoke(1, CurrentTitle, img.FetchedAtUtc.ToLocalTime().ToString("dd.MM. HH:mm"));
-                    StatusReported?.Invoke(CurrentTitle);
+                    string layerName = SatelliteService.GetEumetLayerDisplayNameCs(eumetLayer);
+                    StatusReported?.Invoke("Stahuji celoevropský družicový snímek EUMETSAT (" + layerName + ")...");
+                    var img = await SatelliteService.FetchEumetViewEuropeAsync(eumetLayer, 1080, 760, ct);
+                    if (!IsCurrentRequest(generation) || ct.IsCancellationRequested) return;
+
+                    if (img?.ImageBytes != null && img.ImageBytes.Length > 200)
+                    {
+                        var bitmap = SKBitmap.Decode(img.ImageBytes);
+                        if (bitmap != null && SetBitmap(bitmap, generation))
+                        {
+                            CurrentTitle = $"EUMETSAT Evropa • {layerName} ({img.SourceLabel})";
+                            TimelineUpdated?.Invoke(1, CurrentTitle, img.FetchedAtUtc.ToLocalTime().ToString("dd.MM. HH:mm"));
+                            StatusReported?.Invoke(CurrentTitle);
+                        }
+                    }
+                    else
+                    {
+                        CurrentTitle = "EUMETSAT nedostupný: " + (SatelliteService.LastErrorSummary ?? "");
+                        StatusReported?.Invoke(CurrentTitle);
+                    }
                 }
                 else
                 {
-                    CurrentTitle = "EUMETSAT nedostupný: " + (SatelliteService.LastErrorSummary ?? "");
-                    StatusReported?.Invoke(CurrentTitle);
+                    string channelName = SatelliteService.GetChmiChannelDisplayNameCs(chmiChannel);
+                    StatusReported?.Invoke($"Stahuji družicovou řadu ČHMÚ ({channelName}, doména {chmiDomain})...");
+                    var catalog = await SatelliteService.FetchChmiSatelliteCatalogAsync(chmiChannel, chmiDomain, 12, ct);
+                    if (!IsCurrentRequest(generation) || ct.IsCancellationRequested) return;
+
+                    ChmiSatelliteFrame selectedFrame = null;
+                    int frameCount;
+                    lock (_bmpLock)
+                    {
+                        if (_disposed || _requestGeneration != generation) return;
+                        ChmiFrames.Clear();
+                        if (catalog?.Frames != null) ChmiFrames.AddRange(catalog.Frames);
+                        frameCount = ChmiFrames.Count;
+                        if (frameCount > 0)
+                        {
+                            FrameIndex = frameCount - 1;
+                            selectedFrame = ChmiFrames[FrameIndex];
+                        }
+                    }
+
+                    if (selectedFrame != null)
+                    {
+                        await LoadChmiFrameAsync(selectedFrame, ct, generation, chmiChannel, chmiDomain);
+                        if (!IsCurrentRequest(generation)) return;
+
+                        TimelineUpdated?.Invoke(frameCount, $"ČHMÚ Družice • {channelName}", selectedFrame.DisplayLabelCs);
+                        StatusReported?.Invoke($"ČHMÚ Družice: {frameCount} snímků ({channelName})");
+                    }
+                    else
+                    {
+                        CurrentTitle = "ČHMÚ Družice nevrátila snímky: " + (SatelliteService.LastErrorSummary ?? "");
+                        StatusReported?.Invoke(CurrentTitle);
+                    }
                 }
             }
-            else
+            catch (OperationCanceledException)
             {
-                string chName = SatelliteService.GetChmiChannelDisplayNameCs(ChmiChannel);
-                StatusReported?.Invoke($"Stahuji družicovou řadu ČHMÚ ({chName}, doména {ChmiDomain})...");
-                var catalog = await SatelliteService.FetchChmiSatelliteCatalogAsync(ChmiChannel, ChmiDomain, 12, ct);
-                ChmiFrames.Clear();
-                if (catalog?.Frames != null) ChmiFrames.AddRange(catalog.Frames);
-
-                if (ChmiFrames.Count > 0)
+            }
+            catch (Exception ex)
+            {
+                if (IsCurrentRequest(generation))
                 {
-                    FrameIndex = ChmiFrames.Count - 1;
-                    await LoadChmiFrameAsync(FrameIndex, ct);
-                    TimelineUpdated?.Invoke(ChmiFrames.Count, $"ČHMÚ Družice • {chName}", ChmiFrames[FrameIndex].DisplayLabelCs);
-                    StatusReported?.Invoke($"ČHMÚ Družice: {ChmiFrames.Count} snímků ({chName})");
-                }
-                else
-                {
-                    CurrentTitle = "ČHMÚ Družice nevrátila snímky: " + (SatelliteService.LastErrorSummary ?? "");
+                    CurrentTitle = "Načtení družice selhalo: " + ex.Message;
                     StatusReported?.Invoke(CurrentTitle);
                 }
             }
-
-            DataUpdated?.Invoke();
+            finally
+            {
+                if (IsCurrentRequest(generation))
+                    DataUpdated?.Invoke();
+            }
         }
 
         public void SetTimelineStep(int index)
         {
             if (SourceMode != SatelliteSourceMode.ChmiGeoChannels) return;
-            FrameIndex = Math.Max(0, index);
-            _ = LoadChmiFrameAsync(FrameIndex, CancellationToken.None).ContinueWith(_ => DataUpdated?.Invoke());
+
+            int generation = BeginRequest();
+            if (generation < 0) return;
+
+            ChmiSatelliteFrame selectedFrame;
+            ChmiSatChannel channel = ChmiChannel;
+            string domain = ChmiDomain;
+            lock (_bmpLock)
+            {
+                if (_disposed || _requestGeneration != generation || ChmiFrames.Count == 0) return;
+                FrameIndex = Math.Clamp(index, 0, ChmiFrames.Count - 1);
+                selectedFrame = ChmiFrames[FrameIndex];
+            }
+
+            _ = LoadTimelineFrameAsync(selectedFrame, generation, channel, domain);
         }
 
-        private async Task LoadChmiFrameAsync(int idx, CancellationToken ct)
+        private async Task LoadTimelineFrameAsync(ChmiSatelliteFrame frame, int generation, ChmiSatChannel channel, string domain)
         {
-            if (ChmiFrames.Count == 0) return;
-            var f = ChmiFrames[Math.Clamp(idx, 0, ChmiFrames.Count - 1)];
-            CurrentTitle = $"ČHMÚ {SatelliteService.GetChmiChannelDisplayNameCs(ChmiChannel)} ({ChmiDomain.ToUpperInvariant()}) • {f.DisplayLabelCs}";
             try
             {
-                byte[] bytes = await SatelliteService.FetchChmiSatelliteImageAsync(f, ct);
-                if (bytes != null && bytes.Length > 100)
-                    SetBitmap(SKBitmap.Decode(bytes));
+                await LoadChmiFrameAsync(frame, CancellationToken.None, generation, channel, domain);
+            }
+            finally
+            {
+                if (IsCurrentRequest(generation))
+                    DataUpdated?.Invoke();
+            }
+        }
+
+        private async Task LoadChmiFrameAsync(
+            ChmiSatelliteFrame frame,
+            CancellationToken ct,
+            int generation,
+            ChmiSatChannel channel,
+            string domain)
+        {
+            if (frame == null || !IsCurrentRequest(generation)) return;
+
+            CurrentTitle = $"ČHMÚ {SatelliteService.GetChmiChannelDisplayNameCs(channel)} ({domain.ToUpperInvariant()}) • {frame.DisplayLabelCs}";
+            try
+            {
+                byte[] bytes = await SatelliteService.FetchChmiSatelliteImageAsync(frame, ct);
+                if (bytes == null || bytes.Length <= 100 || !IsCurrentRequest(generation) || ct.IsCancellationRequested)
+                    return;
+
+                var bitmap = SKBitmap.Decode(bytes);
+                if (bitmap != null)
+                    SetBitmap(bitmap, generation);
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception ex)
             {
-                AppLogger.Warn("[Družice ČHMÚ] " + ex.Message);
+                if (IsCurrentRequest(generation))
+                    AppLogger.Warn("[Družice ČHMÚ] " + ex.Message);
             }
         }
 
-        private void SetBitmap(SKBitmap bmp)
+        private bool SetBitmap(SKBitmap bmp, int generation)
         {
-            SKBitmap prev;
-            lock (_bmpLock) { prev = _activeBitmap; _activeBitmap = bmp; }
-            try { prev?.Dispose(); } catch { }
+            SKBitmap previous;
+            lock (_bmpLock)
+            {
+                if (_disposed || generation != _requestGeneration)
+                {
+                    bmp?.Dispose();
+                    return false;
+                }
+
+                previous = _activeBitmap;
+                _activeBitmap = bmp;
+            }
+
+            previous?.Dispose();
+            return true;
+        }
+
+        private void SetBitmapOnDispose()
+        {
+            SKBitmap previous;
+            lock (_bmpLock)
+            {
+                _disposed = true;
+                _requestGeneration++;
+                previous = _activeBitmap;
+                _activeBitmap = null;
+            }
+
+            previous?.Dispose();
         }
 
         public void Dispose()
         {
-            SetBitmap(null);
+            SetBitmapOnDispose();
         }
     }
 }

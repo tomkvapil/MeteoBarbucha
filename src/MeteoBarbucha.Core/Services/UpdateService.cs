@@ -22,6 +22,7 @@ namespace MeteoBarbucha.Core.Services
         public string Sha256Url { get; set; }
         public string ExpectedSha256 { get; set; }
         public string Notes { get; set; }
+        public string ManifestHost { get; set; }
         public bool IsNewer { get; set; }
     }
 
@@ -45,7 +46,123 @@ namespace MeteoBarbucha.Core.Services
         public const string DefaultManifestUrl = AppVersionInfo.DefaultManifestUrl;
         public const string DefaultReleasePageUrl = "https://github.com/tomkvapil/MeteoBarbucha/releases/latest";
 
-        private static readonly HttpClient _http = HttpNetworkHelper.CreateHttpClient(TimeSpan.FromSeconds(30));
+        private const long MaxManifestBytes = 1024 * 1024;
+        private const long MaxChecksumBytes = 128 * 1024;
+        private const long MaxUpdateBytes = 256L * 1024 * 1024;
+        private const int MaxRedirects = 5;
+
+        private static readonly HttpClient _http = CreateUpdateHttpClient();
+
+        private static HttpClient CreateUpdateHttpClient()
+        {
+            // Redirects are followed manually below so an HTTPS download cannot silently
+            // redirect to HTTP or to a host outside the explicit allow-list.
+            var handler = HttpNetworkHelper.CreateHandler();
+            handler.AllowAutoRedirect = false;
+            var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd(HttpNetworkHelper.DefaultUserAgent);
+            client.DefaultRequestHeaders.Accept.ParseAdd("application/json, application/octet-stream, text/plain");
+            return client;
+        }
+
+        private static async Task<HttpResponseMessage> GetTrustedResponseAsync(
+            Uri initialUri,
+            string manifestHost,
+            CancellationToken ct)
+        {
+            if (initialUri == null || !IsAllowedHttpsUrl(initialUri.AbsoluteUri, manifestHost))
+                throw new InvalidOperationException("Požadavek na aktualizaci obsahuje nedůvěryhodnou HTTPS adresu.");
+
+            Uri current = initialUri;
+            for (int redirect = 0; redirect <= MaxRedirects; redirect++)
+            {
+                var response = await _http.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                int statusCode = (int)response.StatusCode;
+                bool isRedirect = statusCode == 301 || statusCode == 302 || statusCode == 303 ||
+                                  statusCode == 307 || statusCode == 308;
+                if (!isRedirect)
+                    return response;
+
+                Uri location = response.Headers.Location;
+                response.Dispose();
+                if (location == null)
+                    throw new InvalidOperationException("Server aktualizace vrátil přesměrování bez cílové adresy.");
+
+                Uri next = location.IsAbsoluteUri ? location : new Uri(current, location);
+                if (!IsAllowedHttpsUrl(next.AbsoluteUri, manifestHost))
+                    throw new InvalidOperationException("Přesměrování aktualizace vede mimo povolené HTTPS hostitele.");
+
+                current = next;
+            }
+
+            throw new InvalidOperationException("Server aktualizace překročil maximální počet přesměrování.");
+        }
+
+        private static async Task<byte[]> ReadBoundedBytesAsync(
+            HttpContent content,
+            long maxBytes,
+            CancellationToken ct)
+        {
+            if (content == null)
+                throw new InvalidOperationException("HTTP odpověď neobsahuje tělo.");
+
+            long? declaredLength = content.Headers.ContentLength;
+            if (declaredLength.HasValue && declaredLength.Value > maxBytes)
+                throw new InvalidOperationException("Odpověď serveru překračuje povolenou velikost.");
+
+            using Stream input = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var output = new MemoryStream();
+            byte[] buffer = new byte[81920];
+            long total = 0;
+
+            while (true)
+            {
+                int read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
+                if (read == 0) break;
+
+                total += read;
+                if (total > maxBytes)
+                    throw new InvalidOperationException("Odpověď serveru překročila povolený limit velikosti.");
+
+                await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            }
+
+            return output.ToArray();
+        }
+
+        private static async Task<string> ReadBoundedTextAsync(HttpContent content, long maxBytes, CancellationToken ct)
+        {
+            string value = Encoding.UTF8.GetString(await ReadBoundedBytesAsync(content, maxBytes, ct).ConfigureAwait(false));
+            return value.TrimStart('\uFEFF');
+        }
+
+        private static async Task WriteBytesAtomicallyAsync(string destinationPath, byte[] bytes, CancellationToken ct)
+        {
+            string directory = Path.GetDirectoryName(destinationPath);
+            if (!string.IsNullOrWhiteSpace(directory))
+                Directory.CreateDirectory(directory);
+
+            string tempPath = destinationPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                await using (var stream = new FileStream(
+                    tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    bufferSize: 81920, options: FileOptions.Asynchronous | FileOptions.WriteThrough))
+                {
+                    await stream.WriteAsync(bytes.AsMemory(0, bytes.Length), ct).ConfigureAwait(false);
+                    await stream.FlushAsync(ct).ConfigureAwait(false);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                File.Move(tempPath, destinationPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+        }
+
+
 
         private static readonly string[] TrustedHosts = new[]
         {
@@ -66,15 +183,16 @@ namespace MeteoBarbucha.Core.Services
             Uri uri;
             if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out uri))
                 return false;
-            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                uri.Port != 443 ||
+                !string.IsNullOrEmpty(uri.UserInfo))
                 return false;
 
             string host = uri.Host ?? "";
             for (int i = 0; i < TrustedHosts.Length; i++)
             {
                 string trusted = TrustedHosts[i];
-                if (string.Equals(host, trusted, StringComparison.OrdinalIgnoreCase) ||
-                    host.EndsWith("." + trusted, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(host, trusted, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
 
@@ -95,10 +213,10 @@ namespace MeteoBarbucha.Core.Services
                 throw new ArgumentException("URL adresa aktualizačního manifestu musí používat zabezpečený protokol HTTPS.");
 
             string json;
-            using (var resp = await _http.GetAsync(manifestUri.AbsoluteUri, ct).ConfigureAwait(false))
+            using (var resp = await GetTrustedResponseAsync(manifestUri, manifestUri.Host, ct).ConfigureAwait(false))
             {
                 resp.EnsureSuccessStatusCode();
-                json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                json = await ReadBoundedTextAsync(resp.Content, MaxManifestBytes, ct).ConfigureAwait(false);
             }
 
             using var doc = JsonDocument.Parse(json);
@@ -187,6 +305,7 @@ namespace MeteoBarbucha.Core.Services
                 Sha256Url = sha256Url,
                 ExpectedSha256 = expectedSha256,
                 Notes = notes,
+                ManifestHost = manifestUri.Host,
                 IsNewer = isNewer
             };
         }
@@ -274,8 +393,8 @@ namespace MeteoBarbucha.Core.Services
             if (string.IsNullOrWhiteSpace(destinationPath))
                 throw new ArgumentException("Není zadána cílová cesta pro uložení souboru.");
 
-            if (!IsAllowedHttpsUrl(targetUrl, null))
-                throw new InvalidOperationException("Aktualizaci lze stáhnout pouze z ověřené HTTPS adresy GitHubu.");
+            if (!IsAllowedHttpsUrl(targetUrl, info.ManifestHost))
+                throw new InvalidOperationException("Aktualizaci lze stáhnout pouze z důvěryhodné HTTPS adresy GitHubu nebo přesně stejného hostitele manifestu.");
 
             bool expectZip = targetUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
             string assetFileName = Path.GetFileName(new Uri(targetUrl).AbsolutePath);
@@ -283,22 +402,22 @@ namespace MeteoBarbucha.Core.Services
             string expectedHash = NormalizeSha256(info.ExpectedSha256);
             if (string.IsNullOrEmpty(expectedHash) && !string.IsNullOrWhiteSpace(info.Sha256Url))
             {
-                if (IsAllowedHttpsUrl(info.Sha256Url, null))
+                if (IsAllowedHttpsUrl(info.Sha256Url, info.ManifestHost))
                 {
-                    using (var sumResp = await _http.GetAsync(info.Sha256Url, ct).ConfigureAwait(false))
+                    using (var sumResp = await GetTrustedResponseAsync(new Uri(info.Sha256Url), info.ManifestHost, ct).ConfigureAwait(false))
                     {
                         sumResp.EnsureSuccessStatusCode();
-                        string sumsText = await sumResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                        string sumsText = await ReadBoundedTextAsync(sumResp.Content, MaxChecksumBytes, ct).ConfigureAwait(false);
                         expectedHash = ParseSha256FromSums(sumsText, string.IsNullOrEmpty(assetFileName) ? "MeteoBarbucha.exe" : assetFileName);
                     }
                 }
             }
 
             byte[] bytes;
-            using (var resp = await _http.GetAsync(targetUrl, ct).ConfigureAwait(false))
+            using (var resp = await GetTrustedResponseAsync(new Uri(targetUrl), info.ManifestHost, ct).ConfigureAwait(false))
             {
                 resp.EnsureSuccessStatusCode();
-                bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                bytes = await ReadBoundedBytesAsync(resp.Content, MaxUpdateBytes, ct).ConfigureAwait(false);
             }
 
             if (expectZip)
@@ -326,11 +445,7 @@ namespace MeteoBarbucha.Core.Services
                 verified = true;
             }
 
-            string dir = Path.GetDirectoryName(destinationPath);
-            if (!string.IsNullOrWhiteSpace(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-
-            await File.WriteAllBytesAsync(destinationPath, bytes, ct).ConfigureAwait(false);
+            await WriteBytesAtomicallyAsync(destinationPath, bytes, ct).ConfigureAwait(false);
 
             return new UpdateDownloadResult
             {

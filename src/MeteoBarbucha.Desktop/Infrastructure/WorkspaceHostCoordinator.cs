@@ -37,6 +37,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
         {
             _mainVm = mainVm ?? throw new ArgumentNullException(nameof(mainVm));
             var settings = mainVm.Settings;
+            _sharedPeriod.ApplySettings(settings);
 
             CzechMaps = new CzechMapsViewModel(settings, _tileCache, _sharedPeriod);
             ShiftOverview = new ShiftOverviewViewModel(settings, _tileCache, _sharedPeriod, () => CzechMaps.GetSelectedModels());
@@ -159,7 +160,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                 WorkspaceMode.ShiftOverview => ShiftOverview.FetchAsync(ct),
                 WorkspaceMode.EuropeUpperAir => EuropeUpperAir.FetchAsync(ct),
                 WorkspaceMode.Synoptic => Synoptic.FetchAsync(ct),
-                WorkspaceMode.Soundings => Soundings.LoadActiveTabAsync(),
+                WorkspaceMode.Soundings => Soundings.LoadActiveTabAsync(ct),
                 WorkspaceMode.StationsDiagnostics => StationsDiagnostics.FetchAsync(ct),
                 WorkspaceMode.Radar => Radar.FetchAsync(ct),
                 WorkspaceMode.Satellite => Satellite.FetchAsync(ct),
@@ -216,6 +217,7 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                         HtmlUrl = info.HtmlUrl,
                         ExpectedSha256 = info.ExpectedSha256,
                         Sha256Url = info.Sha256Url,
+                        ManifestHost = info.ManifestHost,
                         SuggestedFileName = !string.IsNullOrWhiteSpace(url) ? Path.GetFileName(new Uri(url).LocalPath) : "MeteoBarbucha.exe"
                     };
                 },
@@ -227,7 +229,8 @@ namespace MeteoBarbucha.Desktop.Infrastructure
                         DownloadUrl = dto.DownloadUrl,
                         HtmlUrl = dto.HtmlUrl,
                         ExpectedSha256 = dto.ExpectedSha256,
-                        Sha256Url = dto.Sha256Url
+                        Sha256Url = dto.Sha256Url,
+                        ManifestHost = dto.ManifestHost
                     };
                     var res = await UpdateService.DownloadAndVerifyUpdateAsync(info, destPath, ct).ConfigureAwait(false);
                     return new UpdateDownloadResultDto

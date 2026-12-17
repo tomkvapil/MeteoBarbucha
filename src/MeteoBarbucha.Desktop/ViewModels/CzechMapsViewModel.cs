@@ -59,6 +59,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly WeatherService _weatherService = new();
         private readonly CuzkTileCacheManager _tileCache;
         private readonly AppSettingsV2 _settings;
+        private bool _batchChangingModels;
+        private bool _isInitializingSettings = true;
 
         public PeriodSelectorViewModel Period { get; }
         public ObservableCollection<WeatherParameterInfo> Parameters { get; } = new();
@@ -107,6 +109,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
             foreach (var p in CzechData.Parameters)
                 Parameters.Add(p);
 
+            if (Parameters.Any(p => p.Parameter == _settings.GetSelectedParameter()))
+                SelectedParameter = _settings.GetSelectedParameter();
+
             var defaultSelected = new HashSet<string>(_settings.SelectedModelIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             if (defaultSelected.Count == 0)
             {
@@ -117,9 +122,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
 
             foreach (var m in CzechData.AvailableModels)
-                Models.Add(new SelectableModelItem(m, defaultSelected.Contains(m.Id)));
+            {
+                var item = new SelectableModelItem(m, defaultSelected.Contains(m.Id));
+                item.PropertyChanged += OnModelSelectionChanged;
+                Models.Add(item);
+            }
 
+            _isInitializingSettings = false;
             Period.RollingWindowChanged += OnRollingWindowChanged;
+            Period.SettingsChanged += OnPeriodSettingsChanged;
         }
 
         [RelayCommand]
@@ -137,17 +148,27 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [RelayCommand]
         public void SelectModelPreset(string preset)
         {
-            foreach (var m in Models)
+            _batchChangingModels = true;
+            try
             {
-                m.IsSelected = preset switch
+                foreach (var m in Models)
                 {
-                    "hires" => CzechData.IsHighResModel(m.Id),
-                    "neighbor" => CzechData.IsNeighborCountryModel(m.Id),
-                    "global" => CzechData.IsGlobalModel(m.Id),
-                    "alt" => !CzechData.IsOpenMeteoModel(m.Id),
-                    _ => m.IsSelected
-                };
+                    m.IsSelected = preset switch
+                    {
+                        "hires" => CzechData.IsHighResModel(m.Id),
+                        "neighbor" => CzechData.IsNeighborCountryModel(m.Id),
+                        "global" => CzechData.IsGlobalModel(m.Id),
+                        "alt" => !CzechData.IsOpenMeteoModel(m.Id),
+                        _ => m.IsSelected
+                    };
+                }
             }
+            finally
+            {
+                _batchChangingModels = false;
+            }
+
+            SaveCurrentPreferences();
         }
 
         [RelayCommand]
@@ -163,6 +184,34 @@ namespace MeteoBarbucha.Desktop.ViewModels
             if (list.Count == 0 && Models.Count > 0)
                 list.Add(Models[0].Info);
             return list;
+        }
+
+        private void OnModelSelectionChanged(object sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (!_isInitializingSettings && !_batchChangingModels && e.PropertyName == nameof(SelectableModelItem.IsSelected))
+                SaveCurrentPreferences();
+        }
+
+        private void OnPeriodSettingsChanged()
+        {
+            SaveCurrentPreferences();
+        }
+
+        private void SaveCurrentPreferences()
+        {
+            _settings.SelectedParameterKey = SelectedParameter.ToString();
+            _settings.SelectedModelIds = Models
+                .Where(m => m.IsSelected)
+                .Select(m => m.Id)
+                .ToList();
+            Period.SaveToSettings(_settings);
+            SettingsManager.Save(_settings);
+        }
+
+        partial void OnSelectedParameterChanged(CzechWeatherParameter value)
+        {
+            if (!_isInitializingSettings && _settings != null && Models != null)
+                SaveCurrentPreferences();
         }
 
         public async Task FetchAsync(CancellationToken ct = default)
@@ -185,7 +234,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 _settings.MeteologixApiKey,
                 msg => AppLogger.Info("[Mapy ČR] " + msg),
                 ct,
-                DataSourcePreference.AutoMultiSource,
+                _settings.GetDataSourcePreference(),
                 _settings.OpenMeteoCustomKeyOrUrl,
                 null,
                 !_settings.WindUseKmh,

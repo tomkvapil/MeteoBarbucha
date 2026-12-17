@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MeteoBarbucha.Core.Physics;
+using MeteoBarbucha.Core.Infrastructure;
 
 namespace MeteoBarbucha.Desktop.ViewModels
 {
@@ -37,6 +39,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public event Action PeriodChanged;
         public event Action RollingWindowChanged;
+        public event Action SettingsChanged;
+        private bool _isApplyingSettings;
 
         public ObservableCollection<string> PresetGroupNames { get; } = new();
         public ObservableCollection<string> ActiveGroupPresetLabels { get; } = new();
@@ -140,6 +144,79 @@ namespace MeteoBarbucha.Desktop.ViewModels
             RefreshGroupsFromClock(populateCollections: true);
         }
 
+        public void ApplySettings(AppSettingsV2 settings)
+        {
+            if (settings == null) return;
+
+            _isApplyingSettings = true;
+            try
+            {
+                RefreshGroupsFromClock(populateCollections: true);
+
+                int groupIndex = _groups.FindIndex(g =>
+                    string.Equals(g.Name, settings.PresetGroupName, StringComparison.OrdinalIgnoreCase));
+                SelectedGroupIndex = groupIndex >= 0 ? groupIndex : 0;
+                RefreshGroupsFromClock(populateCollections: true);
+                SelectedPresetIndex = Math.Clamp(settings.PresetItemIndex, 0,
+                    Math.Max(0, _groups[SelectedGroupIndex].Items.Count - 1));
+
+                int[] allowedDays = { 1, 2, 3, 5, 7 };
+                SelectedDays = allowedDays.Contains(settings.ForecastDays)
+                    ? settings.ForecastDays
+                    : allowedDays.OrderBy(d => Math.Abs(d - settings.ForecastDays)).First();
+
+                DateTime now = _clock();
+                CustomStartLocal = settings.CustomPeriodStartLocal ??
+                    new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
+                CustomEndLocal = settings.CustomPeriodEndLocal > CustomStartLocal
+                    ? settings.CustomPeriodEndLocal.Value
+                    : CustomStartLocal.AddDays(Math.Clamp(settings.ForecastDays, 1, 7));
+
+                int nearestRolling = 0;
+                for (int i = 0; i < RollingWindowOptions.Count; i++)
+                {
+                    if (RollingWindowOptions[i].Hours == settings.RollingWindowHours)
+                    {
+                        nearestRolling = i;
+                        break;
+                    }
+                }
+                SelectedRollingWindowIndex = nearestRolling;
+
+                Mode = settings.PeriodModeKey?.Equals("Days", StringComparison.OrdinalIgnoreCase) == true
+                    ? PeriodSelectionMode.Days
+                    : settings.PeriodModeKey?.Equals("Custom", StringComparison.OrdinalIgnoreCase) == true ||
+                      settings.PeriodModeKey?.Equals("CustomHours", StringComparison.OrdinalIgnoreCase) == true
+                        ? PeriodSelectionMode.CustomHours
+                        : PeriodSelectionMode.Presets;
+            }
+            finally
+            {
+                _isApplyingSettings = false;
+            }
+        }
+
+        public void SaveToSettings(AppSettingsV2 settings)
+        {
+            if (settings == null) return;
+
+            settings.PeriodModeKey = Mode.ToString();
+            settings.ForecastDays = Math.Clamp(SelectedDays, 1, 7);
+            settings.PresetGroupName = _groups.Count > 0
+                ? _groups[Math.Clamp(SelectedGroupIndex, 0, _groups.Count - 1)].Name
+                : settings.PresetGroupName;
+            settings.PresetItemIndex = SelectedPresetIndex;
+            settings.RollingWindowHours = RollingWindowHours;
+            settings.CustomPeriodStartLocal = CustomStartLocal;
+            settings.CustomPeriodEndLocal = CustomEndLocal;
+        }
+
+        private void NotifySettingsChanged()
+        {
+            if (!_isApplyingSettings)
+                SettingsChanged?.Invoke();
+        }
+
         public void RefreshGroupsFromClock(bool populateCollections = false)
         {
             DateTime now = _clock();
@@ -237,6 +314,26 @@ namespace MeteoBarbucha.Desktop.ViewModels
             PeriodChanged?.Invoke();
         }
 
+        partial void OnModeChanged(PeriodSelectionMode value)
+        {
+            NotifySettingsChanged();
+        }
+
+        partial void OnSelectedDaysChanged(int value)
+        {
+            NotifySettingsChanged();
+        }
+
+        partial void OnCustomStartLocalChanged(DateTime value)
+        {
+            NotifySettingsChanged();
+        }
+
+        partial void OnCustomEndLocalChanged(DateTime value)
+        {
+            NotifySettingsChanged();
+        }
+
         partial void OnSelectedGroupIndexChanged(int value)
         {
             SelectedPresetIndex = 0;
@@ -244,6 +341,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
             OnPropertyChanged(nameof(PeriodSummaryBadge));
             OnPropertyChanged(nameof(IsShiftedNextDay));
             PeriodChanged?.Invoke();
+            NotifySettingsChanged();
         }
 
         partial void OnSelectedPresetIndexChanged(int value)
@@ -251,11 +349,13 @@ namespace MeteoBarbucha.Desktop.ViewModels
             OnPropertyChanged(nameof(PeriodSummaryBadge));
             OnPropertyChanged(nameof(IsShiftedNextDay));
             PeriodChanged?.Invoke();
+            NotifySettingsChanged();
         }
 
         partial void OnSelectedRollingWindowIndexChanged(int value)
         {
             RollingWindowChanged?.Invoke();
+            NotifySettingsChanged();
         }
     }
 }

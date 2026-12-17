@@ -169,8 +169,10 @@ namespace MeteoBarbucha.Rendering
                     canvas.DrawImage(img, dst, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None), paint);
             }
 
-            // The base CzechMapSkiaRenderer already draws regional/national borders and rivers.
-            // Do not paint the same geometry twice: that creates heavy doubled outlines.
+            // Re-draw pixel-exact Czech regional & national borders lightly over radar echoes
+            // using the identical static Mercator geometry and projection (zero doubled outline).
+            CzechMapSkiaRenderer.DrawCzechBorderOverlay(canvas, bounds, showRivers: false);
+
             if (!string.IsNullOrEmpty(timestampLabel))
                 DrawStampBadge(canvas, bounds, "ČHMÚ CZRAD • " + timestampLabel);
 
@@ -184,8 +186,8 @@ namespace MeteoBarbucha.Rendering
             double yMinM = ColorRamps.MercatorY(CzechMapSkiaRenderer.ViewMinLat);
             double yMaxM = ColorRamps.MercatorY(CzechMapSkiaRenderer.ViewMaxLat);
             double scale = Math.Min((bounds.Width - 6.0) / (xMaxM - xMinM), (bounds.Height - 6.0) / (yMaxM - yMinM));
-            double cxM = (xMinM + xMaxM) * 0.5;
-            double cyM = (yMinM + yMaxM) * 0.5;
+            double cxM = ((CzechMapSkiaRenderer.ViewMinLon + CzechMapSkiaRenderer.ViewMaxLon) * 0.5) * Math.PI / 180.0;
+            double cyM = ColorRamps.MercatorY((CzechMapSkiaRenderer.ViewMinLat + CzechMapSkiaRenderer.ViewMaxLat) * 0.5);
 
             SKPoint Project(double lon, double lat) => new SKPoint(
                 (float)(bounds.MidX + (lon * Math.PI / 180.0 - cxM) * scale),

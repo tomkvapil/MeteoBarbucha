@@ -82,6 +82,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private readonly Func<bool> _isDarkThemeProvider;
 
         private CancellationTokenSource _loadCts;
+        private int _loadGeneration;
 
         public static readonly List<SoundingLocationPreset> LocationPresets = new()
         {
@@ -176,6 +177,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public void SetLocation(double lat, double lon, string title, string preferredModelKey = null)
         {
+            Interlocked.Increment(ref _loadGeneration);
+            var pendingLoad = Interlocked.Exchange(ref _loadCts, null);
+            if (pendingLoad != null)
+            {
+                try { pendingLoad.Cancel(); } catch { }
+                pendingLoad.Dispose();
+            }
+            IsLoading = false;
+
             Latitude = lat;
             Longitude = lon;
             LocationTitle = string.IsNullOrWhiteSpace(title)
@@ -225,12 +235,20 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [RelayCommand]
         public void RequestDetach() => DetachRequested?.Invoke();
 
-        public async Task LoadActiveTabAsync()
+        public async Task LoadActiveTabAsync(CancellationToken externalToken = default)
         {
-            var prev = Interlocked.Exchange(ref _loadCts, new CancellationTokenSource());
-            if (prev != null) { try { prev.Cancel(); prev.Dispose(); } catch { } }
-            CancellationToken ct = _loadCts.Token;
+            var nextCts = externalToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(externalToken)
+                : new CancellationTokenSource();
+            int generation = Interlocked.Increment(ref _loadGeneration);
+            var previous = Interlocked.Exchange(ref _loadCts, nextCts);
+            if (previous != null)
+            {
+                try { previous.Cancel(); } catch { }
+                previous.Dispose();
+            }
 
+            CancellationToken ct = nextCts.Token;
             IsLoading = true;
             try
             {
@@ -246,18 +264,31 @@ namespace MeteoBarbucha.Desktop.ViewModels
             }
             catch (Exception ex)
             {
-                StatusText = "Chyba profilu: " + HttpNetworkHelper.FormatDetailedError(ex);
-                AppLogger.Warn("[Bodový inspektor] " + StatusText);
+                if (generation == Volatile.Read(ref _loadGeneration))
+                {
+                    StatusText = "Chyba profilu: " + HttpNetworkHelper.FormatDetailedError(ex);
+                    AppLogger.Warn("[Bodový inspektor] " + StatusText);
+                }
             }
             finally
             {
-                IsLoading = false;
-                DataUpdated?.Invoke();
+                // A cancelled older request must never clear the loading indicator while
+                // a newer request is still in flight.
+                bool isLatest = generation == Volatile.Read(ref _loadGeneration);
+                if (isLatest)
+                {
+                    IsLoading = false;
+                    DataUpdated?.Invoke();
+                }
+
+                Interlocked.CompareExchange(ref _loadCts, null, nextCts);
+                nextCts.Dispose();
             }
         }
 
         private async Task LoadMeteogramAsync(CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             StatusText = "Načítám bodový meteogram...";
             ForecastResult source = _activeGridForecastProvider?.Invoke();
             CzechWeatherParameter param = source != null ? source.Parameter : MeteogramParameter;
@@ -277,8 +308,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     windInMs: !_settings.WindUseKmh,
                     openMeteoCustomKeyOrUrl: _settings.OpenMeteoCustomKeyOrUrl,
                     log: msg => AppLogger.Info("[Meteogram] " + msg));
+                ct.ThrowIfCancellationRequested();
             }
 
+            ct.ThrowIfCancellationRequested();
             if (source == null || source.GridPoints == null || source.GridPoints.Count == 0)
             {
                 CurrentMeteogram = null;
@@ -330,6 +363,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
             CurrentMeteogram = new MeteogramRenderRequest
             {
                 LocationTitle = LocationTitle,
@@ -347,9 +381,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         private async Task LoadZeroIsothermAsync(CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             StatusText = "Stahuji profil nulové izotermy (1000–500 hPa | Tw 0 °C | CCL)...";
             var mInfo = CzechData.AvailableModels.FirstOrDefault(m => m.Id == ZeroModelId);
-            CurrentZeroProfile = await ThermodiagramDataService.FetchZeroIsothermProfileAsync(
+            var profile = await ThermodiagramDataService.FetchZeroIsothermProfileAsync(
                 Latitude,
                 Longitude,
                 ZeroModelId,
@@ -357,6 +392,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 displayName: mInfo?.DisplayName ?? ZeroModelId,
                 openMeteoCustomKeyOrUrl: _settings.OpenMeteoCustomKeyOrUrl,
                 ct: ct);
+
+            ct.ThrowIfCancellationRequested();
+            CurrentZeroProfile = profile;
 
             if (CurrentZeroProfile != null && CurrentZeroProfile.Times != null && CurrentZeroProfile.Times.Count > 0)
             {
@@ -374,6 +412,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         public async Task LoadThermodiagramAsync(CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             StatusText = "Stahuji vertikální profily modelů + živou radiosondáž ČHMÚ...";
             var activeToggles = ThermoModels.Where(m => m.IsEnabled).ToList();
             if (activeToggles.Count == 0 && ThermoModels.Count > 0)
@@ -390,10 +429,14 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 : Task.FromResult<RadiosondeProfile>(null);
 
             await Task.WhenAll(modelTasks);
+            ct.ThrowIfCancellationRequested();
+
             RadiosondeProfile sonde = null;
             try { sonde = await sondeTask; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex) { AppLogger.Warn("[Radiosonda] " + ex.Message); }
 
+            ct.ThrowIfCancellationRequested();
             LoadedSoundings.Clear();
             foreach (var t in modelTasks)
             {

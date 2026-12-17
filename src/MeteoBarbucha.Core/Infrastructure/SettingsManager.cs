@@ -21,6 +21,9 @@ namespace MeteoBarbucha.Core.Infrastructure
         public string PeriodModeKey { get; set; } = "Presets";
         public string PresetGroupName { get; set; } = "Ranní";
         public int PresetItemIndex { get; set; } = 0;
+        public int RollingWindowHours { get; set; } = 0;
+        public DateTime? CustomPeriodStartLocal { get; set; }
+        public DateTime? CustomPeriodEndLocal { get; set; }
         public int AutoRefreshHours { get; set; } = 3;
         public bool AutoRunEnabled { get; set; }
         public bool AutoRefreshChmiObs { get; set; }
@@ -44,6 +47,15 @@ namespace MeteoBarbucha.Core.Infrastructure
 
         [JsonIgnore]
         public string OpenMeteoCustomKeyOrUrl { get; set; }
+
+        // If DPAPI decryption fails, preserve the original ciphertext on the next save.
+        // These flags are in-memory only and do not prevent an explicit user key removal
+        // when decryption succeeded.
+        [JsonIgnore]
+        public bool PreserveMeteologixApiKeyProtected { get; set; }
+
+        [JsonIgnore]
+        public bool PreserveOpenMeteoKeyOrUrlProtected { get; set; }
 
         public CzechWeatherParameter GetSelectedParameter()
         {
@@ -152,14 +164,22 @@ namespace MeteoBarbucha.Core.Infrastructure
                 byte[] enc = ProtectedData.Protect(raw, Entropy, DataProtectionScope.CurrentUser);
                 return Convert.ToBase64String(enc);
             }
-            catch
+            catch (Exception ex)
             {
-                return "";
+                // Do not silently write an empty protected value: that would destroy the
+                // previously persisted credential on the next settings save.
+                throw new CryptographicException("Nelze zašifrovat uložený API klíč pomocí DPAPI.", ex);
             }
         }
 
         private static string UnprotectSecretWindows(string base64Protected)
         {
+            return UnprotectSecretWindows(base64Protected, out _);
+        }
+
+        private static string UnprotectSecretWindows(string base64Protected, out bool success)
+        {
+            success = false;
             if (string.IsNullOrEmpty(base64Protected) || !OperatingSystem.IsWindows())
                 return "";
 
@@ -167,11 +187,49 @@ namespace MeteoBarbucha.Core.Infrastructure
             {
                 byte[] enc = Convert.FromBase64String(base64Protected);
                 byte[] raw = ProtectedData.Unprotect(enc, Entropy, DataProtectionScope.CurrentUser);
+                success = true;
                 return Encoding.UTF8.GetString(raw);
             }
-            catch
+            catch (Exception ex)
             {
+                AppLogger.Warn("Nelze dešifrovat uložený API klíč DPAPI; původní šifrovaná hodnota bude zachována: " + ex.Message);
                 return "";
+            }
+        }
+
+        private static void WriteTextAtomically(string destinationPath, string content, bool restrictUnixPermissions = false)
+        {
+            string directory = Path.GetDirectoryName(destinationPath);
+            if (string.IsNullOrWhiteSpace(directory))
+                throw new ArgumentException("Cílový soubor nemá adresář.", nameof(destinationPath));
+
+            Directory.CreateDirectory(directory);
+            string tempPath = destinationPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(content ?? "");
+                using (var stream = new FileStream(
+                    tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    bufferSize: 4096, options: FileOptions.WriteThrough))
+                {
+                    if (restrictUnixPermissions && !OperatingSystem.IsWindows())
+                    {
+                        // Set mode before writing any secret bytes. If chmod fails, no
+                        // plaintext credential is written to a permissive file.
+                        File.SetUnixFileMode(tempPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    }
+
+                    stream.Write(bytes, 0, bytes.Length);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                // The temp file lives beside the destination, so this is a same-volume
+                // rename and readers never see a partially written JSON document.
+                File.Move(tempPath, destinationPath, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }
 
@@ -190,16 +248,9 @@ namespace MeteoBarbucha.Core.Infrastructure
             };
             string json = JsonSerializer.Serialize(payload, JsonOptions);
 
-            // Create/write atomically and enforce strict 0600 permissions for current user only
-            File.WriteAllText(secretsPath, json, new UTF8Encoding(false));
-            try
-            {
-                File.SetUnixFileMode(secretsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn("Nepodařilo se nastavit práva 0600 na secrets.v2.json: " + ex.Message);
-            }
+            // The temporary file is chmod'ed to 0600 before any secret bytes are written,
+            // then atomically renamed into place.
+            WriteTextAtomically(secretsPath, json, restrictUnixPermissions: true);
         }
 
         private static LinuxSecretsStore LoadLinuxSecrets(string baseDir)
@@ -213,11 +264,14 @@ namespace MeteoBarbucha.Core.Infrastructure
 
             try
             {
+                // Harden older files created by previous versions before reading secrets.
+                File.SetUnixFileMode(secretsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 string json = File.ReadAllText(secretsPath, Encoding.UTF8);
                 return JsonSerializer.Deserialize<LinuxSecretsStore>(json, JsonOptions);
             }
-            catch
+            catch (Exception ex)
             {
+                AppLogger.Warn("Nelze bezpečně načíst secrets.v2.json: " + ex.Message);
                 return null;
             }
         }
@@ -266,9 +320,15 @@ namespace MeteoBarbucha.Core.Infrastructure
             if (OperatingSystem.IsWindows())
             {
                 if (!string.IsNullOrEmpty(settings.MeteologixApiKeyProtected))
-                    settings.MeteologixApiKey = UnprotectSecretWindows(settings.MeteologixApiKeyProtected);
+                {
+                    settings.MeteologixApiKey = UnprotectSecretWindows(settings.MeteologixApiKeyProtected, out bool mlxDecrypted);
+                    settings.PreserveMeteologixApiKeyProtected = !mlxDecrypted;
+                }
                 if (!string.IsNullOrEmpty(settings.OpenMeteoKeyOrUrlProtected))
-                    settings.OpenMeteoCustomKeyOrUrl = UnprotectSecretWindows(settings.OpenMeteoKeyOrUrlProtected);
+                {
+                    settings.OpenMeteoCustomKeyOrUrl = UnprotectSecretWindows(settings.OpenMeteoKeyOrUrlProtected, out bool openMeteoDecrypted);
+                    settings.PreserveOpenMeteoKeyOrUrlProtected = !openMeteoDecrypted;
+                }
             }
             else
             {
@@ -395,6 +455,9 @@ namespace MeteoBarbucha.Core.Infrastructure
                     PeriodModeKey = settings.PeriodModeKey,
                     PresetGroupName = settings.PresetGroupName,
                     PresetItemIndex = settings.PresetItemIndex,
+                    RollingWindowHours = settings.RollingWindowHours,
+                    CustomPeriodStartLocal = settings.CustomPeriodStartLocal,
+                    CustomPeriodEndLocal = settings.CustomPeriodEndLocal,
                     AutoRefreshHours = settings.AutoRefreshHours,
                     AutoRunEnabled = settings.AutoRunEnabled,
                     AutoRefreshChmiObs = settings.AutoRefreshChmiObs,
@@ -407,13 +470,25 @@ namespace MeteoBarbucha.Core.Infrastructure
                     ImgwSparse6hStep = settings.ImgwSparse6hStep,
                     CuzkBasemapLayerKey = settings.CuzkBasemapLayerKey,
                     SelectedModelIds = settings.SelectedModelIds != null ? new List<string>(settings.SelectedModelIds) : null,
-                    MeteologixApiKeyProtected = OperatingSystem.IsWindows() ? ProtectSecretWindows(mlxPlain) : null,
-                    OpenMeteoKeyOrUrlProtected = OperatingSystem.IsWindows() ? ProtectSecretWindows(omPlain) : null
+                    MeteologixApiKeyProtected = OperatingSystem.IsWindows()
+                        ? (!string.IsNullOrEmpty(mlxPlain)
+                            ? ProtectSecretWindows(mlxPlain)
+                            : settings.PreserveMeteologixApiKeyProtected
+                                ? settings.MeteologixApiKeyProtected
+                                : null)
+                        : null,
+                    OpenMeteoKeyOrUrlProtected = OperatingSystem.IsWindows()
+                        ? (!string.IsNullOrEmpty(omPlain)
+                            ? ProtectSecretWindows(omPlain)
+                            : settings.PreserveOpenMeteoKeyOrUrlProtected
+                                ? settings.OpenMeteoKeyOrUrlProtected
+                                : null)
+                        : null
                 };
 
                 string v2Path = GetSettingsV2Path(baseDir);
                 string json = JsonSerializer.Serialize(toSave, JsonOptions);
-                File.WriteAllText(v2Path, json, new UTF8Encoding(false));
+                WriteTextAtomically(v2Path, json);
 
                 if (!OperatingSystem.IsWindows())
                 {

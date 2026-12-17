@@ -381,6 +381,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
             long myGen = Interlocked.Increment(ref _refreshGeneration);
             CancellationTokenSource myCts = new CancellationTokenSource();
+            CancellationToken myToken = myCts.Token;
             CancellationTokenSource previousCts;
 
             lock (_refreshLock)
@@ -403,10 +404,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 var handler = WorkspaceRefreshHandler;
                 if (handler != null)
                 {
-                    await handler(ActiveMode, myCts.Token);
+                    await handler(ActiveMode, myToken);
                 }
 
-                myCts.Token.ThrowIfCancellationRequested();
+                myToken.ThrowIfCancellationRequested();
 
                 if (Volatile.Read(ref _refreshGeneration) == myGen)
                 {

@@ -21,6 +21,7 @@ namespace MeteoBarbucha.Desktop.Views.Dialogs
         public string ExpectedSha256 { get; set; }
         public string Sha256Url { get; set; }
         public string SuggestedFileName { get; set; }
+        public string ManifestHost { get; set; }
     }
 
     public sealed class UpdateDownloadResultDto
