@@ -524,6 +524,86 @@ namespace MeteoBarbucha.Tests
 
             Assert.Equal(2, Volatile.Read(ref czechAutoCount));
             Assert.Equal(2, Volatile.Read(ref shiftAutoCount));
+
+            // Rapidly flipping between Ranní / Odpolední 20 times must NEVER clear PresetGroupNames (prevents Avalonia ComboBox crash)
+            int collectionResetEvents = 0;
+            sharedPeriod.PresetGroupNames.CollectionChanged += (_, e) =>
+            {
+                if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+                    collectionResetEvents++;
+            };
+            for (int i = 0; i < 20; i++)
+            {
+                sharedPeriod.SelectedGroupIndex = i % 2;
+                if (sharedPeriod.ActiveGroupPresetLabels.Count > 1)
+                    sharedPeriod.SelectedPresetIndex = i % sharedPeriod.ActiveGroupPresetLabels.Count;
+            }
+            Assert.Equal(0, collectionResetEvents);
+            Assert.Equal(10, sharedPeriod.PresetGroupNames.Count);
+        }
+
+        [Fact]
+        public void Dev4_Highways_InteractiveHoverCursor_ClearButtons_And_UpperAirHover_Work()
+        {
+            // 1. Highways dataset & Czech map interactive hover tooltip
+            Assert.True(CzechHighwaysGeoData.Motorways.Length >= 15);
+            var forecast = BuildSyntheticForecast();
+            string czTip = CzechMapSkiaRenderer.FormatHoverTooltip(forecast, ModelIds.EcmwfIfs, 14.4378, 50.0755);
+            Assert.NotNull(czTip);
+            Assert.Contains("°C", czTip);
+            Assert.Contains(",", czTip); // Czech decimal comma
+
+            using var czBmp = CzechMapSkiaRenderer.RenderToBitmap(640, 420, new CzechMapRenderRequest
+            {
+                ModelKey = ModelIds.EcmwfIfs,
+                ModelDisplayName = "ECMWF IFS",
+                Forecast = forecast,
+                ShowDistrictTowns = true,
+                ShowHighways = true,
+                ShowOrpBorders = true,
+                HoverScreenPoint = new SKPoint(320, 210),
+                HoverTooltipText = czTip
+            });
+            Assert.NotNull(czBmp);
+
+            // 2. Europe Upper-Air (Výškovky) ScreenToLatLon + hover tooltip + ClearModelSelection
+            var eu = BuildSyntheticEurope();
+            var rect = new SKRect(0, 0, 960, 684);
+            var world = EuropeUpperAirSkiaRenderer.ScreenToLatLon(rect, 1.0, 0, 0, compactMode: false, 480f, 342f);
+            Assert.NotNull(world);
+            Assert.InRange(world.Value.Lon, -20.0, 40.0);
+            Assert.InRange(world.Value.Lat, 35.0, 62.0);
+            string euTip = EuropeUpperAirSkiaRenderer.FormatHoverTooltip(eu, UpperAirLevel.Hpa850, 0, 14.44, 50.08);
+            Assert.NotNull(euTip);
+            Assert.Contains("850 hPa", euTip);
+            Assert.Contains("gpdm", euTip);
+
+            var euVm = new EuropeUpperAirViewModel(new AppSettingsV2());
+            Assert.Contains(euVm.Models, m => m.IsSelected);
+            euVm.ClearModelSelection();
+            Assert.DoesNotContain(euVm.Models, m => m.IsSelected);
+
+            // 3. Synoptic ClearServiceSelection
+            using var synVm = new SynopticViewModel();
+            Assert.Contains(synVm.Services, s => s.IsSelected);
+            synVm.ClearServiceSelection();
+            Assert.DoesNotContain(synVm.Services, s => s.IsSelected);
+
+            // 4. Settings persistence for ShowDistrictTowns & ShowHighways
+            string tempDir = Path.Combine(Path.GetTempPath(), "mb_test_dev4_layers_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var s = new AppSettingsV2 { ShowOrpBorders = true, ShowDistrictTowns = true, ShowHighways = true };
+                SettingsManager.Save(s, tempDir);
+                var loaded = SettingsManager.Load(tempDir);
+                Assert.True(loaded.ShowOrpBorders);
+                Assert.True(loaded.ShowDistrictTowns);
+                Assert.True(loaded.ShowHighways);
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
         }
 
         private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)

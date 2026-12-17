@@ -102,6 +102,9 @@ namespace MeteoBarbucha.Desktop.Controls
         public static readonly StyledProperty<bool> RequireCtrlForWheelZoomProperty =
             AvaloniaProperty.Register<SkiaViewportControl, bool>(nameof(RequireCtrlForWheelZoom), false);
 
+        public static readonly StyledProperty<bool> InvalidateOnHoverProperty =
+            AvaloniaProperty.Register<SkiaViewportControl, bool>(nameof(InvalidateOnHover), false);
+
         public static readonly StyledProperty<GeoPoint?> HoverWorldCoordinateProperty =
             AvaloniaProperty.Register<SkiaViewportControl, GeoPoint?>(nameof(HoverWorldCoordinate), null);
 
@@ -161,6 +164,16 @@ namespace MeteoBarbucha.Desktop.Controls
         {
             get => GetValue(RequireCtrlForWheelZoomProperty);
             set => SetValue(RequireCtrlForWheelZoomProperty, value);
+        }
+
+        /// <summary>
+        /// When true, pointer hover & exit trigger lightweight visual invalidation so interactive
+        /// map renderers can draw a floating value tooltip right under the cursor.
+        /// </summary>
+        public bool InvalidateOnHover
+        {
+            get => GetValue(InvalidateOnHoverProperty);
+            set => SetValue(InvalidateOnHoverProperty, value);
         }
 
         public GeoPoint? HoverWorldCoordinate
@@ -527,6 +540,8 @@ namespace MeteoBarbucha.Desktop.Controls
             HoverWorldCoordinate = null;
             HoverReadoutText = "";
             ViewportHoverChanged?.Invoke(this, new ViewportPointerEventArgs(default, default, null, ZoomLevel));
+            if (InvalidateOnHover)
+                InvalidateVisual();
         }
 
         private void UpdateHover(Point pos)
@@ -536,6 +551,8 @@ namespace MeteoBarbucha.Desktop.Controls
             HoverWorldCoordinate = world;
             HoverReadoutText = FormatCoordinateCzech(world);
             ViewportHoverChanged?.Invoke(this, new ViewportPointerEventArgs(pos, ScreenToContentPoint(pos), world, ZoomLevel));
+            if (InvalidateOnHover)
+                InvalidateVisual();
         }
 
         private void ClampPan()

@@ -44,10 +44,13 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public event Action DataUpdated;
         public event Action AutoRefreshRequested;
         public event Action<string> StatusReported;
+        public event Action<string> CursorHoverReported;
 
         [ObservableProperty] private bool _isTableMode = true;
         [ObservableProperty] private int _selectedSourceIndex;
         [ObservableProperty] private bool _showOrpBorders;
+        [ObservableProperty] private bool _showDistrictTowns;
+        [ObservableProperty] private bool _showHighways;
         [ObservableProperty] private CuzkMapStyle _basemapStyle = CuzkMapStyle.GrayDesaturated;
 
         public ForecastOverviewBundle CurrentBundle { get; private set; }
@@ -69,6 +72,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
             Period = sharedPeriod ?? new PeriodSelectorViewModel();
             _modelsProvider = modelsProvider;
             _showOrpBorders = _settings.ShowOrpBorders;
+            _showDistrictTowns = _settings.ShowDistrictTowns;
+            _showHighways = _settings.ShowHighways;
 
             SourceKeys.Add(EnsembleStats.KeyMedian);
             SourceLabels.Add("Ansámbl — Medián");
@@ -108,6 +113,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
         }
 
         public void NotifyVisualRefresh() => DataUpdated?.Invoke();
+        public void ReportCursorHover(string text) => CursorHoverReported?.Invoke(text ?? "");
 
         [RelayCommand]
         public void SetViewMode(bool tableMode)
@@ -157,6 +163,26 @@ namespace MeteoBarbucha.Desktop.ViewModels
             if (_settings != null)
             {
                 _settings.ShowOrpBorders = value;
+                SettingsManager.Save(_settings);
+            }
+            DataUpdated?.Invoke();
+        }
+
+        partial void OnShowDistrictTownsChanged(bool value)
+        {
+            if (_settings != null)
+            {
+                _settings.ShowDistrictTowns = value;
+                SettingsManager.Save(_settings);
+            }
+            DataUpdated?.Invoke();
+        }
+
+        partial void OnShowHighwaysChanged(bool value)
+        {
+            if (_settings != null)
+            {
+                _settings.ShowHighways = value;
                 SettingsManager.Save(_settings);
             }
             DataUpdated?.Invoke();

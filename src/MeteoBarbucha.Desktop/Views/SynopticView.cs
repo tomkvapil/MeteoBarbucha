@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using MeteoBarbucha.Desktop.Controls;
 using MeteoBarbucha.Desktop.ViewModels;
+using MeteoBarbucha.Desktop.Views.Dialogs;
 
 namespace MeteoBarbucha.Desktop.Views
 {
@@ -49,9 +50,32 @@ namespace MeteoBarbucha.Desktop.Views
             {
                 var item = s;
                 var cb = new CheckBox { Content = item.ShortName, IsChecked = item.IsSelected, Margin = new Thickness(0, 0, 10, 0), FontSize = 11.5 };
-                cb.IsCheckedChanged += (_, _) => { item.IsSelected = cb.IsChecked == true; _ = _vm.RebuildActiveCardsAsync(); };
+                cb.IsCheckedChanged += (_, _) =>
+                {
+                    bool v = cb.IsChecked == true;
+                    if (item.IsSelected != v)
+                    {
+                        item.IsSelected = v;
+                        _ = _vm.RebuildActiveCardsAsync();
+                    }
+                };
+                item.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(SynopticServiceToggle.IsSelected))
+                        Dispatcher.UIThread.Post(() => cb.IsChecked = item.IsSelected);
+                };
                 svcPanel.Children.Add(cb);
             }
+            var btnClearSvc = new Button
+            {
+                Content = "Zrušit výběr",
+                Padding = new Thickness(8, 3),
+                FontSize = 11,
+                Margin = new Thickness(4, 0, 0, 0),
+                Classes = { "SegBtn" }
+            };
+            btnClearSvc.Click += (_, _) => _vm.ClearServiceSelection();
+            svcPanel.Children.Add(btnClearSvc);
             Grid.SetColumn(svcPanel, 1);
             barGrid.Children.Add(svcPanel);
 
@@ -189,7 +213,7 @@ namespace MeteoBarbucha.Desktop.Views
                 });
                 var hint = new TextBlock
                 {
-                    Text = "Ctrl+kolečko: zoom • 2×klik: reset",
+                    Text = "Klik: zvětšit • Ctrl+kolečko: zoom",
                     FontSize = 10,
                     Classes = { "muted" },
                     VerticalAlignment = VerticalAlignment.Center
@@ -198,12 +222,24 @@ namespace MeteoBarbucha.Desktop.Views
                 cardHeader.Children.Add(hint);
                 panel.Children.Add(cardHeader);
 
+                var cardRef = card;
                 var vp = new SkiaViewportControl
                 {
                     MinHeight = 320,
                     RequireCtrlForWheelZoom = true
                 };
-                vp.SetBitmap(card.Bitmap, takeOwnership: false);
+                vp.SetBitmap(cardRef.Bitmap, takeOwnership: false);
+                vp.ViewportClicked += (_, _) =>
+                {
+                    if (cardRef.Bitmap == null) return;
+                    var dlg = new MapZoomDialog(
+                        title: cardRef.ServiceName + " — " + cardRef.Tag,
+                        bitmap: cardRef.Bitmap,
+                        exportPrefix: "Synoptika_" + cardRef.ServiceId);
+                    var owner = TopLevel.GetTopLevel(this) as Window;
+                    if (owner != null) dlg.Show(owner);
+                    else dlg.Show();
+                };
                 Grid.SetRow(vp, 1);
                 panel.Children.Add(vp);
                 grid.Children.Add(new Border { Classes = { "CockpitCard" }, Padding = new Thickness(4), Margin = new Thickness(4), Child = panel });

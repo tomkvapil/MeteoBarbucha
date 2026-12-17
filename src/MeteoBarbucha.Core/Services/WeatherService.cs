@@ -1039,7 +1039,7 @@ namespace MeteoBarbucha.Core.Services
         {
             try
             {
-                return await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_httpClient, url, ct, log, maxAttempts: 3).ConfigureAwait(false);
+                return await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_httpClient, url, ct, log, maxAttempts: 2).ConfigureAwait(false);
             }
             catch (OpenMeteoRateLimitException ex)
             {

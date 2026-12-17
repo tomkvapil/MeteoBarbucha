@@ -17,6 +17,12 @@ All notable changes to **MeteoBarbucha ČR** will be documented in this file.
   - Přidán 17. model **`GeoSphere AROME (1 km přímý)`** (`dataset.api.hub.geosphere.at/v1/timeseries/forecast/nwp-v2-1h-1km`, 100 % pokrytí ČR, dávkování 24 bodů/GET, 15 ze 16 parametrů vč. CAPE a hladiny sněžení `snowlmt`, nulová zátěž na Open-Meteo) — zapojený i do *Alternativních zdrojů* a automatické 429 zálohy (rozložení zátěže mezi 4 nezávislé servery).
 - **CI workflow (`.github/workflows/release-build.yml`):**
   - Aktualizovány GitHub Actions na nativní **Node.js 24** (`checkout@v7`, `setup-dotnet@v6`, `upload-artifact@v7`, `download-artifact@v8`) — nulová deprecation varování v GitHub Actions.
+- **Oprava pádu při přepínání Předpovědí, nové vrstvy map, živý kurzor, Výškovky/Sondáže & zvětšovací detail:**
+  - Opraven pád aplikace při přepínání předpovědí (Ranní / Odpolední) v `PeriodSelectorControl` a `PeriodSelectorViewModel` (trvalý `ComboBox` bez ničení v `SelectionChanged`, žádné `PresetGroupNames.Clear()` → spolehlivá automatická aktualizace Map ČR i Přehledu směny).
+  - Doplněna zatržítka **`Okresní města`** a **`Dálnice`** (`CzechHighwaysGeoData`, D0–D56) vedle `Kraje + ORP` v Mapách ČR i Přehledu směny (včetně uložení v `settings.v2.json`).
+  - Obnoven **interaktivní živý kurzor** zobrazující přesnou hodnotu pod myší přímo na mapě i ve spodní liště v **Mapách ČR** (s kliknutím na Bodový inspektor), v **Přehledu směny** (bez inspektoru) i ve **Výškovkách** (850/700/500 hPa bez inspektoru).
+  - Zkráceno čekání v `OpenMeteoRateLimiter` na rychlé přepnutí (~0,8 s) a doplněn automatický 429 fallback v **`ForecastOverviewService`** (Přehled směny automaticky přepíná na GeoSphere AROME 1 km + Bright Sky + MET Norway).
+  - Přejmenovány sekce **Evropa → Výškovky** (synchronizace pohybu map, živý kurzor, tlačítko *Zrušit výběr*, kliknutí otevře zvětšovací miniokno `MapZoomDialog`), **Sondy → Sondáže**, přidáno *Zrušit výběr* + klikací zvětšovací miniokno do **Synoptiky Evropy** a nahrazena ikonka **Radaru** čistou vektorovou radarovou ikonkou.
 
 ## [2.0.0-dev.3] - 2026-12-17 (větev `dev`)
 ### Added / Changed / Fixed

@@ -38,7 +38,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public event Action DataUpdated;
         public event Action StepUpdated;
         public event Action<string> StatusReported;
+        public event Action<string> CursorHoverReported;
         public event Action<int, string, string> TimelineUpdated;
+
+        public string OutputDir => _settings?.OutputDir;
 
         [ObservableProperty] private int _timeIndex;
         [ObservableProperty] private int _forecastDays = 4;
@@ -60,16 +63,30 @@ namespace MeteoBarbucha.Desktop.ViewModels
             ForecastDays = Math.Clamp(days, 2, 7);
         }
 
+        [RelayCommand]
+        public void ClearModelSelection()
+        {
+            foreach (var m in Models)
+                m.IsSelected = false;
+            LoadedModels.Clear();
+            StatusReported?.Invoke("Výběr modelů výškovek zrušen — vyberte alespoň jeden model.");
+            DataUpdated?.Invoke();
+        }
+
+        public void ReportCursorHover(string text) => CursorHoverReported?.Invoke(text ?? "");
+
         public async Task FetchAsync(CancellationToken ct = default)
         {
             var selected = Models.Where(m => m.IsSelected).ToList();
-            if (selected.Count == 0 && Models.Count > 0)
+            if (selected.Count == 0)
             {
-                Models[0].IsSelected = true;
-                selected.Add(Models[0]);
+                LoadedModels.Clear();
+                StatusReported?.Invoke("Není vybrán žádný model — zaškrtněte 1 až 5 modelů v horní liště.");
+                DataUpdated?.Invoke();
+                return;
             }
 
-            StatusReported?.Invoke("Stahuji výškovou analýzu Evropy (850 / 700 / 500 hPa)...");
+            StatusReported?.Invoke("Stahuji výškovky (850 / 700 / 500 hPa)...");
             var tasks = selected.Select(m => EuropeUpperAirService.FetchAsync(
                 m.Id, ForecastDays, _settings.OpenMeteoCustomKeyOrUrl,
                 msg => AppLogger.Info("[Evropa] " + msg), ct)).ToList();

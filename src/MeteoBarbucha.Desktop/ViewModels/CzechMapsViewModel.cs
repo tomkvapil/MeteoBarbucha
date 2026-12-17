@@ -89,6 +89,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
         [ObservableProperty] private ComparisonMode _comparisonMode = ComparisonMode.StandardValues;
         [ObservableProperty] private bool _showChmiStations = true;
         [ObservableProperty] private bool _showOrpBorders;
+        [ObservableProperty] private bool _showDistrictTowns;
+        [ObservableProperty] private bool _showHighways;
         [ObservableProperty] private double _zoomLevel = 1.0;
         [ObservableProperty] private string _orpSearchFilter = "";
         [ObservableProperty] private string _verificationSummaryText = "Verifikace ČHMÚ: čeká na data";
@@ -115,6 +117,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 SelectedParameter = _settings.GetSelectedParameter();
 
             ShowOrpBorders = _settings.ShowOrpBorders;
+            ShowDistrictTowns = _settings.ShowDistrictTowns;
+            ShowHighways = _settings.ShowHighways;
 
             var defaultSelected = new HashSet<string>(_settings.SelectedModelIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             if (defaultSelected.Count == 0)
@@ -316,6 +320,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
         {
             _settings.SelectedParameterKey = SelectedParameter.ToString();
             _settings.ShowOrpBorders = ShowOrpBorders;
+            _settings.ShowDistrictTowns = ShowDistrictTowns;
+            _settings.ShowHighways = ShowHighways;
             _settings.SelectedModelIds = Models
                 .Where(m => m.IsSelected)
                 .Select(m => m.Id)
@@ -334,6 +340,26 @@ namespace MeteoBarbucha.Desktop.ViewModels
             if (!_isInitializingSettings && _settings != null)
             {
                 _settings.ShowOrpBorders = value;
+                SettingsManager.Save(_settings);
+            }
+            VisualStepUpdated?.Invoke();
+        }
+
+        partial void OnShowDistrictTownsChanged(bool value)
+        {
+            if (!_isInitializingSettings && _settings != null)
+            {
+                _settings.ShowDistrictTowns = value;
+                SettingsManager.Save(_settings);
+            }
+            VisualStepUpdated?.Invoke();
+        }
+
+        partial void OnShowHighwaysChanged(bool value)
+        {
+            if (!_isInitializingSettings && _settings != null)
+            {
+                _settings.ShowHighways = value;
                 SettingsManager.Save(_settings);
             }
             VisualStepUpdated?.Invoke();

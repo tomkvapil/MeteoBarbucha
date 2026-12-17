@@ -347,7 +347,7 @@ namespace MeteoBarbucha.Core.Services
                 log?.Invoke("Stahuji výškovou analýzu Evropy 850/700/500 hPa (" + GetDisplayNameForId(apiModel) + ", " + totalPts + " bodů × 12 proměnných)...");
                 try
                 {
-                    json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, log, maxAttempts: 3).ConfigureAwait(false);
+                    json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, log, maxAttempts: 2).ConfigureAwait(false);
                     DiskCache.Put(url, json);
                 }
                 catch (OperationCanceledException)

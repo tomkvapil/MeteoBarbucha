@@ -205,6 +205,28 @@ namespace MeteoBarbucha.Desktop.Views
             chkOrp.IsCheckedChanged += (_, _) => _vm.ShowOrpBorders = chkOrp.IsChecked == true;
             rightStack.Children.Add(chkOrp);
 
+            var chkDistricts = new CheckBox
+            {
+                Content = "Okresní města",
+                IsChecked = _vm.ShowDistrictTowns,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(chkDistricts, "Zobrazit / skrýt 59 okresních měst ČR přímo na mapě.");
+            chkDistricts.IsCheckedChanged += (_, _) => _vm.ShowDistrictTowns = chkDistricts.IsChecked == true;
+            rightStack.Children.Add(chkDistricts);
+
+            var chkHighways = new CheckBox
+            {
+                Content = "Dálnice",
+                IsChecked = _vm.ShowHighways,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(chkHighways, "Zobrazit / skrýt síť hlavních dálnic ČR (D0–D56).");
+            chkHighways.IsCheckedChanged += (_, _) => _vm.ShowHighways = chkHighways.IsChecked == true;
+            rightStack.Children.Add(chkHighways);
+
             _periodPillText = new TextBlock { Text = "📅 " + _vm.Period.PeriodSummaryBadge, FontSize = 11.5, FontWeight = FontWeight.Medium, Classes = { "tabular" } };
             _periodPill = new Border { Classes = { "ShiftBadge" }, Child = _periodPillText };
             rightStack.Children.Add(_periodPill);
@@ -314,6 +336,8 @@ namespace MeteoBarbucha.Desktop.Views
                 req.Forecast = forecast;
                 req.ShowChmiStations = _vm.ShowChmiStations;
                 req.ShowOrpBorders = _vm.ShowOrpBorders;
+                req.ShowDistrictTowns = _vm.ShowDistrictTowns;
+                req.ShowHighways = _vm.ShowHighways;
                 if (forecast != null)
                 {
                     req.ValuesByRegion ??= new Dictionary<string, double?>();
@@ -425,13 +449,16 @@ namespace MeteoBarbucha.Desktop.Views
                 ZoomLevel = _syncedZoom,
                 ShowChmiStations = _vm.ShowChmiStations,
                 ShowOrpBorders = _vm.ShowOrpBorders,
+                ShowDistrictTowns = _vm.ShowDistrictTowns,
+                ShowHighways = _vm.ShowHighways,
                 ShowHeaderAndLegend = true
             };
 
             var vp = new SkiaViewportControl
             {
                 MinHeight = minHeight,
-                ZoomLevel = _syncedZoom
+                ZoomLevel = _syncedZoom,
+                InvalidateOnHover = true
             };
             vp.LayoutUpdated += (_, _) =>
             {
@@ -455,11 +482,30 @@ namespace MeteoBarbucha.Desktop.Views
                 req.ZoomLevel = state.ZoomLevel;
                 req.PanPxX = state.PanX + (rect.Width * (state.ZoomLevel - 1.0)) * 0.5;
                 req.PanPxY = state.PanY + (rect.Height * (state.ZoomLevel - 1.0)) * 0.5;
+                if (state.HoverScreenPoint.HasValue && state.HoverWorldCoordinate.HasValue)
+                {
+                    req.HoverScreenPoint = new SkiaSharp.SKPoint((float)state.HoverScreenPoint.Value.X, (float)state.HoverScreenPoint.Value.Y);
+                    req.HoverTooltipText = CzechMapSkiaRenderer.FormatHoverTooltip(req.Forecast, req.ModelKey, state.HoverWorldCoordinate.Value.Lon, state.HoverWorldCoordinate.Value.Lat);
+                }
+                else
+                {
+                    req.HoverScreenPoint = null;
+                    req.HoverTooltipText = null;
+                }
                 CzechMapSkiaRenderer.Render(canvas, rect, req);
             };
             vp.ViewportHoverChanged += (_, args) =>
             {
-                _vm.ReportCursorHover(args.WorldCoordinate.HasValue ? SkiaViewportControl.FormatCoordinateCzech(args.WorldCoordinate) : "");
+                if (args.WorldCoordinate.HasValue)
+                {
+                    string readout = CzechMapSkiaRenderer.FormatHoverTooltip(req.Forecast, req.ModelKey, args.WorldCoordinate.Value.Lon, args.WorldCoordinate.Value.Lat)
+                        ?? SkiaViewportControl.FormatCoordinateCzech(args.WorldCoordinate);
+                    _vm.ReportCursorHover(readout);
+                }
+                else
+                {
+                    _vm.ReportCursorHover("");
+                }
             };
             vp.ViewportClicked += (_, args) =>
             {

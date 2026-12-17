@@ -341,7 +341,7 @@ namespace MeteoBarbucha.Core.Services
                 {
                     try
                     {
-                        json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, maxAttempts: 3).ConfigureAwait(false);
+                        json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, maxAttempts: 2).ConfigureAwait(false);
                         DiskCache.Put(url, json);
                     }
                     catch (OperationCanceledException)
@@ -544,7 +544,7 @@ namespace MeteoBarbucha.Core.Services
                 {
                     try
                     {
-                        json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, maxAttempts: 3).ConfigureAwait(false);
+                        json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, maxAttempts: 2).ConfigureAwait(false);
                         DiskCache.Put(url, json);
                     }
                     catch (OperationCanceledException)

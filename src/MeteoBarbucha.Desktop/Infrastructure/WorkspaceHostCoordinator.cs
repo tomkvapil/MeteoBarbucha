@@ -177,7 +177,9 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             };
 
             ShiftOverview.StatusReported += PostStatus;
+            ShiftOverview.CursorHoverReported += txt => Dispatcher.UIThread.Post(() => _mainVm.CursorReadoutText = txt);
             EuropeUpperAir.StatusReported += PostStatus;
+            EuropeUpperAir.CursorHoverReported += txt => Dispatcher.UIThread.Post(() => _mainVm.CursorReadoutText = txt);
             EuropeUpperAir.TimelineUpdated += PostTimeline;
 
             Synoptic.StatusReported += PostStatus;

@@ -673,9 +673,9 @@ namespace MeteoBarbucha.Desktop.ViewModels
             {
                 case WorkspaceMode.CzechMaps: return "Mapy ČR";
                 case WorkspaceMode.ShiftOverview: return "Přehled směny (6 parametrů)";
-                case WorkspaceMode.EuropeUpperAir: return "Výšková analýza Evropy";
+                case WorkspaceMode.EuropeUpperAir: return "Výškovky";
                 case WorkspaceMode.Synoptic: return "Synoptika Evropy";
-                case WorkspaceMode.Soundings: return "Sondáže & Profily";
+                case WorkspaceMode.Soundings: return "Sondáže";
                 case WorkspaceMode.StationsDiagnostics: return "Stanice ČHMÚ & Verifikace";
                 case WorkspaceMode.Radar: return "Radar — Střední Evropa & ČR";
                 case WorkspaceMode.Satellite: return "Družice — EUMETSAT & ČHMÚ";

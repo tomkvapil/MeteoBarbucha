@@ -23,23 +23,23 @@ namespace MeteoBarbucha.Core.Infrastructure
         private static readonly object TimingLock = new object();
         private static DateTime _lastRequestStartUtc = DateTime.MinValue;
         private static DateTime _cooldownUntilUtc = DateTime.MinValue;
-        private const int MinSpacingMs = 180;
+        private const int MinSpacingMs = 120;
 
         /// <summary>
         /// Executes an HTTP GET against Open-Meteo with shared concurrency throttling,
-        /// polite request spacing, Retry-After / exponential backoff on HTTP 429, and global cooldown.
+        /// polite request spacing, fast Retry-After / short backoff on HTTP 429, and quick fallback handoff.
         /// </summary>
         public static async Task<string> GetStringWithBackoffAsync(
             HttpClient http,
             string url,
             CancellationToken ct = default,
             Action<string> log = null,
-            int maxAttempts = 3)
+            int maxAttempts = 2)
         {
             if (http == null) throw new ArgumentNullException(nameof(http));
             if (string.IsNullOrWhiteSpace(url)) throw new ArgumentNullException(nameof(url));
 
-            int attempts = Math.Max(1, Math.Min(4, maxAttempts));
+            int attempts = Math.Max(1, Math.Min(2, maxAttempts));
             for (int attempt = 0; attempt < attempts; attempt++)
             {
                 await WaitForSlotAsync(ct).ConfigureAwait(false);
@@ -94,7 +94,7 @@ namespace MeteoBarbucha.Core.Infrastructure
 
                 if (cooldownDelayMs > 0)
                 {
-                    await Task.Delay(Math.Min(cooldownDelayMs, 8000), ct).ConfigureAwait(false);
+                    await Task.Delay(Math.Min(cooldownDelayMs, 2000), ct).ConfigureAwait(false);
                     continue;
                 }
 
@@ -137,26 +137,21 @@ namespace MeteoBarbucha.Core.Infrastructure
         private static int ComputeRetryWaitMs(HttpResponseMessage resp, int attempt)
         {
             if (resp?.Headers?.RetryAfter?.Delta is TimeSpan delta && delta.TotalMilliseconds > 0)
-                return Math.Clamp((int)Math.Ceiling(delta.TotalMilliseconds), 1000, 12000);
+                return Math.Clamp((int)Math.Ceiling(delta.TotalMilliseconds), 500, 1800);
 
             if (resp?.Headers?.RetryAfter?.Date is DateTimeOffset retryAt)
             {
                 double diffMs = (retryAt.UtcDateTime - DateTime.UtcNow).TotalMilliseconds;
                 if (diffMs > 0)
-                    return Math.Clamp((int)Math.Ceiling(diffMs), 1000, 12000);
+                    return Math.Clamp((int)Math.Ceiling(diffMs), 500, 1800);
             }
 
-            return attempt switch
-            {
-                0 => 1500,
-                1 => 3500,
-                _ => 6500
-            };
+            return attempt == 0 ? 750 : 1200;
         }
 
         private static void RegisterCooldown(int waitMs)
         {
-            DateTime until = DateTime.UtcNow.AddMilliseconds(Math.Clamp(waitMs, 1000, 12000));
+            DateTime until = DateTime.UtcNow.AddMilliseconds(Math.Clamp(waitMs, 600, 2200));
             lock (TimingLock)
             {
                 if (until > _cooldownUntilUtc)

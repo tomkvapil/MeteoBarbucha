@@ -125,15 +125,15 @@
                 </StackPanel>
               </Button>
 
-              <!-- Mode 3: Výšková Evropa -->
+              <!-- Mode 3: Výškovky -->
               <Button Classes="RailBtn"
                       Classes.active="{Binding IsEuropeUpperAirActive}"
                       Command="{Binding SelectModeCommand}"
                       CommandParameter="{x:Static vm:WorkspaceMode.EuropeUpperAir}"
-                      ToolTip.Tip="[3] Výšková analýza Evropy (850 / 700 / 500 hPa)">
+                      ToolTip.Tip="[3] Výškovky (850 / 700 / 500 hPa)">
                 <StackPanel Spacing="2" HorizontalAlignment="Center">
                   <TextBlock Text="🌐" FontSize="15" HorizontalAlignment="Center" />
-                  <TextBlock Text="Evropa" FontSize="9.5" HorizontalAlignment="Center" />
+                  <TextBlock Text="Výškovky" FontSize="9.5" HorizontalAlignment="Center" />
                 </StackPanel>
               </Button>
 
@@ -149,15 +149,15 @@
                 </StackPanel>
               </Button>
 
-              <!-- Mode 5: Sondáže & Profily -->
+              <!-- Mode 5: Sondáže -->
               <Button Classes="RailBtn"
                       Classes.active="{Binding IsSoundingsActive}"
                       Command="{Binding SelectModeCommand}"
                       CommandParameter="{x:Static vm:WorkspaceMode.Soundings}"
-                      ToolTip.Tip="[5] Sondáže &amp; Profily (Meteogram, Tw0, Termodiagram)">
+                      ToolTip.Tip="[5] Sondáže (Meteogram, Nulová izoterma, Termodiagram)">
                 <StackPanel Spacing="2" HorizontalAlignment="Center">
                   <TextBlock Text="📈" FontSize="15" HorizontalAlignment="Center" />
-                  <TextBlock Text="Sondy" FontSize="9.5" HorizontalAlignment="Center" />
+                  <TextBlock Text="Sondáže" FontSize="9.5" HorizontalAlignment="Center" />
                 </StackPanel>
               </Button>
 
@@ -178,14 +178,25 @@
                       Margin="12,6"
                       Background="{DynamicResource RailDividerBrush}" />
 
-              <!-- Mode 7: Radar -->
+              <!-- Mode 7: Radar (crisp vector radar scope icon instead of phone signal bars) -->
               <Button Classes="RailBtn"
                       Classes.active="{Binding IsRadarActive}"
                       Command="{Binding SelectModeCommand}"
                       CommandParameter="{x:Static vm:WorkspaceMode.Radar}"
                       ToolTip.Tip="[7] Radar — Střední Evropa (RainViewer) &amp; ČHMÚ CZRAD">
                 <StackPanel Spacing="2" HorizontalAlignment="Center">
-                  <TextBlock Text="📶" FontSize="15" HorizontalAlignment="Center" />
+                  <Canvas Width="18" Height="18" HorizontalAlignment="Center">
+                    <Ellipse Canvas.Left="1" Canvas.Top="1" Width="16" Height="16"
+                             Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.35" Fill="Transparent" />
+                    <Ellipse Canvas.Left="4.5" Canvas.Top="4.5" Width="9" Height="9"
+                             Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.0" Fill="Transparent" />
+                    <Line StartPoint="9,1" EndPoint="9,17" Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="0.7" Opacity="0.6" />
+                    <Line StartPoint="1,9" EndPoint="17,9" Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="0.7" Opacity="0.6" />
+                    <Path Data="M 9,9 L 15.2,4.6 A 7.5,7.5 0 0 1 16.4,9 Z" Fill="#22C55E" Opacity="0.55" />
+                    <Line StartPoint="9,9" EndPoint="15.2,4.6" Stroke="#22C55E" StrokeThickness="1.4" />
+                    <Ellipse Canvas.Left="11.2" Canvas.Top="5.2" Width="2.8" Height="2.8" Fill="#22C55E" />
+                    <Ellipse Canvas.Left="7.8" Canvas.Top="7.8" Width="2.4" Height="2.4" Fill="{DynamicResource TextPrimaryBrush}" />
+                  </Canvas>
                   <TextBlock Text="Radar" FontSize="9.5" HorizontalAlignment="Center" />
                 </StackPanel>
               </Button>

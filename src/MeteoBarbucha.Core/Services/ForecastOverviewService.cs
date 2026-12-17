@@ -126,7 +126,7 @@ namespace MeteoBarbucha.Core.Services
                 log?.Invoke("Stahuji přehled 6 parametrů (Tmin, Tmax, Srážky, Sníh, Vítr, Počasí) pro " + omModels.Count + " modelů v 1 dotazu...");
                 try
                 {
-                    json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, log, maxAttempts: 3).ConfigureAwait(false);
+                    json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, log, maxAttempts: 2).ConfigureAwait(false);
                     DiskCache.Put(url, json);
                 }
                 catch (OperationCanceledException)
@@ -137,7 +137,15 @@ namespace MeteoBarbucha.Core.Services
                 {
                     json = DiskCache.TryGetStale(url, out _);
                     if (string.IsNullOrEmpty(json))
+                    {
+                        log?.Invoke("⚠ Open-Meteo nedostupné (" + HttpNetworkHelper.FormatDetailedError(ex) + ") — přepínám Přehled směny na otevřené alternativní zdroje (GeoSphere AROME 1 km + Bright Sky + MET Norway)!");
+                        AppLogger.Warn("[Přehled směny] Open-Meteo selhalo (" + ex.Message + ") — použit automatický fallback na alternativní zdroje.");
+                        var altBundle = await BuildOverviewFromAlternativeProvidersAsync(cleanStart, exclusiveEnd, cleanEnd, windInMs, log, ct).ConfigureAwait(false);
+                        if (altBundle != null && altBundle.Models.Count > 0)
+                            return altBundle;
+
                         throw new Exception("Přehled 6 parametrů nelze načíst: " + HttpNetworkHelper.FormatDetailedError(ex), ex);
+                    }
                 }
             }
 
@@ -286,6 +294,79 @@ namespace MeteoBarbucha.Core.Services
         }
 
         private static ForecastResult CreateSubResult(
+            CzechWeatherParameter param,
+            string unit,
+            bool windInMs,
+            int days,
+            string periodDesc,
+            List<WeatherModelInfo> models)
+        {
+            return CreateSubResultImpl(param, unit, windInMs, days, periodDesc, models);
+        }
+
+        private static async Task<ForecastOverviewBundle> BuildOverviewFromAlternativeProvidersAsync(
+            DateTime cleanStart,
+            DateTime exclusiveEnd,
+            DateTime cleanEnd,
+            bool windInMs,
+            Action<string> log,
+            CancellationToken ct)
+        {
+            var altModels = AlternativeWeatherProviders.GetDefaultAlternativeModels();
+            if (altModels.Count == 0)
+                return null;
+
+            string periodDesc = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0:dd.MM.yyyy HH:00} – {1:dd.MM.yyyy HH:00} ({2:0} h) • Záloha: GeoSphere/DWD/Yr",
+                cleanStart, exclusiveEnd, (exclusiveEnd - cleanStart).TotalHours);
+            int days = Math.Max(1, (int)Math.Ceiling((exclusiveEnd - cleanStart).TotalDays));
+            string windUnit = windInMs ? "m/s" : "km/h";
+
+            async Task<ForecastResult> FetchAltSubAsync(CzechWeatherParameter p, string unit)
+            {
+                var pInfo = CzechData.GetParameterInfo(p);
+                var sub = CreateSubResultImpl(p, unit, windInMs, days, periodDesc, new List<WeatherModelInfo>());
+                await AlternativeWeatherProviders.PopulateAlternativeModelsAsync(
+                    altModels, sub, cleanStart, cleanEnd, pInfo, null, null, ct).ConfigureAwait(false);
+                EnsembleStats.SnapshotBaseValues(sub);
+                return sub;
+            }
+
+            // Populate Tmin first so DiskCache warms all GeoSphere/BrightSky/MetNo HTTP responses in one pass,
+            // then the remaining 6 parameters evaluate purely from DiskCache in milliseconds!
+            var tmin = await FetchAltSubAsync(CzechWeatherParameter.Temperature2mMin, "°C").ConfigureAwait(false);
+            if (tmin.Models == null || tmin.Models.Count == 0)
+                return null;
+
+            var tmax = await FetchAltSubAsync(CzechWeatherParameter.Temperature2mMax, "°C").ConfigureAwait(false);
+            var precip = await FetchAltSubAsync(CzechWeatherParameter.TotalPrecipitation, "mm").ConfigureAwait(false);
+            var snow = await FetchAltSubAsync(CzechWeatherParameter.Snowfall, "cm").ConfigureAwait(false);
+            var wind = await FetchAltSubAsync(CzechWeatherParameter.WindSpeed10m, windUnit).ConfigureAwait(false);
+            var gusts = await FetchAltSubAsync(CzechWeatherParameter.WindGusts10m, windUnit).ConfigureAwait(false);
+            var weather = await FetchAltSubAsync(CzechWeatherParameter.SignificantWeather, "WMO").ConfigureAwait(false);
+
+            var bundle = new ForecastOverviewBundle
+            {
+                PeriodDescription = periodDesc,
+                FetchedAt = DateTime.Now,
+                WindInMs = windInMs,
+                Models = new List<WeatherModelInfo>(tmin.Models),
+                Tmin = tmin,
+                Tmax = tmax,
+                Precip = precip,
+                Snow = snow,
+                Wind = wind,
+                WindGusts = gusts,
+                Weather = weather
+            };
+            foreach (var kv in tmin.ModelRunTimes) bundle.ModelRunTimes[kv.Key] = kv.Value;
+            foreach (var kv in tmin.ModelRunUtcTimes) bundle.ModelRunUtcTimes[kv.Key] = kv.Value;
+            log?.Invoke("Přehled směny načten ze záložních otevřených zdrojů (" + bundle.Models.Count + " mod.).");
+            return bundle;
+        }
+
+        private static ForecastResult CreateSubResultImpl(
             CzechWeatherParameter param,
             string unit,
             bool windInMs,

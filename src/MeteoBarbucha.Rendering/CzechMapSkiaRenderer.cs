@@ -29,7 +29,11 @@ namespace MeteoBarbucha.Rendering
         public double PanOffsetLat { get; set; }
         public bool ShowChmiStations { get; set; } = true;
         public bool ShowOrpBorders { get; set; }
+        public bool ShowDistrictTowns { get; set; }
+        public bool ShowHighways { get; set; }
         public bool ShowHeaderAndLegend { get; set; } = true;
+        public SKPoint? HoverScreenPoint { get; set; }
+        public string HoverTooltipText { get; set; }
     }
 
     /// <summary>
@@ -108,6 +112,7 @@ namespace MeteoBarbucha.Rendering
         private static readonly Lazy<SKPath> StaticCzechOuterBorderMercatorPath = new(BuildStaticCzechOuterBorderMercatorPath);
         private static readonly Lazy<List<float[]>> StaticCzechOuterBorderLonLatRings = new(BuildStaticCzechOuterBorderLonLatRings);
         private static readonly Lazy<SKPath> StaticCzechRiversMercatorPath = new(BuildStaticCzechRiversMercatorPath);
+        private static readonly Lazy<SKPath> StaticCzechHighwaysMercatorPath = new(BuildStaticCzechHighwaysMercatorPath);
         private static readonly Lazy<SKPath> StaticOrpMercatorPath = new(BuildStaticOrpMercatorPath);
         private static readonly Lazy<SKPath> StaticNeighborBordersMercatorPath = new(BuildStaticNeighborBordersMercatorPath);
         private static readonly Lazy<byte[]> StaticCzechiaRasterMask = new(BuildStaticCzechiaRasterMask);
@@ -290,6 +295,25 @@ namespace MeteoBarbucha.Rendering
                 {
                     float mx = (float)(river[k] * Math.PI / 180.0);
                     float my = (float)(-ColorRamps.MercatorY(river[k + 1]));
+                    if (k == 0) path.MoveTo(mx, my);
+                    else path.LineTo(mx, my);
+                }
+            }
+            return path;
+        }
+
+        private static SKPath BuildStaticCzechHighwaysMercatorPath()
+        {
+            var path = new SKPath();
+            if (CzechHighwaysGeoData.Motorways == null) return path;
+            for (int i = 0; i < CzechHighwaysGeoData.Motorways.Length; i++)
+            {
+                var hw = CzechHighwaysGeoData.Motorways[i];
+                if (hw == null || hw.Length < 4) continue;
+                for (int k = 0; k < hw.Length - 1; k += 2)
+                {
+                    float mx = (float)(hw[k] * Math.PI / 180.0);
+                    float my = (float)(-ColorRamps.MercatorY(hw[k + 1]));
                     if (k == 0) path.MoveTo(mx, my);
                     else path.LineTo(mx, my);
                 }
@@ -670,6 +694,31 @@ namespace MeteoBarbucha.Rendering
                 canvas.DrawPath(StaticCzechRiversMercatorPath.Value, riverPaint);
             }
 
+            if (req.ShowHighways)
+            {
+                using var hwHalo = new SKPaint
+                {
+                    Color = new SKColor(255, 255, 255, 195),
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 2.6f / (float)scale,
+                    StrokeCap = SKStrokeCap.Round,
+                    StrokeJoin = SKStrokeJoin.Round,
+                    IsAntialias = true
+                };
+                canvas.DrawPath(StaticCzechHighwaysMercatorPath.Value, hwHalo);
+
+                using var hwStroke = new SKPaint
+                {
+                    Color = new SKColor(217, 119, 6, 235),
+                    Style = SKPaintStyle.Stroke,
+                    StrokeWidth = 1.45f / (float)scale,
+                    StrokeCap = SKStrokeCap.Round,
+                    StrokeJoin = SKStrokeJoin.Round,
+                    IsAntialias = true
+                };
+                canvas.DrawPath(StaticCzechHighwaysMercatorPath.Value, hwStroke);
+            }
+
             if (req.ShowOrpBorders)
             {
                 using var orpBorder = new SKPaint
@@ -725,6 +774,12 @@ namespace MeteoBarbucha.Rendering
                 canvas.DrawRoundRect(pill, 5, 5, pillBg);
                 using var zPaint = new SKPaint { Color = SKColors.White, IsAntialias = true };
                 canvas.DrawText(zText, pill.MidX, pill.MidY + 4, SKTextAlign.Center, FontBadgeBold, zPaint);
+            }
+
+            // Interactive cursor hover value tooltip (when pointer is over map)
+            if (req.HoverScreenPoint.HasValue && !string.IsNullOrEmpty(req.HoverTooltipText))
+            {
+                DrawCursorTooltip(canvas, mapRect, req.HoverScreenPoint.Value, req.HoverTooltipText);
             }
 
             canvas.Restore(); // end mapRect clip
@@ -1057,8 +1112,8 @@ namespace MeteoBarbucha.Rendering
                 placed.Add(new SKRect(pt.X - 2, pt.Y - 9, box.Right + 2, pt.Y + 6));
             }
 
-            // Progressive 59 District towns at zoom >= 1.35x
-            if (zoom >= 1.35)
+            // District towns (59 towns): controlled directly by ShowDistrictTowns checkbox
+            if (req.ShowDistrictTowns)
             {
                 DrawTownTier(canvas, mapRect, OrpCatalog.DistrictTowns, project, placed, FontDistrict, 2.0f, new SKColor(30, 41, 59));
             }
@@ -1068,6 +1123,120 @@ namespace MeteoBarbucha.Rendering
             {
                 DrawTownTier(canvas, mapRect, OrpCatalog.SecondaryOrpTowns, project, placed, FontOrp, 1.6f, new SKColor(51, 65, 85));
             }
+        }
+
+        /// <summary>
+        /// Samples the interpolated meteorological value at (lon, lat) matching the rendered IDW field.
+        /// </summary>
+        public static double? SampleForecastValueAt(ForecastResult forecast, string modelKey, double lon, double lat)
+        {
+            if (forecast?.GridPoints == null || forecast.GridPoints.Count == 0 || string.IsNullOrEmpty(modelKey))
+                return null;
+
+            bool isCategorical = forecast.Parameter == CzechWeatherParameter.SignificantWeather ||
+                                 forecast.Parameter == CzechWeatherParameter.WinterRoadIndex;
+            double cosLat = Math.Cos(49.8 * Math.PI / 180.0);
+            double xMetric = lon * cosLat;
+
+            double sumW = 0.0;
+            double sumWV = 0.0;
+            double bestD2 = double.MaxValue;
+            double? nearestVal = null;
+
+            for (int i = 0; i < forecast.GridPoints.Count; i++)
+            {
+                var gp = forecast.GridPoints[i];
+                double? v = WeatherService.GetEffectiveGridPointValue(forecast, gp, modelKey, forecast.SelectedTimeStepIndex);
+                if (!v.HasValue) continue;
+
+                double dx = gp.Longitude * cosLat - xMetric;
+                double dy = gp.Latitude - lat;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2;
+                    nearestVal = v.Value;
+                }
+                if (d2 < 1e-8)
+                    return v.Value;
+
+                double w = 1.0 / d2;
+                sumW += w;
+                sumWV += w * v.Value;
+            }
+
+            if (!nearestVal.HasValue || bestD2 > 0.35)
+                return null;
+            return isCategorical ? nearestVal : (sumW > 0 ? sumWV / sumW : nearestVal);
+        }
+
+        /// <summary>
+        /// Formats an interactive cursor readout (region + live value in Czech formatting + coordinates).
+        /// </summary>
+        public static string FormatHoverTooltip(ForecastResult forecast, string modelKey, double lon, double lat)
+        {
+            if (!IsInsideCzechiaRasterMask(lon, lat))
+                return null;
+
+            string regionCode = CzechData.FindRegionCode(lat, lon);
+            var reg = CzechData.Regions.Find(r => r.Code == regionCode);
+            string place = reg != null ? reg.Name : "ČR";
+
+            double? val = SampleForecastValueAt(forecast, modelKey, lon, lat);
+            if (!val.HasValue)
+                return string.Format(ColorRamps.CzCulture, "{0} ({1:0.00}°N, {2:0.00}°E)", place, lat, lon);
+
+            string formattedVal;
+            if (forecast.Parameter == CzechWeatherParameter.SignificantWeather)
+                formattedVal = CzechData.GetWmoShortLabel(val.Value);
+            else if (forecast.Parameter == CzechWeatherParameter.WinterRoadIndex)
+                formattedVal = WinterRoadCalculator.GetShortLabel(val.Value);
+            else
+            {
+                string unit = string.IsNullOrEmpty(forecast.Unit) ? "" : " " + forecast.Unit;
+                string fmt = forecast.Parameter == CzechWeatherParameter.FreezingLevelHeight ||
+                             forecast.Parameter == CzechWeatherParameter.Cape ||
+                             forecast.Parameter == CzechWeatherParameter.CloudCover
+                    ? "0" : "0.0";
+                formattedVal = ColorRamps.FormatCz(val.Value, fmt) + unit;
+            }
+
+            return string.Format(ColorRamps.CzCulture, "{0}: {1}  ({2:0.00}°N, {3:0.00}°E)", place, formattedVal, lat, lon);
+        }
+
+        /// <summary>
+        /// Draws a crisp floating tooltip pill next to the mouse cursor (clamped inside mapRect).
+        /// </summary>
+        public static void DrawCursorTooltip(SKCanvas canvas, SKRect mapRect, SKPoint cursorPt, string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !mapRect.Contains(cursorPt))
+                return;
+
+            using (var ring = new SKPaint { Color = SKColors.White, Style = SKPaintStyle.Stroke, StrokeWidth = 2.2f, IsAntialias = true })
+                canvas.DrawCircle(cursorPt, 4.5f, ring);
+            using (var dot = new SKPaint { Color = new SKColor(14, 165, 233), Style = SKPaintStyle.Fill, IsAntialias = true })
+                canvas.DrawCircle(cursorPt, 3.0f, dot);
+
+            float textW = FontBadgeBold.MeasureText(text);
+            float padX = 8f;
+            float boxW = textW + padX * 2f;
+            float boxH = 22f;
+
+            float x = cursorPt.X + 12f;
+            float y = cursorPt.Y - boxH - 8f;
+            if (x + boxW > mapRect.Right - 4f) x = cursorPt.X - boxW - 12f;
+            if (x < mapRect.Left + 4f) x = mapRect.Left + 4f;
+            if (y < mapRect.Top + 4f) y = cursorPt.Y + 14f;
+            if (y + boxH > mapRect.Bottom - 4f) y = mapRect.Bottom - boxH - 4f;
+
+            var box = new SKRect(x, y, x + boxW, y + boxH);
+            using var bg = new SKPaint { Color = new SKColor(15, 23, 42, 232), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var border = new SKPaint { Color = new SKColor(56, 189, 248, 220), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true };
+            using var txt = new SKPaint { Color = SKColors.White, IsAntialias = true };
+
+            canvas.DrawRoundRect(box, 5f, 5f, bg);
+            canvas.DrawRoundRect(box, 5f, 5f, border);
+            canvas.DrawText(text, box.Left + padX, box.MidY + 4f, SKTextAlign.Left, FontBadgeBold, txt);
         }
 
         private static void DrawTownTier(

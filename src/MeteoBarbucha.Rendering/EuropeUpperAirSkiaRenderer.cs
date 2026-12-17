@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using MeteoBarbucha.Core.Geo;
+using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Services;
 using SkiaSharp;
 
@@ -23,6 +24,11 @@ namespace MeteoBarbucha.Rendering
         public UpperAirLevel Level { get; set; } = UpperAirLevel.Hpa850;
         public int TimeIndex { get; set; }
         public bool CompactMode { get; set; }
+        public double ZoomLevel { get; set; } = 1.0;
+        public double PanX { get; set; }
+        public double PanY { get; set; }
+        public SKPoint? HoverScreenPoint { get; set; }
+        public string HoverTooltipText { get; set; }
     }
 
     /// <summary>
@@ -99,12 +105,126 @@ namespace MeteoBarbucha.Rendering
                 bounds.Left + (bounds.Width + dw) * 0.5f,
                 bounds.Top + (bounds.Height + dh) * 0.5f);
 
+            canvas.Save();
+            canvas.Translate((float)req.PanX, (float)req.PanY);
+            canvas.Scale((float)Math.Max(0.25, req.ZoomLevel), (float)Math.Max(0.25, req.ZoomLevel));
             using var img = SKImage.FromBitmap(cached);
             if (img != null)
             {
-                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+                var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None);
                 canvas.DrawImage(img, dst, sampling);
             }
+            canvas.Restore();
+
+            // Draw crisp unscaled interactive cursor tooltip on top
+            if (req.HoverScreenPoint.HasValue && !string.IsNullOrEmpty(req.HoverTooltipText))
+            {
+                CzechMapSkiaRenderer.DrawCursorTooltip(canvas, bounds, req.HoverScreenPoint.Value, req.HoverTooltipText);
+            }
+        }
+
+        /// <summary>
+        /// Converts a screen pixel coordinate inside the Europe upper-air viewport into WGS-84 (lon, lat),
+        /// accounting for viewport zoom/pan and the conformal Web Mercator aspect-fit sub-rectangle.
+        /// </summary>
+        public static GeoPoint? ScreenToLatLon(
+            SKRect bounds,
+            double zoomLevel,
+            double panX,
+            double panY,
+            bool compactMode,
+            float screenX,
+            float screenY)
+        {
+            if (bounds.Width < 24 || bounds.Height < 24) return null;
+            double z = Math.Max(0.25, zoomLevel);
+            double contentX = (screenX - panX) / z;
+            double contentY = (screenY - panY) / z;
+
+            int cw = compactMode ? 620 : 960;
+            int ch = compactMode ? 454 : 684;
+            double fitScale = Math.Min(bounds.Width / cw, bounds.Height / ch);
+            double dstLeft = bounds.Left + (bounds.Width - cw * fitScale) * 0.5;
+            double dstTop = bounds.Top + (bounds.Height - ch * fitScale) * 0.5;
+
+            double bx = (contentX - dstLeft) / fitScale;
+            double by = (contentY - dstTop) / fitScale;
+
+            double headerH = compactMode ? 24.0 : 30.0;
+            double legendH = compactMode ? 24.0 : 28.0;
+            double availW = cw;
+            double availH = ch - headerH - legendH;
+
+            double xMin = EuropeUpperAirData.MinLon * Math.PI / 180.0;
+            double xMax = EuropeUpperAirData.MaxLon * Math.PI / 180.0;
+            double yMin = ColorRamps.MercatorY(EuropeUpperAirData.MinLat);
+            double yMax = ColorRamps.MercatorY(EuropeUpperAirData.MaxLat);
+            double conformalAspect = (xMax - xMin) / (yMax - yMin);
+
+            double mapW = availW;
+            double mapH = mapW / conformalAspect;
+            if (mapH > availH)
+            {
+                mapH = availH;
+                mapW = mapH * conformalAspect;
+            }
+            double mapLeft = (availW - mapW) * 0.5;
+            double mapTop = headerH + (availH - mapH) * 0.5;
+
+            if (bx < mapLeft || bx > mapLeft + mapW || by < mapTop || by > mapTop + mapH)
+                return null;
+
+            double nx = (bx - mapLeft) / mapW;
+            double ny = (by - mapTop) / mapH;
+            double lon = (xMin + nx * (xMax - xMin)) * 180.0 / Math.PI;
+            double mercY = yMax - ny * (yMax - yMin);
+            double lat = ColorRamps.InverseMercatorY(mercY);
+            if (lon < EuropeUpperAirData.MinLon || lon > EuropeUpperAirData.MaxLon ||
+                lat < EuropeUpperAirData.MinLat || lat > EuropeUpperAirData.MaxLat)
+                return null;
+
+            return new GeoPoint((float)lon, (float)lat);
+        }
+
+        /// <summary>
+        /// Formats a live interactive hover tooltip for the specified upper-air pressure level (850 / 700 / 500 hPa).
+        /// </summary>
+        public static string FormatHoverTooltip(EuropeUpperAirData data, UpperAirLevel level, int timeIndex, double lon, double lat)
+        {
+            if (data == null || data.Times == null || data.Times.Count == 0)
+                return null;
+            int ti = Math.Clamp(timeIndex, 0, data.Times.Count - 1);
+
+            double?[][] scalarSrc = level == UpperAirLevel.Hpa850 ? data.T850
+                : level == UpperAirLevel.Hpa700 ? data.Rh700 : data.T500;
+            double?[][] zSrc = level == UpperAirLevel.Hpa850 ? data.Z850
+                : level == UpperAirLevel.Hpa700 ? data.Z700 : data.Z500;
+            double?[][] wsSrc = level == UpperAirLevel.Hpa850 ? data.Ws850
+                : level == UpperAirLevel.Hpa700 ? data.Ws700 : data.Ws500;
+
+            double? sVal = data.SampleBilinear(scalarSrc, lat, lon, ti);
+            double? zVal = data.SampleBilinear(zSrc, lat, lon, ti);
+            double? wsVal = data.SampleBilinear(wsSrc, lat, lon, ti);
+
+            string latHem = lat >= 0 ? "°N" : "°S";
+            string lonHem = lon >= 0 ? "°E" : "°W";
+            string coord = string.Format(ColorRamps.CzCulture, "{0:0.0}{1} {2:0.0}{3}", Math.Abs(lat), latHem, Math.Abs(lon), lonHem);
+
+            var parts = new List<string>(4);
+            if (sVal.HasValue)
+            {
+                if (level == UpperAirLevel.Hpa700)
+                    parts.Add($"RH {ColorRamps.FormatCz(Math.Clamp(sVal.Value, 0, 100), "0")} %");
+                else
+                    parts.Add($"T {ColorRamps.FormatCz(sVal.Value, "0.0")} °C");
+            }
+            if (zVal.HasValue)
+                parts.Add($"Z {ColorRamps.FormatCz(zVal.Value, "0.0")} gpdm");
+            if (wsVal.HasValue)
+                parts.Add($"Vítr {ColorRamps.FormatCz(wsVal.Value, "0")} km/h");
+
+            string vals = parts.Count > 0 ? string.Join(" | ", parts) : "bez dat";
+            return $"{(int)level} hPa: {vals}  ({coord})";
         }
 
         private static void RenderInternal(SKCanvas canvas, SKRect bounds, EuropeUpperAirRenderRequest req)

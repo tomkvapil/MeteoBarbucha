@@ -85,6 +85,16 @@ namespace MeteoBarbucha.Desktop.ViewModels
             DataUpdated?.Invoke();
         }
 
+        [RelayCommand]
+        public void ClearServiceSelection()
+        {
+            foreach (var s in Services)
+                s.IsSelected = false;
+            ActiveCards.Clear();
+            StatusReported?.Invoke("Výběr synoptických služeb zrušen — zaškrtněte alespoň jednu službu.");
+            DataUpdated?.Invoke();
+        }
+
         public async Task FetchAsync(CancellationToken ct = default)
         {
             StatusReported?.Invoke("Stahuji synoptické mapy (ČHMÚ, DWD, Met Office, KNMI, Met Éireann)...");

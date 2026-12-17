@@ -76,6 +76,8 @@ namespace MeteoBarbucha.Desktop.Views
             seg.Child = segStack;
             barGrid.Children.Add(seg);
 
+            var rightToggles = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+
             var chkOrp = new CheckBox
             {
                 Content = "Kraje + ORP",
@@ -85,8 +87,32 @@ namespace MeteoBarbucha.Desktop.Views
             };
             ToolTip.SetTip(chkOrp, "Nezaškrtnuto = jen 14 krajů; zaškrtnuto = zobrazit navíc 206 obvodů ORP.");
             chkOrp.IsCheckedChanged += (_, _) => _vm.ShowOrpBorders = chkOrp.IsChecked == true;
-            Grid.SetColumn(chkOrp, 2);
-            barGrid.Children.Add(chkOrp);
+            rightToggles.Children.Add(chkOrp);
+
+            var chkDistricts = new CheckBox
+            {
+                Content = "Okresní města",
+                IsChecked = _vm.ShowDistrictTowns,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(chkDistricts, "Zobrazit / skrýt 59 okresních měst ČR přímo na mapě.");
+            chkDistricts.IsCheckedChanged += (_, _) => _vm.ShowDistrictTowns = chkDistricts.IsChecked == true;
+            rightToggles.Children.Add(chkDistricts);
+
+            var chkHighways = new CheckBox
+            {
+                Content = "Dálnice",
+                IsChecked = _vm.ShowHighways,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(chkHighways, "Zobrazit / skrýt síť hlavních dálnic ČR (D0–D56).");
+            chkHighways.IsCheckedChanged += (_, _) => _vm.ShowHighways = chkHighways.IsChecked == true;
+            rightToggles.Children.Add(chkHighways);
+
+            Grid.SetColumn(rightToggles, 2);
+            barGrid.Children.Add(rightToggles);
 
             subBar.Child = barGrid;
 
@@ -175,9 +201,24 @@ namespace MeteoBarbucha.Desktop.Views
                     ValuesByRegion = regionVals,
                     ShowHeaderAndLegend = true,
                     ShowChmiStations = false,
-                    ShowOrpBorders = _vm.ShowOrpBorders
+                    ShowOrpBorders = _vm.ShowOrpBorders,
+                    ShowDistrictTowns = _vm.ShowDistrictTowns,
+                    ShowHighways = _vm.ShowHighways
                 };
-                var vp = new SkiaViewportControl { MinHeight = 220 };
+                var vp = new SkiaViewportControl
+                {
+                    MinHeight = 220,
+                    InvalidateOnHover = true
+                };
+                vp.ScreenToWorldConverter = (screenPt, size, state) =>
+                {
+                    var skRect = new SkiaSharp.SKRect(0, 0, (float)size.Width, (float)size.Height);
+                    double panCenterX = state.PanX + (size.Width * (state.ZoomLevel - 1.0)) * 0.5;
+                    double panCenterY = state.PanY + (size.Height * (state.ZoomLevel - 1.0)) * 0.5;
+                    return CzechMapSkiaRenderer.ScreenToLatLon(
+                        skRect, state.ZoomLevel, panCenterX, panCenterY, req.ShowHeaderAndLegend,
+                        (float)screenPt.X, (float)screenPt.Y);
+                };
                 vp.ViewTransformChanged += (_, t) =>
                 {
                     if (syncing) return;
@@ -190,11 +231,34 @@ namespace MeteoBarbucha.Desktop.Views
                     }
                     finally { syncing = false; }
                 };
+                vp.ViewportHoverChanged += (_, args) =>
+                {
+                    if (args.WorldCoordinate.HasValue)
+                    {
+                        string readout = CzechMapSkiaRenderer.FormatHoverTooltip(req.Forecast, req.ModelKey, args.WorldCoordinate.Value.Lon, args.WorldCoordinate.Value.Lat)
+                            ?? SkiaViewportControl.FormatCoordinateCzech(args.WorldCoordinate);
+                        _vm.ReportCursorHover($"{title} • {readout}");
+                    }
+                    else
+                    {
+                        _vm.ReportCursorHover("");
+                    }
+                };
                 vp.RenderCallback = (canvas, rect, state) =>
                 {
                     req.ZoomLevel = state.ZoomLevel;
                     req.PanPxX = state.PanX + (rect.Width * (state.ZoomLevel - 1.0)) * 0.5;
                     req.PanPxY = state.PanY + (rect.Height * (state.ZoomLevel - 1.0)) * 0.5;
+                    if (state.HoverScreenPoint.HasValue && state.HoverWorldCoordinate.HasValue)
+                    {
+                        req.HoverScreenPoint = new SkiaSharp.SKPoint((float)state.HoverScreenPoint.Value.X, (float)state.HoverScreenPoint.Value.Y);
+                        req.HoverTooltipText = CzechMapSkiaRenderer.FormatHoverTooltip(req.Forecast, req.ModelKey, state.HoverWorldCoordinate.Value.Lon, state.HoverWorldCoordinate.Value.Lat);
+                    }
+                    else
+                    {
+                        req.HoverScreenPoint = null;
+                        req.HoverTooltipText = null;
+                    }
                     CzechMapSkiaRenderer.Render(canvas, rect, req);
                 };
                 viewports.Add(vp);

@@ -228,10 +228,20 @@ namespace MeteoBarbucha.Desktop.ViewModels
             DateTime now = _clock();
             _groups = ForecastPeriodPresets.GetGroups(now);
 
-            if (populateCollections || PresetGroupNames.Count != _groups.Count)
+            // NEVER call PresetGroupNames.Clear() while an Avalonia ComboBox is bound to it
+            // if the group names are already populated (clearing mid-SelectionChanged crashes Avalonia Popup).
+            if (PresetGroupNames.Count != _groups.Count)
             {
                 PresetGroupNames.Clear();
                 foreach (var g in _groups) PresetGroupNames.Add(g.Name);
+            }
+            else
+            {
+                for (int i = 0; i < _groups.Count; i++)
+                {
+                    if (PresetGroupNames[i] != _groups[i].Name)
+                        PresetGroupNames[i] = _groups[i].Name;
+                }
             }
 
             int gi = Math.Clamp(SelectedGroupIndex, 0, Math.Max(0, _groups.Count - 1));
@@ -344,7 +354,14 @@ namespace MeteoBarbucha.Desktop.ViewModels
 
         partial void OnSelectedGroupIndexChanged(int value)
         {
-            SelectedPresetIndex = 0;
+            int clamped = _groups.Count > 0 ? Math.Clamp(value, 0, _groups.Count - 1) : 0;
+            if (clamped != value)
+            {
+                SelectedGroupIndex = clamped;
+                return;
+            }
+            _selectedPresetIndex = 0;
+            OnPropertyChanged(nameof(SelectedPresetIndex));
             RefreshGroupsFromClock(populateCollections: true);
             OnPropertyChanged(nameof(PeriodSummaryBadge));
             OnPropertyChanged(nameof(IsShiftedNextDay));
