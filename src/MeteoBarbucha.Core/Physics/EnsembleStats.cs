@@ -39,6 +39,8 @@ namespace MeteoBarbucha.Core.Physics
     {
         public const string KeyMean = "prumer_modelu";
         public const string KeyMedian = "median_modelu";
+        public const string KeyMin = "min_modelu";
+        public const string KeyMaxValue = "max_hodnota_modelu";
         public const string KeyP10 = "p10_modelu";
         public const string KeyP90 = "p90_modelu";
         public const string KeyMax = "max_modelu";
@@ -49,6 +51,8 @@ namespace MeteoBarbucha.Core.Physics
         {
             return key == KeyMean ||
                    key == KeyMedian ||
+                   key == KeyMin ||
+                   key == KeyMaxValue ||
                    key == KeyP10 ||
                    key == KeyP90 ||
                    key == KeyMax ||
@@ -365,6 +369,10 @@ namespace MeteoBarbucha.Core.Physics
                 return Math.Round(sum / validValues.Count, 2);
             if (summaryKey == KeyMedian)
                 return ComputePercentile(validValues, 50.0);
+            if (summaryKey == KeyMin)
+                return Math.Round(min, 2);
+            if (summaryKey == KeyMaxValue)
+                return Math.Round(max, 2);
             if (summaryKey == KeyP10)
                 return ComputePercentile(validValues, 10.0);
             if (summaryKey == KeyP90)

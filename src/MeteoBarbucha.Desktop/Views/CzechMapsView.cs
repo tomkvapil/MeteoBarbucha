@@ -435,7 +435,11 @@ namespace MeteoBarbucha.Desktop.Views
                     foreach (var m in visibleModels)
                         desiredCards.Add((m.Id, m.DisplayName, forecast));
                     if (visibleModels.Count >= 2)
+                    {
+                        desiredCards.Add((EnsembleStats.KeyMin, "Ansámbl — Minimum", forecast));
                         desiredCards.Add((EnsembleStats.KeyMedian, "Ansámbl — Medián", forecast));
+                        desiredCards.Add((EnsembleStats.KeyMaxValue, "Ansámbl — Maximum", forecast));
+                    }
                 }
             }
 

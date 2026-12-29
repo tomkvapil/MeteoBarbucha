@@ -474,7 +474,11 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     visibleKeys.Add(m.Id);
             }
             if (visibleKeys.Count >= 2)
+            {
+                visibleKeys.Add(EnsembleStats.KeyMin);
                 visibleKeys.Add(EnsembleStats.KeyMedian);
+                visibleKeys.Add(EnsembleStats.KeyMaxValue);
+            }
 
             await Task.Run(() => CzechMapSkiaRenderer.PrewarmFieldImages(result, visibleKeys, hasCuzkBasemap: false, ct), ct);
 

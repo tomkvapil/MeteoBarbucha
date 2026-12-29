@@ -826,6 +826,138 @@ namespace MeteoBarbucha.Tests
                 $"Průměr na kartu Multi-view je {perCardMs:F2} ms (> 20 ms SLA)");
         }
 
+        [Fact]
+        public async Task Dev4_EnsembleMinMedMax_SmoothSigWx_InteractiveSoundings_AndEumetPlayback_Work()
+        {
+            // 1. Multi-view Ensemble Min <= Median <= Max on both standard and below-threshold params
+            var vals = new List<double> { -5.0, -1.0, 2.0, 6.0 };
+            foreach (var p in new[] { CzechWeatherParameter.Temperature2mMax, CzechWeatherParameter.Temperature2mMin })
+            {
+                double? mn = EnsembleStats.ComputeSummaryFromValues(vals, EnsembleStats.KeyMin, 0, p, out _, out _);
+                double? md = EnsembleStats.ComputeSummaryFromValues(vals, EnsembleStats.KeyMedian, 0, p, out _, out _);
+                double? mx = EnsembleStats.ComputeSummaryFromValues(vals, EnsembleStats.KeyMaxValue, 0, p, out _, out _);
+                Assert.Equal(-5.0, mn);
+                Assert.Equal(0.5, md);
+                Assert.Equal(6.0, mx);
+            }
+
+            // 2. Smooth Significant Weather transitions produce soft intermediate blended pixels (not harsh 2-color blocks)
+            var sigForecast = BuildSyntheticForecast();
+            sigForecast.Parameter = CzechWeatherParameter.SignificantWeather;
+            foreach (var gp in sigForecast.GridPoints)
+                gp.ModelValues[ModelIds.EcmwfIfs] = gp.Longitude < 15.5 ? 0.0 : 63.0; // Clear west vs Rain east
+            using var sigBmp = CzechMapSkiaRenderer.RenderToBitmap(480, 300, new CzechMapRenderRequest
+            {
+                ModelKey = ModelIds.EcmwfIfs,
+                ModelDisplayName = "SigWx",
+                Forecast = sigForecast,
+                ShowHeaderAndLegend = false
+            });
+            var uniqueMidColors = new HashSet<uint>();
+            for (int x = 160; x <= 320; x += 2)
+                uniqueMidColors.Add((uint)sigBmp.GetPixel(x, 150));
+            Assert.True(uniqueMidColors.Count >= 6, $"Přechod Significant Weather je příliš ostrý (unikátní barvy uprostřed={uniqueMidColors.Count})");
+
+            // 3. Interactive Meteogram, ZeroIsotherm & Zoomable Thermodiagram render hover & zoom cleanly
+            var mgReq = new MeteogramRenderRequest
+            {
+                LocationTitle = "Praha-Libuš",
+                Parameter = CzechWeatherParameter.Temperature2mMax,
+                Unit = "°C",
+                TimeSteps = new List<string> { "2026-12-29T12:00", "2026-12-29T15:00", "2026-12-29T18:00" },
+                Series = new List<MeteogramSeriesItem>
+                {
+                    new MeteogramSeriesItem { ModelId = ModelIds.AladinCz, DisplayName = "ALADIN", Values = new double?[] { 2.1, 3.4, 1.8 } },
+                    new MeteogramSeriesItem { ModelId = ModelIds.EcmwfIfs, DisplayName = "ECMWF", Values = new double?[] { 1.5, 2.8, 1.2 } }
+                }
+            };
+            using var mgPlain = MeteogramSkiaRenderer.RenderToBitmap(600, 320, mgReq);
+            mgReq.HoverScreenPoint = new SKPoint(300, 160);
+            using var mgHover = MeteogramSkiaRenderer.RenderToBitmap(600, 320, mgReq);
+            int mgDiff = 0;
+            for (int y = 30; y < 290; y += 6)
+                for (int x = 60; x < 580; x += 6)
+                    if (mgPlain.GetPixel(x, y) != mgHover.GetPixel(x, y)) mgDiff++;
+            Assert.True(mgDiff > 40, $"Meteogram nevykreslil interaktivní hover tooltip (diff={mgDiff})");
+
+            var thermoModel = new ModelSoundingData
+            {
+                ModelKey = ModelIds.EcmwfIfs,
+                DisplayName = "ECMWF IFS",
+                Times = new List<string> { "2026-12-29T12:00" }
+            };
+            foreach (int p in ThermodiagramDataService.Levels)
+            {
+                thermoModel.TempByLevel[p] = new double?[] { 8.0 - (1000 - p) * 0.065 };
+                thermoModel.RhByLevel[p] = new double?[] { 72.0 };
+                thermoModel.GphByLevel[p] = new double?[] { ZeroIsothermPhysics.ApproxAltitudeMeters(p) };
+                thermoModel.WindByLevel[p] = new double?[] { 22.0 };
+                thermoModel.WindDirByLevel[p] = new double?[] { 260.0 };
+            }
+            var thReq1 = new ThermodiagramRenderRequest
+            {
+                LocationTitle = "Praha-Libuš",
+                ActiveIsoTime = "2026-12-29T12:00",
+                Models = new List<ModelSoundingData> { thermoModel },
+                ShowLiveRadiosonde = false,
+                ZoomLevel = 1.0
+            };
+            var thReqZoomHover = new ThermodiagramRenderRequest
+            {
+                LocationTitle = "Praha-Libuš",
+                ActiveIsoTime = "2026-12-29T12:00",
+                Models = new List<ModelSoundingData> { thermoModel },
+                ShowLiveRadiosonde = false,
+                ZoomLevel = 2.4,
+                HoverScreenPoint = new SKPoint(280, 220)
+            };
+            using var thBmp1 = ThermodiagramSkiaRenderer.RenderToBitmap(640, 460, thReq1);
+            using var thBmp2 = ThermodiagramSkiaRenderer.RenderToBitmap(640, 460, thReqZoomHover);
+            int thDiff = 0;
+            for (int y = 30; y < 430; y += 8)
+                for (int x = 60; x < 520; x += 8)
+                    if (thBmp1.GetPixel(x, y) != thBmp2.GetPixel(x, y)) thDiff++;
+            Assert.True(thDiff > 80, $"Termodiagram nevykreslil zoom/hover (diff={thDiff})");
+
+            // 4. EUMETSAT animated time series catalog (12 chronological frames with WMS TIME=) + live fetch of 2 frames
+            var eumetFrames = SatelliteService.BuildEumetTimeSeriesCatalog(EumetSatLayer.MtgGeoColour, 12, 640, 450);
+            Assert.Equal(12, eumetFrames.Count);
+            Assert.True(eumetFrames[0].ObservedAtUtc < eumetFrames[^1].ObservedAtUtc);
+            Assert.Contains("TIME=", eumetFrames[0].Url);
+            Assert.NotEqual(eumetFrames[0].Url, eumetFrames[^1].Url);
+
+            byte[] fLatest = await SatelliteService.FetchEumetFrameBytesAsync(eumetFrames[^1]);
+            byte[] fEarlier = await SatelliteService.FetchEumetFrameBytesAsync(eumetFrames[0]);
+            Assert.NotNull(fLatest);
+            Assert.NotNull(fEarlier);
+            Assert.True(fLatest.Length > 2000 && fEarlier.Length > 2000);
+
+            // 5. Wind hover tooltip includes Czech compass direction + degrees + wind barb (circular wrap 355°/5° -> North)
+            var windForecast = BuildSyntheticForecast();
+            windForecast.Parameter = CzechWeatherParameter.WindSpeed10m;
+            windForecast.Unit = "m/s";
+            windForecast.WindInMs = true;
+            foreach (var gp in windForecast.GridPoints)
+            {
+                gp.ModelValues[ModelIds.EcmwfIfs] = 10.5;
+                gp.WindDirectionValues[ModelIds.EcmwfIfs] = gp.Longitude < 15.5 ? 355.0 : 5.0;
+            }
+            string windTip = CzechMapSkiaRenderer.FormatHoverTooltip(windForecast, ModelIds.EcmwfIfs, 15.5, 49.8);
+            Assert.NotNull(windTip);
+            Assert.Contains("10,5 m/s", windTip);
+            Assert.Contains("S (", windTip);
+
+            using var windBmp = CzechMapSkiaRenderer.RenderToBitmap(600, 360, new CzechMapRenderRequest
+            {
+                ModelKey = ModelIds.EcmwfIfs,
+                ModelDisplayName = "ECMWF",
+                Forecast = windForecast,
+                HoverScreenPoint = new SKPoint(300, 180),
+                HoverTooltipText = windTip
+            });
+            Assert.NotNull(windBmp);
+        }
+
         private static ForecastResult BuildSyntheticForecast()
         {
             var f = new ForecastResult

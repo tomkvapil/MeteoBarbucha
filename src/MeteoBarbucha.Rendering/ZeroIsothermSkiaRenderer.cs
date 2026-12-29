@@ -14,6 +14,7 @@ namespace MeteoBarbucha.Rendering
         public bool ShowCcl { get; set; } = true;
         public bool IsDarkTheme { get; set; } = true;
         public int? HoverStepIndex { get; set; }
+        public SKPoint? HoverScreenPoint { get; set; }
     }
 
     /// <summary>
@@ -178,11 +179,63 @@ namespace MeteoBarbucha.Rendering
                 canvas.DrawText(hdr, plot.Left, bounds.Top + 16f, SKTextAlign.Left, hf, hp);
             }
 
-            if (req.HoverStepIndex.HasValue && req.HoverStepIndex.Value >= 0 && req.HoverStepIndex.Value < n)
+            int? hoverIdx = req.HoverStepIndex;
+            double? hoverPressure = null;
+            if (req.HoverScreenPoint.HasValue && plot.Contains(req.HoverScreenPoint.Value))
             {
-                float hx = XAt(req.HoverStepIndex.Value);
-                using var hp = new SKPaint { Color = new SKColor(245, 158, 11, 210), StrokeWidth = 1.3f };
-                canvas.DrawLine(hx, plot.Top, hx, plot.Bottom, hp);
+                float relX = (req.HoverScreenPoint.Value.X - plot.Left) / Math.Max(1f, plot.Width);
+                hoverIdx = Math.Clamp((int)Math.Round(relX * (n - 1)), 0, n - 1);
+                double relY = Math.Clamp((req.HoverScreenPoint.Value.Y - plot.Top) / Math.Max(1f, plot.Height), 0.0, 1.0);
+                hoverPressure = Math.Exp(ln500 + relY * (ln1000 - ln500));
+            }
+
+            if (hoverIdx.HasValue && hoverIdx.Value >= 0 && hoverIdx.Value < n)
+            {
+                int idx = hoverIdx.Value;
+                float hx = XAt(idx);
+                using var crossPen = new SKPaint { Color = new SKColor(245, 158, 11, 220), StrokeWidth = 1.3f, PathEffect = SKPathEffect.CreateDash(new[] { 4f, 3f }, 0) };
+                canvas.DrawLine(hx, plot.Top, hx, plot.Bottom, crossPen);
+                if (req.HoverScreenPoint.HasValue && plot.Contains(req.HoverScreenPoint.Value))
+                    canvas.DrawLine(plot.Left, req.HoverScreenPoint.Value.Y, plot.Right, req.HoverScreenPoint.Value.Y, crossPen);
+
+                var lines = new System.Collections.Generic.List<(SKColor Dot, string Text)>();
+                if (hoverPressure.HasValue)
+                {
+                    double pH = hoverPressure.Value;
+                    double? tAtCursor = InterpolateLevel(prof.TempByLevel, pH, idx);
+                    double? zAtCursor = InterpolateLevel(prof.GphByLevel, pH, idx);
+                    double altM = zAtCursor ?? ZeroIsothermPhysics.ApproxAltitudeMeters(pH);
+                    string tStr = tAtCursor.HasValue ? ColorRamps.FormatCz(tAtCursor.Value, "0.0") + " °C" : "—";
+                    lines.Add((new SKColor(245, 158, 11), $"Kurzor: {Math.Round(pH):0} hPa ({Math.Round(altM).ToString("N0", ColorRamps.CzCulture)} m) • T = {tStr}"));
+                }
+
+                var st = (prof.StepInfo != null && idx < prof.StepInfo.Length) ? prof.StepInfo[idx] : null;
+                if (st != null)
+                {
+                    if (req.ShowZeroTemp && st.ZeroTempHpa.HasValue)
+                    {
+                        string zm = st.ZeroTempMeters.HasValue ? $" ({Math.Round(st.ZeroTempMeters.Value).ToString("N0", ColorRamps.CzCulture)} m)" : "";
+                        lines.Add((new SKColor(148, 163, 184), $"T = 0 °C: {Math.Round(st.ZeroTempHpa.Value):0} hPa{zm}"));
+                    }
+                    if (req.ShowWetBulbZero && st.WetBulbZeroHpa.HasValue)
+                    {
+                        string zm = st.WetBulbZeroMeters.HasValue ? $" ({Math.Round(st.WetBulbZeroMeters.Value).ToString("N0", ColorRamps.CzCulture)} m)" : "";
+                        lines.Add((new SKColor(56, 189, 248), $"Tw = 0 °C: {Math.Round(st.WetBulbZeroHpa.Value):0} hPa{zm}"));
+                    }
+                    if (req.ShowCcl && st.CclHpa.HasValue)
+                    {
+                        string zm = st.CclMeters.HasValue ? $" ({Math.Round(st.CclMeters.Value).ToString("N0", ColorRamps.CzCulture)} m)" : "";
+                        string tc = st.ConvectiveTempC.HasValue ? $" • Tc {ColorRamps.FormatCz(st.ConvectiveTempC.Value, "0.0")} °C" : "";
+                        lines.Add((new SKColor(168, 85, 247), $"CCL: {Math.Round(st.CclHpa.Value):0} hPa{zm}{tc}"));
+                    }
+                    if (st.HasWarmNoseAloft)
+                        lines.Add((new SKColor(251, 191, 36), "⚠ Teplá vrstva > 0 °C nad mrazem (riziko ledovky)"));
+                }
+
+                string timeHdr = DateTime.TryParse(prof.Times[idx], CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime hdt)
+                    ? hdt.ToString("ddd dd.MM. HH:mm", ColorRamps.CzCulture)
+                    : prof.Times[idx];
+                MeteogramSkiaRenderer.DrawTooltipBox(canvas, plot, hx, req.HoverScreenPoint?.Y ?? (plot.Top + 16f), timeHdr, lines, dark);
             }
         }
 

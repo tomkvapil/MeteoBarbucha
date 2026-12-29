@@ -134,6 +134,54 @@ namespace MeteoBarbucha.Rendering
             return weightSum > 0.0 ? weightedSum / weightSum : nearestValue;
         }
 
+        /// <summary>
+        /// Smoothly blends categorical colors (e.g. Significant Weather WMO codes) using softened
+        /// inverse-distance weights in RGB space — produces organic, soft transitions between
+        /// weather zones without inventing invalid intermediate WMO codes.
+        /// </summary>
+        internal void InterpolateBlendedColor(
+            double x,
+            double y,
+            Neighbor[] nearest,
+            Func<double, (byte R, byte G, byte B)> colorLookup,
+            double softeningDistSq,
+            out float rOut,
+            out float gOut,
+            out float bOut)
+        {
+            int count = 0;
+            Search(_root, x, y, nearest, ref count);
+            if (count == 0)
+            {
+                rOut = gOut = bOut = 200f;
+                return;
+            }
+
+            double rSum = 0.0, gSum = 0.0, bSum = 0.0, wSum = 0.0;
+            for (int i = 0; i < count; i++)
+            {
+                var sample = nearest[i];
+                double w = 1.0 / (sample.DistanceSquared + softeningDistSq);
+                var (cr, cg, cb) = colorLookup(sample.Value);
+                rSum += w * cr;
+                gSum += w * cg;
+                bSum += w * cb;
+                wSum += w;
+            }
+
+            if (wSum > 0.0)
+            {
+                rOut = (float)(rSum / wSum);
+                gOut = (float)(gSum / wSum);
+                bOut = (float)(bSum / wSum);
+            }
+            else
+            {
+                var (cr, cg, cb) = colorLookup(nearest[0].Value);
+                rOut = cr; gOut = cg; bOut = cb;
+            }
+        }
+
         private void Search(Node node, double x, double y, Neighbor[] nearest, ref int count)
         {
             if (node == null) return;

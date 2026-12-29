@@ -28,6 +28,8 @@ namespace MeteoBarbucha.Desktop.Views
         private readonly ContentControl _modalTimelineHost;
         private readonly TextBlock _titleText;
         private readonly TextBlock _statusText;
+        private TextBlock _thermoZoomLabel;
+        private PointInspectorTab _lastRenderedTab = PointInspectorTab.Meteogram;
         private readonly Dictionary<PointInspectorTab, Button> _tabButtons = new();
 
         public PointInspectorView(PointInspectorViewModel vm, bool showDetachAndClose)
@@ -130,16 +132,43 @@ namespace MeteoBarbucha.Desktop.Views
             _canvas = new SkiaViewportControl
             {
                 IsZoomPanEnabled = false,
+                MaxZoom = 5.0,
+                InvalidateOnHover = true,
                 MinHeight = showDetachAndClose ? 240 : 420
             };
-            _canvas.RenderCallback = (skCanvas, rect, _) =>
+            _canvas.ViewTransformChanged += (_, t) =>
             {
+                if (_thermoZoomLabel != null)
+                    _thermoZoomLabel.Text = ColorRamps.FormatCz(t.Zoom, "0.00") + "×";
+            };
+            _canvas.RenderCallback = (skCanvas, rect, state) =>
+            {
+                SkiaSharp.SKPoint? hoverPt = state.HoverScreenPoint.HasValue
+                    ? new SkiaSharp.SKPoint((float)state.HoverScreenPoint.Value.X, (float)state.HoverScreenPoint.Value.Y)
+                    : (SkiaSharp.SKPoint?)null;
+
                 if (_vm.ActiveTab == PointInspectorTab.Meteogram)
-                    MeteogramSkiaRenderer.Render(skCanvas, rect, _vm.CurrentMeteogram);
+                {
+                    var req = _vm.CurrentMeteogram;
+                    if (req != null)
+                        req.HoverScreenPoint = hoverPt;
+                    MeteogramSkiaRenderer.Render(skCanvas, rect, req);
+                }
                 else if (_vm.ActiveTab == PointInspectorTab.ZeroIsotherm)
-                    ZeroIsothermSkiaRenderer.Render(skCanvas, rect, _vm.BuildZeroIsothermRequest());
+                {
+                    var req = _vm.BuildZeroIsothermRequest();
+                    req.HoverScreenPoint = hoverPt;
+                    ZeroIsothermSkiaRenderer.Render(skCanvas, rect, req);
+                }
                 else
-                    ThermodiagramSkiaRenderer.Render(skCanvas, rect, _vm.BuildThermodiagramRequest());
+                {
+                    var req = _vm.BuildThermodiagramRequest();
+                    req.ZoomLevel = state.ZoomLevel;
+                    req.PanPxX = state.PanX + (rect.Width * (state.ZoomLevel - 1.0)) * 0.5;
+                    req.PanPxY = state.PanY + (rect.Height * (state.ZoomLevel - 1.0)) * 0.5;
+                    req.HoverScreenPoint = hoverPt;
+                    ThermodiagramSkiaRenderer.Render(skCanvas, rect, req);
+                }
             };
 
             var bodyBorder = new Border
@@ -202,9 +231,16 @@ namespace MeteoBarbucha.Desktop.Views
         private void RefreshVisuals()
         {
             RefreshHeaderOnly();
+            bool isThermo = _vm.ActiveTab == PointInspectorTab.Thermodiagram;
+            _canvas.IsZoomPanEnabled = isThermo;
+            if (_lastRenderedTab != _vm.ActiveTab)
+            {
+                _lastRenderedTab = _vm.ActiveTab;
+                _canvas.ResetView();
+            }
             RebuildContextualControls();
-            _indicesHost.Content = _vm.ActiveTab == PointInspectorTab.Thermodiagram ? BuildIndicesTable() : null;
-            _modalTimelineHost.Content = (!_vm.IsStandaloneMode && _vm.ActiveTab == PointInspectorTab.Thermodiagram && _vm.AvailableIsoTimes.Count > 1)
+            _indicesHost.Content = isThermo ? BuildIndicesTable() : null;
+            _modalTimelineHost.Content = (!_vm.IsStandaloneMode && isThermo && _vm.AvailableIsoTimes.Count > 1)
                 ? BuildModalBottomTimelineBar()
                 : null;
             _canvas.InvalidateVisual();
@@ -323,6 +359,39 @@ namespace MeteoBarbucha.Desktop.Views
                 }
             };
             _controlsRow.Children.Add(cmbStation);
+
+            // Interactive zoom controls for Thermodiagram (kolečko myši + tažení + tlačítka − / + / 1:1)
+            var zoomGroup = new Border { Classes = { "SegGroup" }, Margin = new Thickness(0, 0, 6, 4) };
+            var zoomStack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            var btnZMinus = new Button { Content = "−", Padding = new Thickness(7, 2), FontSize = 11.5, Classes = { "SegBtn" } };
+            btnZMinus.Click += (_, _) =>
+            {
+                double next = Math.Clamp(Math.Round(_canvas.ZoomLevel - 0.35, 2), 1.0, 5.0);
+                _canvas.SetZoomAroundPoint(next, new Point(_canvas.Bounds.Width * 0.5, _canvas.Bounds.Height * 0.5));
+            };
+            _thermoZoomLabel = new TextBlock
+            {
+                Text = ColorRamps.FormatCz(_canvas.ZoomLevel, "0.00") + "×",
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0),
+                Classes = { "tabular" }
+            };
+            var btnZPlus = new Button { Content = "+", Padding = new Thickness(7, 2), FontSize = 11.5, Classes = { "SegBtn" } };
+            btnZPlus.Click += (_, _) =>
+            {
+                double next = Math.Clamp(Math.Round(_canvas.ZoomLevel + 0.35, 2), 1.0, 5.0);
+                _canvas.SetZoomAroundPoint(next, new Point(_canvas.Bounds.Width * 0.5, _canvas.Bounds.Height * 0.5));
+            };
+            var btnZReset = new Button { Content = "1:1", Padding = new Thickness(6, 2), FontSize = 10.5, Classes = { "SegBtn" } };
+            btnZReset.Click += (_, _) => _canvas.ResetView();
+            ToolTip.SetTip(zoomGroup, "Přiblížení termodiagramu (kolečko myši + tažení myší, 1:1 reset)");
+            zoomStack.Children.Add(btnZMinus);
+            zoomStack.Children.Add(_thermoZoomLabel);
+            zoomStack.Children.Add(btnZPlus);
+            zoomStack.Children.Add(btnZReset);
+            zoomGroup.Child = zoomStack;
+            _controlsRow.Children.Add(zoomGroup);
         }
 
         private Control BuildModalBottomTimelineBar()

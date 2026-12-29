@@ -805,10 +805,29 @@ namespace MeteoBarbucha.Rendering
                 canvas.DrawText(zText, pill.MidX, pill.MidY + 4, SKTextAlign.Center, FontBadgeBold, zPaint);
             }
 
-            // Interactive cursor hover value tooltip (when pointer is over map)
+            // Interactive cursor hover value tooltip (with meteorological wind barb on wind/gust maps)
             if (req.HoverScreenPoint.HasValue && !string.IsNullOrEmpty(req.HoverTooltipText))
             {
-                DrawCursorTooltip(canvas, mapRect, req.HoverScreenPoint.Value, req.HoverTooltipText);
+                double? hoverWindMs = null;
+                double? hoverWindDir = null;
+                if (req.Forecast != null &&
+                    (req.Forecast.Parameter == CzechWeatherParameter.WindSpeed10m ||
+                     req.Forecast.Parameter == CzechWeatherParameter.WindGusts10m))
+                {
+                    var geo = ScreenToLatLon(bounds, zoom, req.PanPxX, req.PanPxY, req.ShowHeaderAndLegend,
+                        req.HoverScreenPoint.Value.X, req.HoverScreenPoint.Value.Y);
+                    if (geo.HasValue && IsInsideCzechiaRasterMask(geo.Value.Lon, geo.Value.Lat))
+                    {
+                        double? spd = SampleForecastValueAt(req.Forecast, req.ModelKey, geo.Value.Lon, geo.Value.Lat);
+                        double? dir = SampleForecastWindDirectionAt(req.Forecast, req.ModelKey, geo.Value.Lon, geo.Value.Lat);
+                        if (spd.HasValue && dir.HasValue)
+                        {
+                            hoverWindMs = req.Forecast.WindInMs ? spd.Value : spd.Value / 3.6;
+                            hoverWindDir = dir.Value;
+                        }
+                    }
+                }
+                DrawCursorTooltip(canvas, mapRect, req.HoverScreenPoint.Value, req.HoverTooltipText, hoverWindMs, hoverWindDir);
             }
 
             canvas.Restore(); // end mapRect clip
@@ -1029,8 +1048,9 @@ namespace MeteoBarbucha.Rendering
             bool isDelta = f.ActiveComparisonMode != ComparisonMode.StandardValues &&
                            !isAgreement &&
                            modelKey != EnsembleStats.KeySpread;
-            bool isCategorical = f.Parameter == CzechWeatherParameter.SignificantWeather ||
-                                 f.Parameter == CzechWeatherParameter.WinterRoadIndex;
+            bool isSoftCategorical = !isAgreement && !isDelta &&
+                                     (f.Parameter == CzechWeatherParameter.SignificantWeather ||
+                                      f.Parameter == CzechWeatherParameter.WinterRoadIndex);
             byte alpha = hasCuzkBasemap ? (byte)162 : (byte)230;
 
             int nSamples = samples.Count;
@@ -1051,65 +1071,136 @@ namespace MeteoBarbucha.Rendering
             double[] lonsMetric = StaticIdwLonsMetric;
             double[] lats = StaticIdwLats;
             byte[] coarseMask = StaticIdwActiveMask.Value;
-            var coarseVals = new double[IdwGridW * IdwGridH];
-
-            void ComputeCoarseRow(int cy, IdwInterpolator.Neighbor[] scratch)
-            {
-                double lat = lats[cy];
-                int cOff = cy * IdwGridW;
-                for (int cx = 0; cx < IdwGridW; cx++)
-                {
-                    if (coarseMask[cOff + cx] == 0) continue;
-                    double val = idw.Interpolate(lonsMetric[cx], lat, scratch, out double nearestVal);
-                    coarseVals[cOff + cx] = isCategorical ? nearestVal : val;
-                }
-            }
-
-            if (parallelizeRows)
-            {
-                Parallel.For(
-                    0,
-                    IdwGridH,
-                    () => idw.CreateScratchBuffer(),
-                    (cy, _, scratch) => { ComputeCoarseRow(cy, scratch); return scratch; },
-                    _ => { });
-            }
-            else
-            {
-                var scratch = idw.CreateScratchBuffer();
-                for (int cy = 0; cy < IdwGridH; cy++)
-                    ComputeCoarseRow(cy, scratch);
-            }
-
             byte[] mask = StaticCzechiaRasterMask.Value;
             var pixels = new int[FieldRasterW * FieldRasterH];
             var param = f.Parameter;
             bool windInMs = f.WindInMs;
 
-            for (int y = 0; y < FieldRasterH; y++)
+            if (isSoftCategorical)
             {
-                int rowOff = y * FieldRasterW;
-                double fy = (y + 0.5) * 0.5 - 0.5;
-                int y0 = Math.Clamp((int)Math.Floor(fy), 0, IdwGridH - 1);
-                int y1 = Math.Min(IdwGridH - 1, y0 + 1);
-                double wy = Math.Clamp(fy - y0, 0.0, 1.0);
-                int cyNearest = Math.Min(IdwGridH - 1, y >> 1);
-                int cRow0 = y0 * IdwGridW;
-                int cRow1 = y1 * IdwGridW;
-                int cRowN = cyNearest * IdwGridW;
+                // Soft RGB-space IDW blending for Significant Weather / Winter Road Index:
+                // creates smooth, organic meteorological transitions between weather zones
+                // without sharp Voronoi block edges and without inventing fake intermediate WMO codes!
+                var coarseR = new float[IdwGridW * IdwGridH];
+                var coarseG = new float[IdwGridW * IdwGridH];
+                var coarseB = new float[IdwGridW * IdwGridH];
+                const double SofteningDistSq = 0.028; // ~18 km Gaussian-like feathering across transition zones
 
-                for (int x = 0; x < FieldRasterW; x++)
+                (byte R, byte G, byte B) ColorLookup(double wmoOrCat)
                 {
-                    byte mAlpha = mask[rowOff + x];
-                    if (mAlpha == 0) continue;
+                    SKColor sc = ColorRamps.SampleParameterColor(param, wmoOrCat, windInMs);
+                    return (sc.Red, sc.Green, sc.Blue);
+                }
 
-                    double val;
-                    if (isCategorical)
+                void ComputeSoftRow(int cy, IdwInterpolator.Neighbor[] scratch)
+                {
+                    double lat = lats[cy];
+                    int cOff = cy * IdwGridW;
+                    for (int cx = 0; cx < IdwGridW; cx++)
                     {
-                        val = coarseVals[cRowN + Math.Min(IdwGridW - 1, x >> 1)];
+                        if (coarseMask[cOff + cx] == 0) continue;
+                        idw.InterpolateBlendedColor(lonsMetric[cx], lat, scratch, ColorLookup, SofteningDistSq,
+                            out coarseR[cOff + cx], out coarseG[cOff + cx], out coarseB[cOff + cx]);
                     }
-                    else
+                }
+
+                if (parallelizeRows)
+                {
+                    Parallel.For(
+                        0,
+                        IdwGridH,
+                        () => idw.CreateScratchBuffer(),
+                        (cy, _, scratch) => { ComputeSoftRow(cy, scratch); return scratch; },
+                        _ => { });
+                }
+                else
+                {
+                    var scratch = idw.CreateScratchBuffer();
+                    for (int cy = 0; cy < IdwGridH; cy++)
+                        ComputeSoftRow(cy, scratch);
+                }
+
+                for (int y = 0; y < FieldRasterH; y++)
+                {
+                    int rowOff = y * FieldRasterW;
+                    double fy = (y + 0.5) * 0.5 - 0.5;
+                    int y0 = Math.Clamp((int)Math.Floor(fy), 0, IdwGridH - 1);
+                    int y1 = Math.Min(IdwGridH - 1, y0 + 1);
+                    float wy = (float)Math.Clamp(fy - y0, 0.0, 1.0);
+                    float iwy = 1f - wy;
+                    int cRow0 = y0 * IdwGridW;
+                    int cRow1 = y1 * IdwGridW;
+
+                    for (int x = 0; x < FieldRasterW; x++)
                     {
+                        byte mAlpha = mask[rowOff + x];
+                        if (mAlpha == 0) continue;
+
+                        double fx = (x + 0.5) * 0.5 - 0.5;
+                        int x0 = Math.Clamp((int)Math.Floor(fx), 0, IdwGridW - 1);
+                        int x1 = Math.Min(IdwGridW - 1, x0 + 1);
+                        float wx = (float)Math.Clamp(fx - x0, 0.0, 1.0);
+                        float iwx = 1f - wx;
+
+                        int i00 = cRow0 + x0, i10 = cRow0 + x1, i01 = cRow1 + x0, i11 = cRow1 + x1;
+                        float rF = (coarseR[i00] * iwx + coarseR[i10] * wx) * iwy + (coarseR[i01] * iwx + coarseR[i11] * wx) * wy;
+                        float gF = (coarseG[i00] * iwx + coarseG[i10] * wx) * iwy + (coarseG[i01] * iwx + coarseG[i11] * wx) * wy;
+                        float bF = (coarseB[i00] * iwx + coarseB[i10] * wx) * iwy + (coarseB[i01] * iwx + coarseB[i11] * wx) * wy;
+
+                        int a = (alpha * mAlpha + 127) / 255;
+                        int r = (Math.Clamp((int)Math.Round(rF), 0, 255) * a + 127) / 255;
+                        int g = (Math.Clamp((int)Math.Round(gF), 0, 255) * a + 127) / 255;
+                        int b = (Math.Clamp((int)Math.Round(bF), 0, 255) * a + 127) / 255;
+                        pixels[rowOff + x] = (a << 24) | (r << 16) | (g << 8) | b;
+                    }
+                }
+            }
+            else
+            {
+                var coarseVals = new double[IdwGridW * IdwGridH];
+
+                void ComputeCoarseRow(int cy, IdwInterpolator.Neighbor[] scratch)
+                {
+                    double lat = lats[cy];
+                    int cOff = cy * IdwGridW;
+                    for (int cx = 0; cx < IdwGridW; cx++)
+                    {
+                        if (coarseMask[cOff + cx] == 0) continue;
+                        coarseVals[cOff + cx] = idw.Interpolate(lonsMetric[cx], lat, scratch, out _);
+                    }
+                }
+
+                if (parallelizeRows)
+                {
+                    Parallel.For(
+                        0,
+                        IdwGridH,
+                        () => idw.CreateScratchBuffer(),
+                        (cy, _, scratch) => { ComputeCoarseRow(cy, scratch); return scratch; },
+                        _ => { });
+                }
+                else
+                {
+                    var scratch = idw.CreateScratchBuffer();
+                    for (int cy = 0; cy < IdwGridH; cy++)
+                        ComputeCoarseRow(cy, scratch);
+                }
+
+                for (int y = 0; y < FieldRasterH; y++)
+                {
+                    int rowOff = y * FieldRasterW;
+                    double fy = (y + 0.5) * 0.5 - 0.5;
+                    int y0 = Math.Clamp((int)Math.Floor(fy), 0, IdwGridH - 1);
+                    int y1 = Math.Min(IdwGridH - 1, y0 + 1);
+                    double wy = Math.Clamp(fy - y0, 0.0, 1.0);
+                    int cRow0 = y0 * IdwGridW;
+                    int cRow1 = y1 * IdwGridW;
+
+                    for (int x = 0; x < FieldRasterW; x++)
+                    {
+                        byte mAlpha = mask[rowOff + x];
+                        if (mAlpha == 0) continue;
+
                         double fx = (x + 0.5) * 0.5 - 0.5;
                         int x0 = Math.Clamp((int)Math.Floor(fx), 0, IdwGridW - 1);
                         int x1 = Math.Min(IdwGridW - 1, x0 + 1);
@@ -1119,21 +1210,21 @@ namespace MeteoBarbucha.Rendering
                         double v10 = coarseVals[cRow0 + x1];
                         double v01 = coarseVals[cRow1 + x0];
                         double v11 = coarseVals[cRow1 + x1];
-                        val = (v00 * (1.0 - wx) + v10 * wx) * (1.0 - wy) +
-                              (v01 * (1.0 - wx) + v11 * wx) * wy;
+                        double val = (v00 * (1.0 - wx) + v10 * wx) * (1.0 - wy) +
+                                     (v01 * (1.0 - wx) + v11 * wx) * wy;
+
+                        SKColor c = isAgreement
+                            ? ColorRamps.SampleAgreementColor(val)
+                            : isDelta
+                                ? ColorRamps.SampleDeltaColor(val)
+                                : ColorRamps.SampleParameterColor(param, val, windInMs);
+
+                        int a = (alpha * mAlpha + 127) / 255;
+                        int r = (c.Red * a + 127) / 255;
+                        int g = (c.Green * a + 127) / 255;
+                        int b = (c.Blue * a + 127) / 255;
+                        pixels[rowOff + x] = (a << 24) | (r << 16) | (g << 8) | b;
                     }
-
-                    SKColor c = isAgreement
-                        ? ColorRamps.SampleAgreementColor(val)
-                        : isDelta
-                            ? ColorRamps.SampleDeltaColor(val)
-                            : ColorRamps.SampleParameterColor(param, val, windInMs);
-
-                    int a = (alpha * mAlpha + 127) / 255;
-                    int r = (c.Red * a + 127) / 255;
-                    int g = (c.Green * a + 127) / 255;
-                    int b = (c.Blue * a + 127) / 255;
-                    pixels[rowOff + x] = (a << 24) | (r << 16) | (g << 8) | b;
                 }
             }
 
@@ -1306,8 +1397,93 @@ namespace MeteoBarbucha.Rendering
             return isCategorical ? nearestVal : (sumW > 0 ? sumWV / sumW : nearestVal);
         }
 
+        private static readonly string[] CompassPointsCz =
+        {
+            "S", "SSV", "SV", "VSV", "V", "VJV", "JV", "JJV",
+            "J", "JJZ", "JZ", "ZJZ", "Z", "ZSZ", "SZ", "SSZ"
+        };
+
+        public static string FormatCompassCzech(double degrees)
+        {
+            double norm = ((degrees % 360.0) + 360.0) % 360.0;
+            int idx = (int)Math.Round(norm / 22.5) % 16;
+            return CompassPointsCz[idx];
+        }
+
         /// <summary>
-        /// Formats an interactive cursor readout (region + live value in Czech formatting + coordinates).
+        /// Samples circularly-interpolated wind direction (0..360° meteorological "from") at (lon, lat).
+        /// Supports both individual models and ensemble summary maps (Min/Median/Max/Mean).
+        /// </summary>
+        public static double? SampleForecastWindDirectionAt(ForecastResult forecast, string modelKey, double lon, double lat)
+        {
+            if (forecast?.GridPoints == null || forecast.GridPoints.Count == 0 || string.IsNullOrEmpty(modelKey))
+                return null;
+            if (forecast.Parameter != CzechWeatherParameter.WindSpeed10m &&
+                forecast.Parameter != CzechWeatherParameter.WindGusts10m)
+                return null;
+
+            double cosLat = Math.Cos(49.8 * Math.PI / 180.0);
+            double xMetric = lon * cosLat;
+            bool isSummary = EnsembleStats.IsSummaryMapKey(modelKey);
+
+            double sumSin = 0.0, sumCos = 0.0, sumW = 0.0;
+            double bestD2 = double.MaxValue;
+
+            for (int i = 0; i < forecast.GridPoints.Count; i++)
+            {
+                var gp = forecast.GridPoints[i];
+                double? dir = null;
+
+                if (isSummary)
+                {
+                    double mSin = 0.0, mCos = 0.0;
+                    int mCnt = 0;
+                    if (forecast.Models != null)
+                    {
+                        for (int mi = 0; mi < forecast.Models.Count; mi++)
+                        {
+                            string mid = forecast.Models[mi]?.Id;
+                            if (string.IsNullOrEmpty(mid) || EnsembleStats.IsSummaryMapKey(mid)) continue;
+                            double? md = WeatherService.GetGridPointWindDirection(gp, mid, forecast.SelectedTimeStepIndex);
+                            if (md.HasValue && !double.IsNaN(md.Value))
+                            {
+                                double rad = md.Value * Math.PI / 180.0;
+                                mSin += Math.Sin(rad);
+                                mCos += Math.Cos(rad);
+                                mCnt++;
+                            }
+                        }
+                    }
+                    if (mCnt > 0 && (Math.Abs(mSin) > 1e-6 || Math.Abs(mCos) > 1e-6))
+                        dir = (Math.Atan2(mSin, mCos) * 180.0 / Math.PI + 360.0) % 360.0;
+                }
+                else
+                {
+                    dir = WeatherService.GetGridPointWindDirection(gp, modelKey, forecast.SelectedTimeStepIndex);
+                }
+
+                if (!dir.HasValue || double.IsNaN(dir.Value)) continue;
+
+                double dx = gp.Longitude * cosLat - xMetric;
+                double dy = gp.Latitude - lat;
+                double d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) bestD2 = d2;
+                if (d2 < 1e-8) return ((dir.Value % 360.0) + 360.0) % 360.0;
+
+                double w = 1.0 / d2;
+                double r = dir.Value * Math.PI / 180.0;
+                sumSin += w * Math.Sin(r);
+                sumCos += w * Math.Cos(r);
+                sumW += w;
+            }
+
+            if (sumW <= 0.0 || bestD2 > 0.35 || (Math.Abs(sumSin) < 1e-6 && Math.Abs(sumCos) < 1e-6))
+                return null;
+            return (Math.Atan2(sumSin, sumCos) * 180.0 / Math.PI + 360.0) % 360.0;
+        }
+
+        /// <summary>
+        /// Formats an interactive cursor readout (region + live value in Czech formatting + wind direction + coordinates).
         /// </summary>
         public static string FormatHoverTooltip(ForecastResult forecast, string modelKey, double lon, double lat)
         {
@@ -1337,13 +1513,31 @@ namespace MeteoBarbucha.Rendering
                 formattedVal = ColorRamps.FormatCz(val.Value, fmt) + unit;
             }
 
+            if (forecast.Parameter == CzechWeatherParameter.WindSpeed10m ||
+                forecast.Parameter == CzechWeatherParameter.WindGusts10m)
+            {
+                double? windDir = SampleForecastWindDirectionAt(forecast, modelKey, lon, lat);
+                if (windDir.HasValue)
+                {
+                    int degRounded = ((int)Math.Round(windDir.Value)) % 360;
+                    formattedVal += string.Format(ColorRamps.CzCulture, " • {0} ({1}°)", FormatCompassCzech(degRounded), degRounded);
+                }
+            }
+
             return string.Format(ColorRamps.CzCulture, "{0}: {1}  ({2:0.00}°N, {3:0.00}°E)", place, formattedVal, lat, lon);
         }
 
         /// <summary>
-        /// Draws a crisp floating tooltip pill next to the mouse cursor (clamped inside mapRect).
+        /// Draws a crisp floating tooltip pill next to the mouse cursor (clamped inside mapRect),
+        /// optionally including a meteorological wind barb icon when hovering wind/gust maps.
         /// </summary>
-        public static void DrawCursorTooltip(SKCanvas canvas, SKRect mapRect, SKPoint cursorPt, string text)
+        public static void DrawCursorTooltip(
+            SKCanvas canvas,
+            SKRect mapRect,
+            SKPoint cursorPt,
+            string text,
+            double? windSpeedMs = null,
+            double? windDirDeg = null)
         {
             if (string.IsNullOrWhiteSpace(text) || !mapRect.Contains(cursorPt))
                 return;
@@ -1353,10 +1547,13 @@ namespace MeteoBarbucha.Rendering
             using (var dot = new SKPaint { Color = new SKColor(14, 165, 233), Style = SKPaintStyle.Fill, IsAntialias = true })
                 canvas.DrawCircle(cursorPt, 3.0f, dot);
 
+            bool hasBarb = windSpeedMs.HasValue && windDirDeg.HasValue &&
+                           !double.IsNaN(windSpeedMs.Value) && !double.IsNaN(windDirDeg.Value);
+            float barbSlotW = hasBarb ? 28f : 0f;
             float textW = FontBadgeBold.MeasureText(text);
             float padX = 8f;
-            float boxW = textW + padX * 2f;
-            float boxH = 22f;
+            float boxW = padX * 2f + barbSlotW + textW;
+            float boxH = hasBarb ? 30f : 22f;
 
             float x = cursorPt.X + 12f;
             float y = cursorPt.Y - boxH - 8f;
@@ -1366,13 +1563,21 @@ namespace MeteoBarbucha.Rendering
             if (y + boxH > mapRect.Bottom - 4f) y = mapRect.Bottom - boxH - 4f;
 
             var box = new SKRect(x, y, x + boxW, y + boxH);
-            using var bg = new SKPaint { Color = new SKColor(15, 23, 42, 232), Style = SKPaintStyle.Fill, IsAntialias = true };
-            using var border = new SKPaint { Color = new SKColor(56, 189, 248, 220), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true };
+            using var bg = new SKPaint { Color = new SKColor(15, 23, 42, 236), Style = SKPaintStyle.Fill, IsAntialias = true };
+            using var border = new SKPaint { Color = new SKColor(56, 189, 248, 225), Style = SKPaintStyle.Stroke, StrokeWidth = 1f, IsAntialias = true };
             using var txt = new SKPaint { Color = SKColors.White, IsAntialias = true };
 
             canvas.DrawRoundRect(box, 5f, 5f, bg);
             canvas.DrawRoundRect(box, 5f, 5f, border);
-            canvas.DrawText(text, box.Left + padX, box.MidY + 4f, SKTextAlign.Left, FontBadgeBold, txt);
+
+            if (hasBarb)
+            {
+                float barbCx = box.Left + padX + 11f;
+                float barbCy = box.MidY;
+                ColorRamps.DrawWindBarb(canvas, barbCx, barbCy, Math.Max(0.0, windSpeedMs.Value), windDirDeg.Value, new SKColor(56, 189, 248), 11.5f);
+            }
+
+            canvas.DrawText(text, box.Left + padX + barbSlotW, box.MidY + 4f, SKTextAlign.Left, FontBadgeBold, txt);
         }
 
         private static void DrawTownTier(

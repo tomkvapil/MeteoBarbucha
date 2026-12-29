@@ -281,6 +281,12 @@ namespace MeteoBarbucha.Core.Services
                 string bsLastDate = windowEnd.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 int totalPts = samples.Count;
 
+                if (model.Id == GeoSphereAromeId && IsGeoSphereTemporarilyUnavailable)
+                {
+                    log?.Invoke("GeoSphere AROME (1 km): dočasně pozastaveno (ochrana proti výpadku serveru).");
+                    continue;
+                }
+
                 log?.Invoke("Načítám " + model.DisplayName + " (" + totalPts + " bodů ČR)...");
                 progress?.Invoke(0, totalPts, "Stahuji " + model.DisplayName + ": 0 / " + totalPts + " bodů...");
 

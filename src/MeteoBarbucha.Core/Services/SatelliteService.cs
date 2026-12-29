@@ -47,6 +47,25 @@ namespace MeteoBarbucha.Core.Services
         public double BboxMaxY { get; set; }
     }
 
+    public class EumetSatelliteFrame
+    {
+        public EumetSatLayer Layer { get; set; }
+        public DateTime ObservedAtUtc { get; set; }
+        public DateTime ObservedAtLocal { get; set; }
+        public string Url { get; set; }
+        public int Width { get; set; }
+        public int Height { get; set; }
+
+        public string DisplayLabelCs
+        {
+            get
+            {
+                var cz = CultureInfo.GetCultureInfo("cs-CZ");
+                return ObservedAtLocal.ToString("dd.MM. HH:mm", cz);
+            }
+        }
+    }
+
     public class ChmiSatelliteFrame
     {
         public ChmiSatChannel Channel { get; set; }
@@ -178,17 +197,112 @@ namespace MeteoBarbucha.Core.Services
             return "cz";
         }
 
-        public static string BuildEumetViewWmsUrl(EumetSatLayer layer, int width, int height)
+        public static string BuildEumetViewWmsUrl(EumetSatLayer layer, int width, int height, DateTime? timeUtc = null)
         {
             int w = Math.Max(64, Math.Min(2048, width));
             int h = Math.Max(64, Math.Min(2048, height));
+            string timePart = timeUtc.HasValue
+                ? "&TIME=" + Uri.EscapeDataString(timeUtc.Value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:00Z", CultureInfo.InvariantCulture))
+                : "";
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "{0}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS={1}&CRS=EPSG:3857&BBOX={2:0},{3:0},{4:0},{5:0}&WIDTH={6}&HEIGHT={7}&FORMAT=image/jpeg",
+                "{0}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS={1}&CRS=EPSG:3857&BBOX={2:0},{3:0},{4:0},{5:0}&WIDTH={6}&HEIGHT={7}&FORMAT=image/jpeg{8}",
                 EumetViewWmsBaseUrl,
                 Uri.EscapeDataString(GetEumetLayerName(layer)),
                 EuropeBboxMinX, EuropeBboxMinY, EuropeBboxMaxX, EuropeBboxMaxY,
-                w, h);
+                w, h,
+                timePart);
+        }
+
+        /// <summary>
+        /// Builds a chronological time series of EUMETSAT EUMETView WMS frames (oldest -> newest)
+        /// using 15-minute intervals over the past ~3 hours so animation playback works smoothly
+        /// across all 5 MTG/MSG European layers.
+        /// </summary>
+        public static List<EumetSatelliteFrame> BuildEumetTimeSeriesCatalog(
+            EumetSatLayer layer,
+            int frameCount = 12,
+            int width = 1080,
+            int height = 760,
+            DateTime? nowUtcOverride = null)
+        {
+            int count = Math.Clamp(frameCount, 2, 24);
+            DateTime nowUtc = (nowUtcOverride ?? DateTime.UtcNow).ToUniversalTime();
+            // Satellite processing latency is ~15-20 min; round down to previous 15-min UTC slot
+            DateTime latest = new DateTime(nowUtc.Year, nowUtc.Month, nowUtc.Day, nowUtc.Hour, nowUtc.Minute, 0, DateTimeKind.Utc)
+                .AddMinutes(-20);
+            latest = latest.AddMinutes(-(latest.Minute % 15));
+
+            var frames = new List<EumetSatelliteFrame>(count);
+            for (int i = count - 1; i >= 0; i--)
+            {
+                DateTime utc = latest.AddMinutes(-15 * i);
+                frames.Add(new EumetSatelliteFrame
+                {
+                    Layer = layer,
+                    ObservedAtUtc = utc,
+                    ObservedAtLocal = OperationalHttp.UtcToPragueLocal(utc),
+                    Width = width,
+                    Height = height,
+                    Url = BuildEumetViewWmsUrl(layer, width, height, utc)
+                });
+            }
+            return frames;
+        }
+
+        public static async Task<byte[]> FetchEumetFrameBytesAsync(
+            EumetSatelliteFrame frame,
+            CancellationToken ct = default,
+            HttpClient httpClientOverride = null)
+        {
+            if (frame == null || string.IsNullOrWhiteSpace(frame.Url))
+                return null;
+
+            string cacheDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "MeteoBarbucha",
+                "cache_satellite",
+                "eumetsat");
+            string fileName = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}_{1:yyyyMMddHHmm}_{2}x{3}.jpg",
+                frame.Layer, frame.ObservedAtUtc.ToUniversalTime(), frame.Width, frame.Height);
+            string cachePath = Path.Combine(cacheDir, fileName);
+
+            try
+            {
+                if (File.Exists(cachePath))
+                {
+                    var fi = new FileInfo(cachePath);
+                    if (DateTime.UtcNow - fi.LastWriteTimeUtc <= SatImageCacheTtl)
+                    {
+                        byte[] cached = await File.ReadAllBytesAsync(cachePath, ct).ConfigureAwait(false);
+                        if (OperationalHttp.IsValidImage(cached))
+                            return cached;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch { }
+
+            HttpClient client = httpClientOverride ?? OperationalHttp.GetSharedClient();
+            var resp = await OperationalHttp.SendBytesCoreAsync(client, frame.Url, ct).ConfigureAwait(false);
+            if (resp.Bytes != null && OperationalHttp.IsValidImage(resp.Bytes))
+            {
+                try
+                {
+                    Directory.CreateDirectory(cacheDir);
+                    string tmp = cachePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    File.WriteAllBytes(tmp, resp.Bytes);
+                    File.Move(tmp, cachePath, true);
+                }
+                catch { }
+                return resp.Bytes;
+            }
+            return null;
         }
 
         public static string BuildDwdFallbackWmsUrl(int width, int height)

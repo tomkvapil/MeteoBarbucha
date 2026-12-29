@@ -198,7 +198,8 @@ namespace MeteoBarbucha.Desktop.Infrastructure
             Radar.TimelineUpdated += PostTimeline;
 
             Satellite.StatusReported += PostStatus;
-            Satellite.TimelineUpdated += PostTimeline;
+            Satellite.TimelineUpdated += (steps, span, label) => Dispatcher.UIThread.Post(() =>
+                _mainVm.ConfigureTimeline(Math.Max(1, steps), span, label, null, Math.Max(0, steps - 1)));
 
             AlertsHydro.StatusReported += PostStatus;
         }

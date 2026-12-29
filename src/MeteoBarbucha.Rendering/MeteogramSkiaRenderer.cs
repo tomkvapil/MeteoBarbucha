@@ -27,6 +27,7 @@ namespace MeteoBarbucha.Rendering
         public string ChmiStationName { get; set; }
         public bool IsDarkTheme { get; set; } = true;
         public int? HoverStepIndex { get; set; }
+        public SKPoint? HoverScreenPoint { get; set; }
     }
 
     /// <summary>
@@ -272,12 +273,123 @@ namespace MeteoBarbucha.Rendering
                 }
             }
 
-            // Hover crosshair
-            if (req.HoverStepIndex.HasValue && req.HoverStepIndex.Value >= 0 && req.HoverStepIndex.Value < n)
+            // Interactive hover crosshair, curve dots, and floating multi-model tooltip
+            int? hoverIdx = req.HoverStepIndex;
+            if (!hoverIdx.HasValue && req.HoverScreenPoint.HasValue && plot.Contains(req.HoverScreenPoint.Value))
             {
-                float hx = XAt(req.HoverStepIndex.Value);
-                using var hPen = new SKPaint { Color = new SKColor(245, 158, 11, 200), StrokeWidth = 1.2f, PathEffect = SKPathEffect.CreateDash(new[] { 4f, 3f }, 0) };
-                canvas.DrawLine(hx, plot.Top, hx, plot.Bottom, hPen);
+                float relX = (req.HoverScreenPoint.Value.X - plot.Left) / Math.Max(1f, plot.Width);
+                hoverIdx = Math.Clamp((int)Math.Round(relX * (n - 1)), 0, n - 1);
+            }
+
+            if (hoverIdx.HasValue && hoverIdx.Value >= 0 && hoverIdx.Value < n)
+            {
+                int idx = hoverIdx.Value;
+                float hx = XAt(idx);
+                using (var hPen = new SKPaint { Color = new SKColor(245, 158, 11, 215), StrokeWidth = 1.3f, PathEffect = SKPathEffect.CreateDash(new[] { 4f, 3f }, 0) })
+                    canvas.DrawLine(hx, plot.Top, hx, plot.Bottom, hPen);
+
+                var lines = new List<(SKColor Dot, string Text)>();
+                double lo = double.MaxValue, hi = double.MinValue;
+                for (int si = 0; si < req.Series.Count; si++)
+                {
+                    var s = req.Series[si];
+                    if (s?.Values == null || idx >= s.Values.Length || !s.Values[idx].HasValue) continue;
+                    double v = s.Values[idx].Value;
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                    SKColor col = s.Color.Alpha > 0 ? s.Color : Palette[si % Palette.Length];
+                    float cy = YAt(v);
+                    using (var dotFill = new SKPaint { Color = col, Style = SKPaintStyle.Fill, IsAntialias = true })
+                    using (var dotRing = new SKPaint { Color = bg, Style = SKPaintStyle.Stroke, StrokeWidth = 1.5f, IsAntialias = true })
+                    {
+                        canvas.DrawCircle(hx, cy, 4.2f, dotFill);
+                        canvas.DrawCircle(hx, cy, 4.2f, dotRing);
+                    }
+                    lines.Add((col, $"{s.DisplayName}: {ColorRamps.FormatCz(v, "0.0")} {unit}"));
+                }
+
+                if (req.ObservedChmiValues != null && idx < req.ObservedChmiValues.Length && req.ObservedChmiValues[idx].HasValue)
+                {
+                    double ov = req.ObservedChmiValues[idx].Value;
+                    string stName = string.IsNullOrEmpty(req.ChmiStationName) ? "ČHMÚ" : "ČHMÚ " + req.ChmiStationName;
+                    lines.Add((new SKColor(16, 185, 129), $"{stName}: {ColorRamps.FormatCz(ov, "0.0")} {unit}"));
+                }
+
+                string timeHdr = DateTime.TryParse(req.TimeSteps[idx], CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime hdt)
+                    ? hdt.ToString("ddd dd.MM. HH:mm", ColorRamps.CzCulture)
+                    : req.TimeSteps[idx];
+                if (req.Series.Count >= 2 && lo <= hi)
+                    timeHdr += $"  (rozpětí {ColorRamps.FormatCz(lo, "0.0")} – {ColorRamps.FormatCz(hi, "0.0")} {unit})";
+
+                DrawTooltipBox(canvas, plot, hx, req.HoverScreenPoint?.Y ?? (plot.Top + 16f), timeHdr, lines, dark);
+            }
+        }
+
+        internal static void DrawTooltipBox(
+            SKCanvas canvas,
+            SKRect plot,
+            float anchorX,
+            float anchorY,
+            string header,
+            List<(SKColor Dot, string Text)> lines,
+            bool dark)
+        {
+            using var hdrFont = new SKFont(SKTypeface.Default, 10.5f) { Embolden = true };
+            using var rowFont = new SKFont(SKTypeface.Default, 10f);
+
+            float maxW = hdrFont.MeasureText(header ?? "");
+            for (int i = 0; i < lines.Count; i++)
+            {
+                float w = rowFont.MeasureText(lines[i].Text ?? "") + (lines[i].Dot.Alpha > 0 ? 14f : 0f);
+                if (w > maxW) maxW = w;
+            }
+
+            const float padX = 9f, padY = 7f, rowH = 15f;
+            float boxW = Math.Min(plot.Width - 16f, maxW + padX * 2f);
+            float boxH = padY * 2f + 16f + lines.Count * rowH;
+
+            float bx = anchorX + 14f;
+            if (bx + boxW > plot.Right - 6f)
+                bx = anchorX - boxW - 14f;
+            bx = Math.Clamp(bx, plot.Left + 6f, Math.Max(plot.Left + 6f, plot.Right - boxW - 6f));
+
+            float by = Math.Clamp(anchorY - boxH * 0.35f, plot.Top + 6f, Math.Max(plot.Top + 6f, plot.Bottom - boxH - 6f));
+            var box = new SKRect(bx, by, bx + boxW, by + boxH);
+
+            using var bgPaint = new SKPaint
+            {
+                Color = dark ? new SKColor(15, 23, 42, 236) : new SKColor(255, 255, 255, 242),
+                Style = SKPaintStyle.Fill,
+                IsAntialias = true
+            };
+            using var borderPaint = new SKPaint
+            {
+                Color = dark ? new SKColor(56, 189, 248, 175) : new SKColor(100, 116, 139, 175),
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = 1.1f,
+                IsAntialias = true
+            };
+            using var hdrPaint = new SKPaint { Color = dark ? SKColors.White : new SKColor(15, 23, 42), IsAntialias = true };
+            using var txtPaint = new SKPaint { Color = dark ? new SKColor(226, 232, 240) : new SKColor(30, 41, 59), IsAntialias = true };
+
+            canvas.DrawRoundRect(box, 6f, 6f, bgPaint);
+            canvas.DrawRoundRect(box, 6f, 6f, borderPaint);
+
+            float y = box.Top + padY + 11f;
+            canvas.DrawText(header ?? "", box.Left + padX, y, SKTextAlign.Left, hdrFont, hdrPaint);
+            y += 16f;
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                float tx = box.Left + padX;
+                if (lines[i].Dot.Alpha > 0)
+                {
+                    using var dotP = new SKPaint { Color = lines[i].Dot, Style = SKPaintStyle.Fill, IsAntialias = true };
+                    canvas.DrawCircle(tx + 3.5f, y - 3.5f, 3.3f, dotP);
+                    tx += 12f;
+                }
+                canvas.DrawText(lines[i].Text ?? "", tx, y, SKTextAlign.Left, rowFont, txtPaint);
+                y += rowH;
             }
         }
     }
