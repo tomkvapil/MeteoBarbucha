@@ -41,12 +41,12 @@ namespace MeteoBarbucha.Core.Services
             HttpNetworkHelper.ContactUserAgent);
 
         private static readonly HttpClient _geoSphereHttp = HttpNetworkHelper.CreateHttpClient(
-            TimeSpan.FromSeconds(8),
+            TimeSpan.FromSeconds(5),
             HttpNetworkHelper.ContactUserAgent);
 
         private static readonly object _geoBreakerLock = new object();
         private static DateTime _geoSphereDisabledUntilUtc = DateTime.MinValue;
-        private static readonly TimeSpan GeoSphereCooldown = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan GeoSphereCooldown = TimeSpan.FromMinutes(15);
 
         public static bool IsGeoSphereTemporarilyUnavailable
         {
@@ -58,11 +58,15 @@ namespace MeteoBarbucha.Core.Services
 
         private static void TripGeoSphereBreaker(string reason)
         {
+            bool shouldWarn = false;
             lock (_geoBreakerLock)
             {
+                if (DateTime.UtcNow >= _geoSphereDisabledUntilUtc)
+                    shouldWarn = true;
                 _geoSphereDisabledUntilUtc = DateTime.UtcNow.Add(GeoSphereCooldown);
             }
-            AppLogger.Warn($"[GeoSphere AROME] Server nedostupný ({reason}) — aktivuji 5min ochranu proti zpomalování, data dodají Bright Sky / MET Norway.");
+            if (shouldWarn)
+                AppLogger.Warn($"[GeoSphere AROME] Server nedostupný ({reason}) — aktivuji 15min ochranu proti zpomalování, data dodají ostatní modely.");
         }
 
         private static string SelectGeoSphereParamsForParameter(CzechWeatherParameter param)
@@ -476,8 +480,15 @@ namespace MeteoBarbucha.Core.Services
 
                 if (validSamples == 0)
                 {
-                    log?.Invoke("Upozornění: " + model.DisplayName + " nevrátil žádná platná data.");
-                    AppLogger.Warn(model.DisplayName + " nevrátil žádná platná data.");
+                    if (model.Id == GeoSphereAromeId && IsGeoSphereTemporarilyUnavailable)
+                    {
+                        log?.Invoke("GeoSphere AROME (1 km): dočasně pozastaveno (ochrana proti výpadku serveru).");
+                    }
+                    else
+                    {
+                        log?.Invoke("Upozornění: " + model.DisplayName + " nevrátil žádná platná data.");
+                        AppLogger.Warn(model.DisplayName + " nevrátil žádná platná data.");
+                    }
                     continue;
                 }
 

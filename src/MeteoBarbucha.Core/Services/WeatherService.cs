@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +19,15 @@ namespace MeteoBarbucha.Core.Services
     public class WeatherService
     {
         private static readonly HttpClient _httpClient = HttpNetworkHelper.CreateHttpClient(TimeSpan.FromSeconds(30));
+        private static readonly ConcurrentDictionary<string, bool> _meteologixForbiddenCache = new(StringComparer.Ordinal);
+        private const string MeteologixForbiddenSentinel = "__HTTP_403_FORBIDDEN__";
+
+        private static string ComputeShortKeyTag(string secret)
+        {
+            if (string.IsNullOrEmpty(secret)) return "nokey";
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(secret));
+            return Convert.ToHexString(hash, 0, 4).ToLowerInvariant();
+        }
 
         private sealed class HttpRateLimitException : Exception
         {
@@ -1200,7 +1212,7 @@ namespace MeteoBarbucha.Core.Services
             Action<int, int, string> progress,
             CancellationToken ct)
         {
-            log?.Invoke("Dotazuji Meteologix / Kachelmannwetter API v02 (14 krajských bodů)...");
+            string keyTag = ComputeShortKeyTag(apiKey);
             var kachelmannModels = new[]
             {
                 new { EndpointPath = "advanced/1h", IsHourly = true, Info = new WeatherModelInfo { Id = "meteologix_advanced", DisplayName = "Meteologix Advanced (API)", Provider = "Kachelmannwetter" } },
@@ -1212,70 +1224,115 @@ namespace MeteoBarbucha.Core.Services
                 foreach (var km in kachelmannModels)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var sumsByRegion = new Dictionary<string, double?>();
+                    var sumsByRegion = new ConcurrentDictionary<string, double?>(StringComparer.Ordinal);
                     int successCount = 0;
                     int forbiddenCount = 0;
-                    int idx = 0;
+                    int netCalls = 0;
+                    int unauthorized = 0;
+                    int completed = 0;
                     string runFormatted = null;
                     DateTime? runUtc = null;
+                    var runLock = new object();
+                    using var sem = new SemaphoreSlim(4, 4);
 
-                    foreach (var region in CzechData.Regions)
+                    var tasks = CzechData.Regions.Select(region => Task.Run(async () =>
                     {
-                        ct.ThrowIfCancellationRequested();
-                        idx++;
-                        progress?.Invoke(idx, CzechData.Regions.Count, "Stahuji " + km.Info.DisplayName + ": " + idx + " / 14 krajů...");
-
-                        string endpoint = string.Format(
-                            CultureInfo.InvariantCulture,
-                            "https://api.kachelmannwetter.com/v02/forecast/{0:0.0000}/{1:0.0000}/{2}",
-                            region.Latitude, region.Longitude, km.EndpointPath);
-
-                        string cacheKey = "mlx|" + endpoint;
-                        string body = DiskCache.TryGet(cacheKey);
-
-                        if (string.IsNullOrEmpty(body))
+                        await sem.WaitAsync(ct).ConfigureAwait(false);
+                        try
                         {
-                            using (var req = new HttpRequestMessage(HttpMethod.Get, endpoint))
+                            if (Volatile.Read(ref unauthorized) != 0)
+                                return;
+
+                            string endpoint = string.Format(
+                                CultureInfo.InvariantCulture,
+                                "https://api.kachelmannwetter.com/v02/forecast/{0:0.0000}/{1:0.0000}/{2}",
+                                region.Latitude, region.Longitude, km.EndpointPath);
+
+                            string cacheKey = "mlx|" + keyTag + "|" + endpoint;
+                            if (_meteologixForbiddenCache.ContainsKey(cacheKey))
                             {
+                                Interlocked.Increment(ref forbiddenCount);
+                                sumsByRegion[region.Code] = null;
+                                return;
+                            }
+
+                            string body = DiskCache.TryGet(cacheKey);
+                            if (body == MeteologixForbiddenSentinel)
+                            {
+                                _meteologixForbiddenCache[cacheKey] = true;
+                                Interlocked.Increment(ref forbiddenCount);
+                                sumsByRegion[region.Code] = null;
+                                return;
+                            }
+
+                            if (string.IsNullOrEmpty(body))
+                            {
+                                // Fallback to legacy un-tagged cache key if already downloaded earlier today
+                                body = DiskCache.TryGet("mlx|" + endpoint);
+                            }
+
+                            if (string.IsNullOrEmpty(body))
+                            {
+                                Interlocked.Increment(ref netCalls);
+                                using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
                                 req.Headers.Add("X-API-Key", apiKey);
-                                using (var resp = await _httpClient.SendAsync(req, ct).ConfigureAwait(false))
+                                using var resp = await _httpClient.SendAsync(req, ct).ConfigureAwait(false);
+                                if (!resp.IsSuccessStatusCode)
                                 {
-                                    if (!resp.IsSuccessStatusCode)
+                                    if ((int)resp.StatusCode == 401)
                                     {
-                                        if ((int)resp.StatusCode == 401)
+                                        if (Interlocked.Exchange(ref unauthorized, 1) == 0)
                                         {
                                             log?.Invoke("Meteologix API vrátilo 401 Unauthorized. Zkontrolujte platnost X-API-Key klíče.");
                                             AppLogger.Warn("Meteologix API 401 Unauthorized.");
-                                            return;
                                         }
-                                        if ((int)resp.StatusCode == 403)
-                                        {
-                                            forbiddenCount++;
-                                            sumsByRegion[region.Code] = null;
-                                            continue;
-                                        }
-                                        sumsByRegion[region.Code] = null;
-                                        continue;
+                                        return;
                                     }
+                                    if ((int)resp.StatusCode == 403)
+                                    {
+                                        _meteologixForbiddenCache[cacheKey] = true;
+                                        DiskCache.Put(cacheKey, MeteologixForbiddenSentinel);
+                                        Interlocked.Increment(ref forbiddenCount);
+                                        sumsByRegion[region.Code] = null;
+                                        return;
+                                    }
+                                    sumsByRegion[region.Code] = null;
+                                    return;
+                                }
 
-                                    body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                                    if (!string.IsNullOrEmpty(body))
-                                        DiskCache.Put(cacheKey, body);
+                                body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                                if (!string.IsNullOrEmpty(body))
+                                    DiskCache.Put(cacheKey, body);
+                            }
+
+                            double? val = ParseKachelmannParameterValue(body, paramInfo, startHour, endHour, result.WindInMs, out string parsedRunFmt, out DateTime? parsedRunUtc);
+                            if (!string.IsNullOrEmpty(parsedRunFmt))
+                            {
+                                lock (runLock)
+                                {
+                                    if (runFormatted == null)
+                                    {
+                                        runFormatted = parsedRunFmt;
+                                        runUtc = parsedRunUtc;
+                                    }
                                 }
                             }
+                            sumsByRegion[region.Code] = val;
+                            if (val.HasValue) Interlocked.Increment(ref successCount);
                         }
-
-                        double? val = ParseKachelmannParameterValue(body, paramInfo, startHour, endHour, result.WindInMs, out string parsedRunFmt, out DateTime? parsedRunUtc);
-                        if (!string.IsNullOrEmpty(parsedRunFmt) && runFormatted == null)
+                        finally
                         {
-                            runFormatted = parsedRunFmt;
-                            runUtc = parsedRunUtc;
+                            int done = Interlocked.Increment(ref completed);
+                            progress?.Invoke(done, CzechData.Regions.Count, "Meteologix " + km.Info.DisplayName + ": " + done + " / 14 krajů...");
+                            sem.Release();
                         }
-                        sumsByRegion[region.Code] = val;
-                        if (val.HasValue) successCount++;
-                    }
+                    }, ct)).ToList();
 
-                    if (forbiddenCount > 0 && successCount == 0)
+                    await Task.WhenAll(tasks).ConfigureAwait(false);
+                    if (unauthorized != 0)
+                        return;
+
+                    if (forbiddenCount > 0 && successCount == 0 && netCalls > 0)
                     {
                         log?.Invoke(km.Info.DisplayName + ": " + forbiddenCount + "/14 krajů není povoleno v tarifu klíče (HTTP 403). Povolte lokality v accounts.meteologix.com.");
                     }
@@ -1317,8 +1374,9 @@ namespace MeteoBarbucha.Core.Services
                                 }
                             }
                         }
+                        string srcNote = netCalls == 0 ? " [z cache]" : "";
                         string note = forbiddenCount > 0 ? " (vynecháno " + forbiddenCount + " nepovolených krajů 403)" : "";
-                        log?.Invoke(km.Info.DisplayName + " připojeno (" + successCount + "/14 krajů)" + note + ".");
+                        log?.Invoke(km.Info.DisplayName + " připojeno (" + successCount + "/14 krajů)" + note + srcNote + ".");
                     }
                 }
             }

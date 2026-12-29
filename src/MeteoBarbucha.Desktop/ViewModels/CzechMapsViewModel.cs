@@ -62,6 +62,10 @@ namespace MeteoBarbucha.Desktop.ViewModels
         private bool _batchChangingModels;
         private bool _isInitializingSettings = true;
         private CancellationTokenSource _modelRefreshDebounceCts;
+        private readonly Dictionary<string, (DateTime SavedUtc, ForecastResult Result)> _sessionForecastCache = new(StringComparer.Ordinal);
+        private static readonly TimeSpan SessionForecastCacheTtl = TimeSpan.FromMinutes(10);
+        private const int MaxSessionForecastCacheEntries = 20;
+        private bool _orpTableDirty;
 
         public PeriodSelectorViewModel Period { get; }
         public ObservableCollection<WeatherParameterInfo> Parameters { get; } = new();
@@ -146,6 +150,8 @@ namespace MeteoBarbucha.Desktop.ViewModels
         public void SetSubView(CzechSubViewMode mode)
         {
             SubView = mode;
+            if (mode == CzechSubViewMode.OrpTable && _orpTableDirty)
+                RebuildOrpRowsOnly();
             DataUpdated?.Invoke();
         }
 
@@ -371,7 +377,7 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 SaveCurrentPreferences();
         }
 
-        public async Task FetchAsync(CancellationToken ct = default)
+        public async Task FetchAsync(CancellationToken ct = default, bool forceRefresh = false)
         {
             var selected = GetSelectedModels();
             if (selected.Count == 0)
@@ -386,57 +392,94 @@ namespace MeteoBarbucha.Desktop.ViewModels
             DateTime? startArg = Period.Mode == PeriodSelectionMode.Days ? null : startLocal;
             DateTime? endArg = Period.Mode == PeriodSelectionMode.Days ? null : endLocal;
 
-            StatusReported?.Invoke("Stahuji modely ČR (" + CzechData.GetParameterInfo(SelectedParameter).DisplayName + ")...");
-
-            var result = await _weatherService.FetchPrecipitationAsync(
-                selected,
-                days,
-                startArg,
-                endArg,
-                SelectedParameter,
-                _settings.MeteologixApiKey,
-                msg => AppLogger.Info("[Mapy ČR] " + msg),
-                ct,
-                _settings.GetDataSourcePreference(),
-                _settings.OpenMeteoCustomKeyOrUrl,
-                null,
-                !_settings.WindUseKmh,
-                _settings.ImgwSparse6hStep,
-                forceRefresh: false);
-
-            result.ActiveComparisonMode = ComparisonMode;
-            result.RollingWindowHours = Period.RollingWindowHours;
-            result.ShowChmiStations = ShowChmiStations;
-
-            if (ShowChmiStations && CzechData.IsChmiStationSupported(SelectedParameter))
+            string sessionKey = BuildSessionCacheKey(selected, startLocal, endLocal, days);
+            ForecastResult result = null;
+            bool hitSessionCache = false;
+            if (!forceRefresh && _sessionForecastCache.TryGetValue(sessionKey, out var cachedEntry) &&
+                (DateTime.UtcNow - cachedEntry.SavedUtc) <= SessionForecastCacheTtl)
             {
-                try
-                {
-                    var stations = await ChmiOpenDataService.FetchObservationsAsync(
-                        SelectedParameter,
-                        msg => AppLogger.Info("[ČHMÚ] " + msg),
-                        ct);
-                    result.ChmiStations = stations ?? new List<ChmiStationObservation>();
-                    bool online = result.ChmiStations.Count > 0;
-                    string transport = ChmiOpenDataService.LastTransportUsed ?? "přímé";
-                    ChmiStatusUpdated?.Invoke(
-                        online ? string.Format(ColorRamps.CzCulture, "ČHMÚ Live ({0} st. • {1})", result.ChmiStations.Count, transport) : "ČHMÚ nedostupné (viz Log)",
-                        online);
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("ChmiOpenDataService selhalo: " + HttpNetworkHelper.FormatDetailedError(ex));
-                    ChmiStatusUpdated?.Invoke("ČHMÚ nedostupné (viz Log)", false);
-                }
+                result = cachedEntry.Result;
+                hitSessionCache = true;
             }
 
-            EnsembleStats.SnapshotBaseValues(result);
-            if (result.RollingWindowHours > 0)
+            if (result == null)
+            {
+                StatusReported?.Invoke("Stahuji modely ČR (" + CzechData.GetParameterInfo(SelectedParameter).DisplayName + ")...");
+
+                result = await _weatherService.FetchPrecipitationAsync(
+                    selected,
+                    days,
+                    startArg,
+                    endArg,
+                    SelectedParameter,
+                    _settings.MeteologixApiKey,
+                    msg => AppLogger.Info("[Mapy ČR] " + msg),
+                    ct,
+                    _settings.GetDataSourcePreference(),
+                    _settings.OpenMeteoCustomKeyOrUrl,
+                    null,
+                    !_settings.WindUseKmh,
+                    _settings.ImgwSparse6hStep,
+                    forceRefresh: forceRefresh);
+
+                if (ShowChmiStations && CzechData.IsChmiStationSupported(SelectedParameter))
+                {
+                    try
+                    {
+                        var stations = await ChmiOpenDataService.FetchObservationsAsync(
+                            SelectedParameter,
+                            msg => AppLogger.Info("[ČHMÚ] " + msg),
+                            ct,
+                            forceRefresh: forceRefresh);
+                        result.ChmiStations = stations ?? new List<ChmiStationObservation>();
+                        bool online = result.ChmiStations.Count > 0;
+                        string transport = ChmiOpenDataService.LastTransportUsed ?? "přímé";
+                        ChmiStatusUpdated?.Invoke(
+                            online ? string.Format(ColorRamps.CzCulture, "ČHMÚ Live ({0} st. • {1})", result.ChmiStations.Count, transport) : "ČHMÚ (bez aktivních měření)",
+                            online);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("ChmiOpenDataService selhalo: " + HttpNetworkHelper.FormatDetailedError(ex));
+                        ChmiStatusUpdated?.Invoke("ČHMÚ nedostupné (viz Log)", false);
+                    }
+                }
+
+                EnsembleStats.SnapshotBaseValues(result);
+
+                if (_sessionForecastCache.Count >= MaxSessionForecastCacheEntries)
+                {
+                    string oldestKey = _sessionForecastCache.OrderBy(kv => kv.Value.SavedUtc).First().Key;
+                    _sessionForecastCache.Remove(oldestKey);
+                }
+                _sessionForecastCache[sessionKey] = (DateTime.UtcNow, result);
+            }
+
+            result.ActiveComparisonMode = ComparisonMode;
+            result.ShowChmiStations = ShowChmiStations;
+            result.SelectedTimeStepIndex = -1;
+            if (result.RollingWindowHours != Period.RollingWindowHours)
+            {
+                result.RollingWindowHours = Period.RollingWindowHours;
                 EnsembleStats.ApplyRollingWindow(result, result.RollingWindowHours);
+            }
+
+            // Pre-build all Multi-view IDW field SKImages in parallel OFF the UI thread so switching
+            // parameters paints every card from the hot LRU cache with zero UI-thread stall!
+            var visibleKeys = new List<string>(result.Models.Count + 1);
+            var selectedIdSet = new HashSet<string>(selected.Select(s => s.Id), StringComparer.OrdinalIgnoreCase);
+            foreach (var m in result.Models)
+            {
+                if (selectedIdSet.Contains(m.Id))
+                    visibleKeys.Add(m.Id);
+            }
+            if (visibleKeys.Count >= 2)
+                visibleKeys.Add(EnsembleStats.KeyMedian);
+
+            await Task.Run(() => CzechMapSkiaRenderer.PrewarmFieldImages(result, visibleKeys, hasCuzkBasemap: false, ct), ct);
 
             CurrentForecast = result;
             ActiveTimelineStep = -1;
-            result.SelectedTimeStepIndex = -1;
 
             // Update model run badges
             foreach (var m in Models)
@@ -449,8 +492,25 @@ namespace MeteoBarbucha.Desktop.ViewModels
             int steps = result.TimeSteps != null ? result.TimeSteps.Count + 1 : 1;
             string span = FormatDataSpan(result);
             TimelineUpdated?.Invoke(steps, span, "Souhrn");
-            StatusReported?.Invoke(string.Format(ColorRamps.CzCulture, "Načteno {0} modelů • {1} • {2}", result.Models.Count, CzechData.GetParameterInfo(SelectedParameter).MapTitle, span));
+            string cacheHint = hitSessionCache ? " • z rychlé paměti" : "";
+            StatusReported?.Invoke(string.Format(ColorRamps.CzCulture, "Načteno {0} modelů • {1} • {2}{3}", result.Models.Count, CzechData.GetParameterInfo(SelectedParameter).MapTitle, span, cacheHint));
             DataUpdated?.Invoke();
+        }
+
+        private string BuildSessionCacheKey(List<WeatherModelInfo> selected, DateTime startLocal, DateTime endLocal, int days)
+        {
+            string modelKey = string.Join(",", selected.Select(m => m.Id).OrderBy(id => id, StringComparer.OrdinalIgnoreCase));
+            string timeKey = Period.Mode == PeriodSelectionMode.Days
+                ? "D" + days.ToString(CultureInfo.InvariantCulture) + "|" + DateTime.Now.ToString("yyyyMMddHH", CultureInfo.InvariantCulture)
+                : startLocal.ToString("yyyyMMddHH", CultureInfo.InvariantCulture) + "-" + endLocal.ToString("yyyyMMddHH", CultureInfo.InvariantCulture);
+            return string.Concat(
+                SelectedParameter.ToString(), "|",
+                timeKey, "|",
+                modelKey, "|",
+                _settings.WindUseKmh ? "kmh" : "ms", "|",
+                _settings.GetDataSourcePreference().ToString(), "|",
+                ShowChmiStations ? "chmi1" : "chmi0", "|",
+                string.IsNullOrWhiteSpace(_settings.MeteologixApiKey) ? "nomlx" : "mlx");
         }
 
         public void SetTimelineStep(int sliderIndex)
@@ -576,11 +636,15 @@ namespace MeteoBarbucha.Desktop.ViewModels
                 VerificationSummaryText = string.Format(ColorRamps.CzCulture, "Verifikace ČHMÚ: {0} stanic • nejlepší: {1}", LastVerification.MatchedStations, LastVerification.BestModelName ?? "—");
             }
 
-            RebuildOrpRowsOnly();
+            if (IsOrpTableView)
+                RebuildOrpRowsOnly();
+            else
+                _orpTableDirty = true;
         }
 
         private void RebuildOrpRowsOnly()
         {
+            _orpTableDirty = false;
             OrpRows.Clear();
             var f = CurrentForecast;
             if (f == null) return;

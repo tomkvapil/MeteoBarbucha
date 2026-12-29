@@ -770,6 +770,62 @@ namespace MeteoBarbucha.Tests
             Assert.NotNull(runUtc);
         }
 
+        [Fact]
+        public void Perf_MultiViewEightCards_ParallelPrewarmAndPaint_Fast()
+        {
+            var forecast = BuildSyntheticForecast();
+            string[] extraModels =
+            {
+                ModelIds.AladinCz, ModelIds.IconD2Ruc, ModelIds.IconD2,
+                ModelIds.IconEu, ModelIds.GfsGlobal, ModelIds.GemGlobal
+            };
+            for (int mi = 0; mi < extraModels.Length; mi++)
+            {
+                forecast.Models.Add(new WeatherModelInfo { Id = extraModels[mi], DisplayName = extraModels[mi] });
+                foreach (var gp in forecast.GridPoints)
+                {
+                    double baseVal = gp.ModelValues[ModelIds.EcmwfIfs].Value;
+                    gp.ModelValues[extraModels[mi]] = baseVal + (mi - 2) * 0.6;
+                }
+            }
+
+            var allKeys = forecast.Models.Select(m => m.Id).Append(EnsembleStats.KeyMedian).ToList();
+            Assert.Equal(8, allKeys.Count);
+
+            CzechMapSkiaRenderer.ClearFieldCache();
+
+            var swPrewarm = Stopwatch.StartNew();
+            CzechMapSkiaRenderer.PrewarmFieldImages(forecast, allKeys, hasCuzkBasemap: false);
+            swPrewarm.Stop();
+
+            using var bmp = new SKBitmap(560, 340, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using var canvas = new SKCanvas(bmp);
+            var rect = new SKRect(0, 0, 560, 340);
+
+            var swPaint = Stopwatch.StartNew();
+            foreach (string key in allKeys)
+            {
+                CzechMapSkiaRenderer.Render(canvas, rect, new CzechMapRenderRequest
+                {
+                    ModelKey = key,
+                    ModelDisplayName = key,
+                    Forecast = forecast,
+                    ShowHeaderAndLegend = true
+                });
+            }
+            swPaint.Stop();
+
+            double perCardMs = swPaint.Elapsed.TotalMilliseconds / allKeys.Count;
+            _output.WriteLine(
+                $"[PERF] Multi-view 8 cards: parallel prewarm={swPrewarm.Elapsed.TotalMilliseconds:F1} ms, " +
+                $"8-card UI paint={swPaint.Elapsed.TotalMilliseconds:F1} ms ({perCardMs:F2} ms/card, {1000.0 / Math.Max(0.1, perCardMs):F0} FPS)");
+
+            Assert.True(swPaint.Elapsed.TotalMilliseconds < 180.0,
+                $"Vykreslení 8 karet Multi-view po prewarmu trvalo {swPaint.Elapsed.TotalMilliseconds:F1} ms (> 180 ms)");
+            Assert.True(perCardMs < 20.0,
+                $"Průměr na kartu Multi-view je {perCardMs:F2} ms (> 20 ms SLA)");
+        }
+
         private static ForecastResult BuildSyntheticForecast()
         {
             var f = new ForecastResult

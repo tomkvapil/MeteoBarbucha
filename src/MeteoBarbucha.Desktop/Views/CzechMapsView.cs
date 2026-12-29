@@ -151,6 +151,8 @@ namespace MeteoBarbucha.Desktop.Views
         private readonly TextBlock _zoomLabel;
         private readonly Dictionary<CzechSubViewMode, Button> _subButtons = new();
         private readonly List<(SkiaViewportControl Viewport, CzechMapRenderRequest Request)> _activeMapCards = new();
+        private readonly List<string> _activeModelKeys = new();
+        private Control _mountedMultiViewHost;
         private bool _isSyncingViewports;
         private double _syncedZoom = 1.0;
         private double _syncedNormPanX;
@@ -334,6 +336,7 @@ namespace MeteoBarbucha.Desktop.Views
             foreach (var (vp, req) in _activeMapCards)
             {
                 req.Forecast = forecast;
+                req.RunBadge = EnsembleStats.FormatShortModelRun(forecast, req.ModelKey, false) ?? "";
                 req.ShowChmiStations = _vm.ShowChmiStations;
                 req.ShowOrpBorders = _vm.ShowOrpBorders;
                 req.ShowDistrictTowns = _vm.ShowDistrictTowns;
@@ -362,9 +365,22 @@ namespace MeteoBarbucha.Desktop.Views
         private void RefreshVisuals()
         {
             UpdateBadges();
-            _activeMapCards.Clear();
-            if (_vm.IsKrajeTableView) { _bodyHost.Content = BuildTable(isOrp: false); return; }
-            if (_vm.IsOrpTableView) { _bodyHost.Content = BuildTable(isOrp: true); return; }
+            if (_vm.IsKrajeTableView)
+            {
+                _activeMapCards.Clear();
+                _activeModelKeys.Clear();
+                _mountedMultiViewHost = null;
+                _bodyHost.Content = BuildTable(isOrp: false);
+                return;
+            }
+            if (_vm.IsOrpTableView)
+            {
+                _activeMapCards.Clear();
+                _activeModelKeys.Clear();
+                _mountedMultiViewHost = null;
+                _bodyHost.Content = BuildTable(isOrp: true);
+                return;
+            }
 
             var forecast = _vm.CurrentForecast;
 
@@ -372,6 +388,9 @@ namespace MeteoBarbucha.Desktop.Views
             var selectedModels = _vm.GetSelectedModels();
             if (selectedModels.Count == 0)
             {
+                _activeMapCards.Clear();
+                _activeModelKeys.Clear();
+                _mountedMultiViewHost = null;
                 _bodyHost.Content = new Border
                 {
                     Classes = { "CockpitCard" },
@@ -387,11 +406,12 @@ namespace MeteoBarbucha.Desktop.Views
                 return;
             }
 
-            var grid = new UniformGrid { Columns = 2 };
+            // Build target list of (ModelKey, DisplayName, ForecastRef)
+            var desiredCards = new List<(string Key, string DisplayName, ForecastResult Data)>();
             if (forecast == null || forecast.Models.Count == 0)
             {
                 foreach (var sm in selectedModels)
-                    grid.Children.Add(CreateMapViewportCard(sm.Id, sm.DisplayName + " — načítání / F5", null, minHeight: 280));
+                    desiredCards.Add((sm.Id, sm.DisplayName + " — načítání / F5", null));
             }
             else
             {
@@ -408,21 +428,70 @@ namespace MeteoBarbucha.Desktop.Views
                 if (visibleModels.Count == 0)
                 {
                     foreach (var sm in selectedModels)
-                        grid.Children.Add(CreateMapViewportCard(sm.Id, sm.DisplayName + " — načítání...", null, minHeight: 280));
+                        desiredCards.Add((sm.Id, sm.DisplayName + " — načítání...", null));
                 }
                 else
                 {
                     foreach (var m in visibleModels)
-                    {
-                        grid.Children.Add(CreateMapViewportCard(m.Id, m.DisplayName, forecast, minHeight: 290));
-                    }
+                        desiredCards.Add((m.Id, m.DisplayName, forecast));
                     if (visibleModels.Count >= 2)
+                        desiredCards.Add((EnsembleStats.KeyMedian, "Ansámbl — Medián", forecast));
+                }
+            }
+
+            // FAST PATH: if the exact same set of model cards is already mounted, update them
+            // IN-PLACE with ZERO Avalonia visual tree teardown (instant paint, keeps scroll/zoom)!
+            bool canReuseInPlace = _mountedMultiViewHost != null &&
+                                   ReferenceEquals(_bodyHost.Content, _mountedMultiViewHost) &&
+                                   _activeMapCards.Count == desiredCards.Count &&
+                                   _activeModelKeys.Count == desiredCards.Count;
+            if (canReuseInPlace)
+            {
+                for (int i = 0; i < desiredCards.Count; i++)
+                {
+                    if (!string.Equals(_activeModelKeys[i], desiredCards[i].Key, StringComparison.OrdinalIgnoreCase))
                     {
-                        grid.Children.Add(CreateMapViewportCard(EnsembleStats.KeyMedian, "Ansámbl — Medián", forecast, minHeight: 290));
+                        canReuseInPlace = false;
+                        break;
                     }
                 }
             }
-            _bodyHost.Content = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = grid };
+
+            if (canReuseInPlace)
+            {
+                for (int i = 0; i < desiredCards.Count; i++)
+                {
+                    var (vp, req) = _activeMapCards[i];
+                    var target = desiredCards[i];
+                    req.ModelDisplayName = target.DisplayName;
+                    req.Forecast = target.Data;
+                    req.RunBadge = EnsembleStats.FormatShortModelRun(target.Data, target.Key, false) ?? "";
+                    req.ShowChmiStations = _vm.ShowChmiStations;
+                    req.ShowOrpBorders = _vm.ShowOrpBorders;
+                    req.ShowDistrictTowns = _vm.ShowDistrictTowns;
+                    req.ShowHighways = _vm.ShowHighways;
+                    req.ValuesByRegion ??= new Dictionary<string, double?>();
+                    req.ValuesByRegion.Clear();
+                    if (target.Data != null)
+                    {
+                        foreach (var reg in CzechData.Regions)
+                            req.ValuesByRegion[reg.Code] = CzechMapsViewModel.GetRegionEffectiveValue(target.Data, reg.Code, target.Key);
+                    }
+                    vp.InvalidateVisual();
+                }
+                return;
+            }
+
+            _activeMapCards.Clear();
+            _activeModelKeys.Clear();
+            var grid = new UniformGrid { Columns = 2 };
+            foreach (var card in desiredCards)
+            {
+                _activeModelKeys.Add(card.Key);
+                grid.Children.Add(CreateMapViewportCard(card.Key, card.DisplayName, card.Data, minHeight: card.Data == null ? 280 : 290));
+            }
+            _mountedMultiViewHost = new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = grid };
+            _bodyHost.Content = _mountedMultiViewHost;
         }
 
         private Control CreateMapViewportCard(

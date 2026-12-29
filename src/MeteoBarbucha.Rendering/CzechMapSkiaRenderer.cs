@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using MeteoBarbucha.Core.Geo;
 using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Physics;
@@ -91,13 +93,40 @@ namespace MeteoBarbucha.Rendering
         private static readonly object FieldImageCacheGate = new();
         private static readonly Dictionary<string, CachedFieldImage> FieldImageCache = new(StringComparer.Ordinal);
         private static readonly LinkedList<CachedFieldImage> FieldImageLru = new();
-        private const int MaxFieldCacheEntries = 48;
+        private const int MaxFieldCacheEntries = 160;
         private const double FieldMinLon = 11.95;
         private const double FieldMaxLon = 19.00;
         private const double FieldMinLat = 48.45;
         private const double FieldMaxLat = 51.12;
         private const int FieldRasterW = 320;
         private const int FieldRasterH = 176;
+        private const int IdwGridW = 160;
+        private const int IdwGridH = 88;
+        private static readonly double[] StaticIdwLonsMetric = BuildStaticIdwLonsMetric();
+        private static readonly double[] StaticIdwLats = BuildStaticIdwLats();
+
+        private static double[] BuildStaticIdwLonsMetric()
+        {
+            double xMinM = FieldMinLon * Math.PI / 180.0;
+            double xMaxM = FieldMaxLon * Math.PI / 180.0;
+            var arr = new double[IdwGridW];
+            for (int x = 0; x < IdwGridW; x++)
+                arr[x] = ((xMinM + (x + 0.5) / IdwGridW * (xMaxM - xMinM)) * 180.0 / Math.PI) * 0.646;
+            return arr;
+        }
+
+        private static double[] BuildStaticIdwLats()
+        {
+            double yMinM = ColorRamps.MercatorY(FieldMinLat);
+            double yMaxM = ColorRamps.MercatorY(FieldMaxLat);
+            var arr = new double[IdwGridH];
+            for (int y = 0; y < IdwGridH; y++)
+            {
+                double my = yMaxM - (y + 0.5) / IdwGridH * (yMaxM - yMinM);
+                arr[y] = ColorRamps.InverseMercatorY(my);
+            }
+            return arr;
+        }
 
         // Reusable static fonts (avoids repeated typeface/font allocation per frame)
         private static readonly SKFont FontCityBold = new(SKTypeface.Default, 10.5f) { Embolden = true };
@@ -842,7 +871,34 @@ namespace MeteoBarbucha.Rendering
             canvas.DrawImage(fieldImg, dst, sampling, paint);
         }
 
-        private static FieldImageLease GetOrBuildFieldImage(ForecastResult f, string modelKey, bool hasCuzkBasemap)
+        private static readonly Lazy<byte[]> StaticIdwActiveMask = new(BuildStaticIdwActiveMask);
+
+        private static byte[] BuildStaticIdwActiveMask()
+        {
+            byte[] hiMask = StaticCzechiaRasterMask.Value;
+            var coarse = new byte[IdwGridW * IdwGridH];
+            for (int y = 0; y < FieldRasterH; y++)
+            {
+                int cy = y >> 1;
+                int rowOff = y * FieldRasterW;
+                for (int x = 0; x < FieldRasterW; x++)
+                {
+                    if (hiMask[rowOff + x] == 0) continue;
+                    int cx = x >> 1;
+                    // Mark 3x3 neighborhood so bilinear upsample near Czech borders always has valid neighbors
+                    int y0 = Math.Max(0, cy - 1);
+                    int y1 = Math.Min(IdwGridH - 1, cy + 1);
+                    int x0 = Math.Max(0, cx - 1);
+                    int x1 = Math.Min(IdwGridW - 1, cx + 1);
+                    for (int ny = y0; ny <= y1; ny++)
+                        for (int nx = x0; nx <= x1; nx++)
+                            coarse[ny * IdwGridW + nx] = 1;
+                }
+            }
+            return coarse;
+        }
+
+        private static FieldImageLease GetOrBuildFieldImage(ForecastResult f, string modelKey, bool hasCuzkBasemap, bool parallelizeRows = true)
         {
             string cacheKey = string.Concat(
                 RuntimeHelpers.GetHashCode(f).ToString(CultureInfo.InvariantCulture), "|",
@@ -867,7 +923,7 @@ namespace MeteoBarbucha.Rendering
 
             // Build outside the cache lock so one cold model/map does not block all other
             // Multi-view cards from drawing. A duplicate builder is resolved on publication.
-            var candidate = BuildFieldImage(f, modelKey, hasCuzkBasemap);
+            var candidate = BuildFieldImage(f, modelKey, hasCuzkBasemap, parallelizeRows);
             if (candidate == null) return null;
 
             var dispose = new List<SKImage>();
@@ -916,7 +972,48 @@ namespace MeteoBarbucha.Rendering
             return lease;
         }
 
-        private static SKImage BuildFieldImage(ForecastResult f, string modelKey, bool hasCuzkBasemap)
+        /// <summary>
+        /// Pre-builds and caches the IDW raster SKImages for all given Multi-view model cards
+        /// in parallel on background threads, eliminating UI-thread cold-render stalls when
+        /// switching parameters or periods.
+        /// </summary>
+        public static void PrewarmFieldImages(
+            ForecastResult f,
+            IEnumerable<string> modelKeys,
+            bool hasCuzkBasemap = false,
+            CancellationToken ct = default)
+        {
+            if (f?.GridPoints == null || f.GridPoints.Count == 0 || modelKeys == null)
+                return;
+
+            var distinctKeys = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string mk in modelKeys)
+            {
+                if (!string.IsNullOrEmpty(mk) && seen.Add(mk))
+                    distinctKeys.Add(mk);
+            }
+            if (distinctKeys.Count == 0)
+                return;
+
+            // Ensure static raster mask & coarse IDW mask are initialized once before fanning out
+            _ = StaticCzechiaRasterMask.Value;
+            _ = StaticIdwActiveMask.Value;
+
+            Parallel.ForEach(
+                distinctKeys,
+                new ParallelOptions
+                {
+                    CancellationToken = ct,
+                    MaxDegreeOfParallelism = Math.Max(1, Math.Min(distinctKeys.Count, Environment.ProcessorCount))
+                },
+                mk =>
+                {
+                    using var lease = GetOrBuildFieldImage(f, mk, hasCuzkBasemap, parallelizeRows: false);
+                });
+        }
+
+        private static SKImage BuildFieldImage(ForecastResult f, string modelKey, bool hasCuzkBasemap, bool parallelizeRows)
         {
             var pts = f.GridPoints;
             var samples = new List<(double Lon, double Lat, double Val)>(pts.Count);
@@ -936,22 +1033,6 @@ namespace MeteoBarbucha.Rendering
                                  f.Parameter == CzechWeatherParameter.WinterRoadIndex;
             byte alpha = hasCuzkBasemap ? (byte)162 : (byte)230;
 
-            double xMinM = FieldMinLon * Math.PI / 180.0;
-            double xMaxM = FieldMaxLon * Math.PI / 180.0;
-            double yMinM = ColorRamps.MercatorY(FieldMinLat);
-            double yMaxM = ColorRamps.MercatorY(FieldMaxLat);
-
-            var lons = new double[FieldRasterW];
-            for (int x = 0; x < FieldRasterW; x++)
-                lons[x] = (xMinM + (x + 0.5) / FieldRasterW * (xMaxM - xMinM)) * 180.0 / Math.PI;
-
-            var lats = new double[FieldRasterH];
-            for (int y = 0; y < FieldRasterH; y++)
-            {
-                double my = yMaxM - (y + 0.5) / FieldRasterH * (yMaxM - yMinM);
-                lats[y] = ColorRamps.InverseMercatorY(my);
-            }
-
             int nSamples = samples.Count;
             var sLon = new double[nSamples];
             var sLat = new double[nSamples];
@@ -964,34 +1045,89 @@ namespace MeteoBarbucha.Rendering
                 sVal[i] = samples[i].Val;
             }
 
-            // Build the spatial index once per forecast image. Each raster pixel evaluates
-            // only its nearest 16 samples using a reusable zero-allocation scratch buffer.
-            var idw = new IdwInterpolator(sLon, sLat, sVal);
-            var idwScratch = idw.CreateScratchBuffer();
-            var lonsMetric = new double[FieldRasterW];
-            for (int x = 0; x < FieldRasterW; x++)
-                lonsMetric[x] = lons[x] * 0.646;
+            // Evaluate smooth IDW on 160x88 grid (~2.5 km spacing, k=8 nearest samples), then bilinearly
+            // upsample to 320x176 under the full-resolution crisp Czechia border mask (~8x faster cold render!).
+            var idw = new IdwInterpolator(sLon, sLat, sVal, neighborCount: 8);
+            double[] lonsMetric = StaticIdwLonsMetric;
+            double[] lats = StaticIdwLats;
+            byte[] coarseMask = StaticIdwActiveMask.Value;
+            var coarseVals = new double[IdwGridW * IdwGridH];
+
+            void ComputeCoarseRow(int cy, IdwInterpolator.Neighbor[] scratch)
+            {
+                double lat = lats[cy];
+                int cOff = cy * IdwGridW;
+                for (int cx = 0; cx < IdwGridW; cx++)
+                {
+                    if (coarseMask[cOff + cx] == 0) continue;
+                    double val = idw.Interpolate(lonsMetric[cx], lat, scratch, out double nearestVal);
+                    coarseVals[cOff + cx] = isCategorical ? nearestVal : val;
+                }
+            }
+
+            if (parallelizeRows)
+            {
+                Parallel.For(
+                    0,
+                    IdwGridH,
+                    () => idw.CreateScratchBuffer(),
+                    (cy, _, scratch) => { ComputeCoarseRow(cy, scratch); return scratch; },
+                    _ => { });
+            }
+            else
+            {
+                var scratch = idw.CreateScratchBuffer();
+                for (int cy = 0; cy < IdwGridH; cy++)
+                    ComputeCoarseRow(cy, scratch);
+            }
 
             byte[] mask = StaticCzechiaRasterMask.Value;
             var pixels = new int[FieldRasterW * FieldRasterH];
+            var param = f.Parameter;
+            bool windInMs = f.WindInMs;
+
             for (int y = 0; y < FieldRasterH; y++)
             {
-                double lat = lats[y];
                 int rowOff = y * FieldRasterW;
+                double fy = (y + 0.5) * 0.5 - 0.5;
+                int y0 = Math.Clamp((int)Math.Floor(fy), 0, IdwGridH - 1);
+                int y1 = Math.Min(IdwGridH - 1, y0 + 1);
+                double wy = Math.Clamp(fy - y0, 0.0, 1.0);
+                int cyNearest = Math.Min(IdwGridH - 1, y >> 1);
+                int cRow0 = y0 * IdwGridW;
+                int cRow1 = y1 * IdwGridW;
+                int cRowN = cyNearest * IdwGridW;
+
                 for (int x = 0; x < FieldRasterW; x++)
                 {
                     byte mAlpha = mask[rowOff + x];
                     if (mAlpha == 0) continue;
 
-                    double val = idw.Interpolate(lonsMetric[x], lat, idwScratch, out double nearestVal);
+                    double val;
                     if (isCategorical)
-                        val = nearestVal;
+                    {
+                        val = coarseVals[cRowN + Math.Min(IdwGridW - 1, x >> 1)];
+                    }
+                    else
+                    {
+                        double fx = (x + 0.5) * 0.5 - 0.5;
+                        int x0 = Math.Clamp((int)Math.Floor(fx), 0, IdwGridW - 1);
+                        int x1 = Math.Min(IdwGridW - 1, x0 + 1);
+                        double wx = Math.Clamp(fx - x0, 0.0, 1.0);
+
+                        double v00 = coarseVals[cRow0 + x0];
+                        double v10 = coarseVals[cRow0 + x1];
+                        double v01 = coarseVals[cRow1 + x0];
+                        double v11 = coarseVals[cRow1 + x1];
+                        val = (v00 * (1.0 - wx) + v10 * wx) * (1.0 - wy) +
+                              (v01 * (1.0 - wx) + v11 * wx) * wy;
+                    }
 
                     SKColor c = isAgreement
                         ? ColorRamps.SampleAgreementColor(val)
                         : isDelta
                             ? ColorRamps.SampleDeltaColor(val)
-                            : ColorRamps.SampleParameterColor(f.Parameter, val, f.WindInMs);
+                            : ColorRamps.SampleParameterColor(param, val, windInMs);
 
                     int a = (alpha * mAlpha + 127) / 255;
                     int r = (c.Red * a + 127) / 255;

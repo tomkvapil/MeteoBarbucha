@@ -25,6 +25,10 @@ namespace MeteoBarbucha.Core.Services
         private const string ExternalProxyProbeUrl = "https://api.open-meteo.com/";
 
         private static readonly object _transportLock = new object();
+        private static readonly object _obsMemCacheLock = new object();
+        private static readonly Dictionary<CzechWeatherParameter, (DateTime SavedUtc, List<ChmiStationObservation> Data)> _obsMemoryCache = new();
+        private static readonly TimeSpan ObsMemoryCacheTtl = TimeSpan.FromMinutes(10);
+        private const string MissingStationSentinel = "__CHMI_404_MISSING__";
         private static List<HttpTransportChannel> _transports;
         private static HttpTransportChannel _activeTransport;
 
@@ -194,6 +198,20 @@ namespace MeteoBarbucha.Core.Services
                 return results;
             }
 
+            if (!forceRefresh)
+            {
+                lock (_obsMemCacheLock)
+                {
+                    if (_obsMemoryCache.TryGetValue(parameter, out var memHit) &&
+                        (DateTime.UtcNow - memHit.SavedUtc) <= ObsMemoryCacheTtl)
+                    {
+                        if (string.IsNullOrWhiteSpace(LastTransportUsed))
+                            LastTransportUsed = "cache";
+                        return new List<ChmiStationObservation>(memHit.Data);
+                    }
+                }
+            }
+
             LastErrorSummary = null;
             var metaErrors = new List<string>();
             List<StationMeta> stations = await LoadRepresentativeStationsAsync(ct, metaErrors).ConfigureAwait(false);
@@ -213,6 +231,7 @@ namespace MeteoBarbucha.Core.Services
 
             var stationErrors = new List<string>();
             var lockObj = new object();
+            int downloadedStations = 0;
 
             // Probe station #0 with full transport fallback even if metadata came from 24h DiskCache
             if (stations.Count > 0)
@@ -225,6 +244,7 @@ namespace MeteoBarbucha.Core.Services
                         firstJson = await FetchStationJsonAsync(firstMeta.Wsi, utcYesterday, obsTtl, forceRefresh, true, ct, stationErrors).ConfigureAwait(false);
                     if (!string.IsNullOrEmpty(firstJson))
                     {
+                        Interlocked.Increment(ref downloadedStations);
                         var firstObs = ParseStationObservation(firstMeta, firstJson, parameter);
                         if (firstObs != null && (firstObs.CurrentValue.HasValue || firstObs.HourlyValues.Count > 0))
                             results.Add(firstObs);
@@ -264,6 +284,7 @@ namespace MeteoBarbucha.Core.Services
                             return;
                         }
 
+                        Interlocked.Increment(ref downloadedStations);
                         var obs = ParseStationObservation(meta, json, parameter);
                         if (obs != null && (obs.CurrentValue.HasValue || obs.HourlyValues.Count > 0))
                         {
@@ -291,17 +312,35 @@ namespace MeteoBarbucha.Core.Services
             await Task.WhenAll(tasks).ConfigureAwait(false);
             results.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
 
-            if (results.Count == 0 && stationErrors.Count > 0)
+            if (results.Count == 0 && downloadedStations > 0)
+            {
+                // Stations downloaded cleanly, just no sensor values reported for this metric (e.g. Snowfall when ground is snow-free)
+                lock (_obsMemCacheLock)
+                {
+                    _obsMemoryCache[parameter] = (DateTime.UtcNow, new List<ChmiStationObservation>());
+                }
+                log?.Invoke("ČHMÚ OpenData: pro parametr '" + CzechData.GetParameterInfo(parameter).DisplayName + "' nejsou v aktuálních 10min datech aktivní měření (0/" + downloadedStations + " stanic).");
+            }
+            else if (results.Count == 0 && stationErrors.Count > 0)
             {
                 LastErrorSummary = string.Join(" | ", stationErrors.ToArray());
                 string errMsg = "ČHMÚ OpenData: 0 stanic — chyba připojení (" + LastErrorSummary + ").";
                 AppLogger.Warn(errMsg);
                 log?.Invoke(errMsg);
             }
-            else if (log != null)
+            else
             {
-                string via = string.IsNullOrEmpty(LastTransportUsed) ? "" : (" [" + LastTransportUsed + "]");
-                log("ČHMÚ OpenData: načtena aktuální měření z " + results.Count + " stanic ČR" + via + ".");
+                if (string.IsNullOrWhiteSpace(LastTransportUsed))
+                    LastTransportUsed = "cache";
+                lock (_obsMemCacheLock)
+                {
+                    _obsMemoryCache[parameter] = (DateTime.UtcNow, new List<ChmiStationObservation>(results));
+                }
+                if (log != null)
+                {
+                    string via = string.IsNullOrEmpty(LastTransportUsed) ? "" : (" [" + LastTransportUsed + "]");
+                    log("ČHMÚ OpenData: načtena aktuální měření z " + results.Count + " stanic ČR" + via + ".");
+                }
             }
             return results;
         }
@@ -319,10 +358,13 @@ namespace MeteoBarbucha.Core.Services
             if (!forceRefresh)
             {
                 string cached = DiskCache.TryGet(url, ttl);
+                if (cached == MissingStationSentinel)
+                    return null;
                 if (!string.IsNullOrEmpty(cached))
                     return cached;
             }
 
+            int errCountBefore = errorNotes?.Count ?? 0;
             string json = await GetStringWithFallbackAsync(url, allowTransportFallback, ct, errorNotes).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(json))
             {
@@ -330,7 +372,16 @@ namespace MeteoBarbucha.Core.Services
                 return json;
             }
 
-            return DiskCache.TryGetStale(url, out _);
+            // Cache HTTP 404 station misses for 10 min so missing non-SYNOP files aren't re-fetched on every switch
+            if (errorNotes != null && errorNotes.Count > errCountBefore &&
+                errorNotes[errorNotes.Count - 1].Contains("HTTP 404", StringComparison.Ordinal))
+            {
+                DiskCache.Put(url, MissingStationSentinel);
+                return null;
+            }
+
+            string stale = DiskCache.TryGetStale(url, out _);
+            return stale == MissingStationSentinel ? null : stale;
         }
 
         private static async Task<List<StationMeta>> LoadRepresentativeStationsAsync(CancellationToken ct, List<string> errorNotes)
