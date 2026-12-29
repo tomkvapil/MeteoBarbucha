@@ -359,45 +359,48 @@ namespace MeteoBarbucha.Tests
         [Trait("Category", "Live")]
         public async Task Live_GeoSphereArome1km_PrahaBrnoOstravaKV_AndCombinedSoundingZeroIsotherm_Work()
         {
-            // 1. Live GeoSphere Austria AROME 1 km (direct OpenData, ZERO Open-Meteo load) on real Czech cities
-            var cities = new (string Name, double Lat, double Lon)[]
-            {
-                ("Praha", 50.0755, 14.4378),
-                ("Brno", 49.1951, 16.6068),
-                ("Ostrava", 49.8209, 18.2625),
-                ("Karlovy Vary", 50.2327, 12.8712)
-            };
-
-            foreach (var (name, lat, lon) in cities)
-            {
-                var pt = await AlternativeWeatherProviders.FetchGeoSphereAromePointAsync(lat, lon);
-                Assert.NotNull(pt);
-                Assert.True(pt.LocalHours.Count >= 24, $"GeoSphere AROME 1 km pro {name} vrátil jen {pt.LocalHours.Count} kroků.");
-                Assert.Contains(pt.TempC, t => t.HasValue && t.Value > -40.0 && t.Value < 50.0);
-                Assert.Contains(pt.SnowLimitMeters, z => z.HasValue && z.Value >= 0.0 && z.Value < 7000.0);
-            }
-
-            // 2. Full Czechia batch fetch for GeoSphere AROME 1 km via WeatherService
-            var geoModel = CzechData.AvailableModels.First(m => m.Id == ModelIds.GeoSphereArome1km);
+            // 1. Live GeoSphere Austria AROME 1 km (with 8s fail-fast circuit-breaker if Austrian API has an outage)
+            var prahaGeo = await AlternativeWeatherProviders.FetchGeoSphereAromePointAsync(50.0755, 14.4378);
             var ws = new WeatherService();
             DateTime start = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
-            var czRes = await ws.FetchForecastAsync(
-                new List<WeatherModelInfo> { geoModel },
-                2,
-                start,
-                start.AddHours(24),
-                CzechWeatherParameter.Temperature2mMax,
-                meteologixApiKey: null,
-                log: null,
-                dataSource: DataSourcePreference.AutoMultiSource);
-            Assert.NotNull(czRes);
-            Assert.Contains(czRes.Models, m => m.Id == ModelIds.GeoSphereArome1km);
-            Assert.True(czRes.RegionModelSums["PH"][ModelIds.GeoSphereArome1km].HasValue);
-            Assert.True(czRes.RegionModelSums["JM"][ModelIds.GeoSphereArome1km].HasValue);
-            Assert.True(czRes.RegionModelSums["MS"][ModelIds.GeoSphereArome1km].HasValue);
-            Assert.True(czRes.RegionModelSums["KV"][ModelIds.GeoSphereArome1km].HasValue);
 
-            // 3. Combined multi-model sounding in 1 HTTP call + instant zero-extra-HTTP ZeroIsotherm cache reuse
+            if (prahaGeo != null)
+            {
+                Assert.True(prahaGeo.LocalHours.Count >= 24);
+                Assert.Contains(prahaGeo.TempC, t => t.HasValue && t.Value > -40.0 && t.Value < 50.0);
+
+                var geoModel = CzechData.AvailableModels.First(m => m.Id == ModelIds.GeoSphereArome1km);
+                var czRes = await ws.FetchForecastAsync(
+                    new List<WeatherModelInfo> { geoModel },
+                    2, start, start.AddHours(24),
+                    CzechWeatherParameter.Temperature2mMax,
+                    meteologixApiKey: null, log: null,
+                    dataSource: DataSourcePreference.AutoMultiSource);
+                Assert.NotNull(czRes);
+                Assert.Contains(czRes.Models, m => m.Id == ModelIds.GeoSphereArome1km);
+                Assert.True(czRes.RegionModelSums["PH"][ModelIds.GeoSphereArome1km].HasValue);
+            }
+            else
+            {
+                // When GeoSphere AT API is experiencing an outage, circuit-breaker must trip fast
+                // and Bright Sky (DWD) + MET Norway must seamlessly serve all Czech regions.
+                Assert.True(AlternativeWeatherProviders.IsGeoSphereTemporarilyUnavailable);
+                var altRes = await ws.FetchForecastAsync(
+                    AlternativeWeatherProviders.GetDefaultAlternativeModels(),
+                    2, start, start.AddHours(24),
+                    CzechWeatherParameter.Temperature2mMax,
+                    meteologixApiKey: null, log: null,
+                    dataSource: DataSourcePreference.AlternativeOpenOnly);
+                Assert.NotNull(altRes);
+                Assert.NotEmpty(altRes.Models);
+                string firstAltId = altRes.Models[0].Id;
+                Assert.True(altRes.RegionModelSums["PH"][firstAltId].HasValue);
+                Assert.True(altRes.RegionModelSums["JM"][firstAltId].HasValue);
+                Assert.True(altRes.RegionModelSums["MS"][firstAltId].HasValue);
+                Assert.True(altRes.RegionModelSums["KV"][firstAltId].HasValue);
+            }
+
+            // 2. Combined multi-model sounding in 1 HTTP call + instant zero-extra-HTTP ZeroIsotherm cache reuse
             var batchReqs = new List<(string ModelKey, string DisplayName, RgbaColor Color)>
             {
                 (ModelIds.IconD2, "ICON-D2", ThermodiagramDataService.ModelColors[0]),

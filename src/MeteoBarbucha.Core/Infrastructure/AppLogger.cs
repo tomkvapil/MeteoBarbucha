@@ -62,6 +62,55 @@ namespace MeteoBarbucha.Core.Infrastructure
             }
         }
 
+        /// <summary>
+        /// Builds a complete, upload-ready plain-text log dump containing application/environment
+        /// metadata followed by the full persisted meteobarbucha.log file (falling back to in-memory entries).
+        /// </summary>
+        public static string GetFullLogExportText()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("=== METEOBARBUCHA ČR — KOMPLETNÍ PROVOZNÍ LOG ===");
+            sb.AppendLine("Čas exportu:    " + DateTime.Now.ToString("dd.MM.yyyy HH:mm:ss", CultureInfo.InvariantCulture));
+            sb.AppendLine("Verze aplikace: " + AppVersionInfo.CurrentVersion + " (" + AppVersionInfo.ReleaseDate + ")");
+            sb.AppendLine("OS / .NET:      " + Environment.OSVersion + " | CLR " + Environment.Version);
+            sb.AppendLine("Soubor logu:    " + GetLogFilePath());
+            sb.AppendLine("=================================================");
+            sb.AppendLine();
+
+            string diskContent = null;
+            lock (_lock)
+            {
+                try
+                {
+                    string path = GetLogFilePath();
+                    if (File.Exists(path))
+                        diskContent = File.ReadAllText(path, Encoding.UTF8);
+                }
+                catch
+                {
+                    diskContent = null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(diskContent))
+                {
+                    sb.Append(diskContent);
+                    if (!diskContent.EndsWith("\n", StringComparison.Ordinal))
+                        sb.AppendLine();
+                }
+                else if (_recentEntries.Count > 0)
+                {
+                    foreach (string entry in _recentEntries)
+                        sb.AppendLine(entry);
+                }
+                else
+                {
+                    sb.AppendLine("(Provozní log zatím neobsahuje žádné záznamy.)");
+                }
+            }
+
+            return sb.ToString();
+        }
+
         private static void WriteEntry(string level, string message, bool trackInDiag)
         {
             string line = string.Format(

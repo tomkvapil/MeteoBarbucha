@@ -1,6 +1,7 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -67,7 +68,18 @@ namespace MeteoBarbucha.Core.Infrastructure
                                 "Aplikace zkouší záložní otevřené zdroje (GeoSphere AROME 1 km / Bright Sky / MET Norway).");
                         }
 
-                        resp.EnsureSuccessStatusCode();
+                        if (!resp.IsSuccessStatusCode)
+                        {
+                            string errBody = "";
+                            try { errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false); } catch { }
+                            string reason = ExtractOpenMeteoReason(errBody);
+                            string detail = string.IsNullOrEmpty(reason)
+                                ? $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}"
+                                : $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}: {reason}";
+                            AppLogger.Warn("[Open-Meteo] " + detail);
+                            throw new HttpRequestException(detail, null, resp.StatusCode);
+                        }
+
                         return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                     }
                 }
@@ -166,6 +178,24 @@ namespace MeteoBarbucha.Core.Infrastructure
                 _lastRequestStartUtc = DateTime.MinValue;
                 _cooldownUntilUtc = DateTime.MinValue;
             }
+        }
+
+        private static string ExtractOpenMeteoReason(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body)) return "";
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("reason", out var reasonProp) &&
+                    reasonProp.ValueKind == JsonValueKind.String)
+                {
+                    return reasonProp.GetString()?.Trim() ?? "";
+                }
+            }
+            catch { }
+            string trimmed = body.Trim();
+            return trimmed.Length <= 180 ? trimmed : trimmed.Substring(0, 180) + "…";
         }
     }
 }

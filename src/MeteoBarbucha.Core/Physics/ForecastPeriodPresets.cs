@@ -178,7 +178,13 @@ namespace MeteoBarbucha.Core.Physics
                         n => Tuple.Create(n.Date.AddDays(2).AddHours(5), n.Date.AddDays(2).AddHours(8))),
                     new ForecastPresetItem(
                         "Odpoledne — " + FormatCzechDayDate(today.AddDays(2)) + " (12–" + GetIconAfternoonEndHour(today.AddDays(2)) + "h)",
-                        n => Tuple.Create(n.Date.AddDays(2).AddHours(12), n.Date.AddDays(2).AddHours(GetIconAfternoonEndHour(n.Date.AddDays(2)))))
+                        n => Tuple.Create(n.Date.AddDays(2).AddHours(12), n.Date.AddDays(2).AddHours(GetIconAfternoonEndHour(n.Date.AddDays(2))))),
+                    new ForecastPresetItem(
+                        "Ráno — " + FormatCzechDayDate(today.AddDays(3)) + " (05–08h)",
+                        n => Tuple.Create(n.Date.AddDays(3).AddHours(5), n.Date.AddDays(3).AddHours(8))),
+                    new ForecastPresetItem(
+                        "Odpoledne — " + FormatCzechDayDate(today.AddDays(3)) + " (12–" + GetIconAfternoonEndHour(today.AddDays(3)) + "h)",
+                        n => Tuple.Create(n.Date.AddDays(3).AddHours(12), n.Date.AddDays(3).AddHours(GetIconAfternoonEndHour(n.Date.AddDays(3)))))
                 }),
                 new ForecastPresetGroup("Silnice — Večerní", new List<ForecastPresetItem>
                 {

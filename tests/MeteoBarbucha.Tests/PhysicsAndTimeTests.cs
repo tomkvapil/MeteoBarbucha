@@ -80,6 +80,31 @@ namespace MeteoBarbucha.Tests
         }
 
         [Fact]
+        public void ForecastPeriodPresets_Ikonky_CoversFourDaysMorningAndAfternoon()
+        {
+            var winterNow = new DateTime(2026, 12, 29, 15, 0, 0);
+            var ikonky = ForecastPeriodPresets.GetGroups(winterNow).Single(g => g.Name == "Ikonky");
+            Assert.Equal(8, ikonky.Items.Count);
+            Assert.Contains("29.12.", ikonky.Items[0].Label);
+            Assert.Contains("01.01.", ikonky.Items[6].Label);
+            Assert.Contains("01.01.", ikonky.Items[7].Label);
+
+            var day3Morning = ikonky.Items[6].RangeFactory(winterNow);
+            Assert.Equal(new DateTime(2027, 1, 1, 5, 0, 0), day3Morning.Item1);
+            Assert.Equal(new DateTime(2027, 1, 1, 8, 0, 0), day3Morning.Item2);
+
+            var day3Afternoon = ikonky.Items[7].RangeFactory(winterNow);
+            Assert.Equal(new DateTime(2027, 1, 1, 12, 0, 0), day3Afternoon.Item1);
+            Assert.Equal(new DateTime(2027, 1, 1, 16, 0, 0), day3Afternoon.Item2);
+
+            var summerNow = new DateTime(2026, 7, 10, 10, 0, 0);
+            var summerIkonky = ForecastPeriodPresets.GetGroups(summerNow).Single(g => g.Name == "Ikonky");
+            Assert.Equal(8, summerIkonky.Items.Count);
+            var summerDay3Afternoon = summerIkonky.Items[7].RangeFactory(summerNow);
+            Assert.Equal(new DateTime(2026, 7, 13, 17, 0, 0), summerDay3Afternoon.Item2);
+        }
+
+        [Fact]
         public void HalfOpenInterval_06To22_ProducesExactly16HourlySteps_WithoutOverlap()
         {
             var start = new DateTime(2026, 12, 14, 6, 0, 0);

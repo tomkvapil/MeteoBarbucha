@@ -70,7 +70,16 @@ namespace MeteoBarbucha.Core.Services
                         if (resp2.IsSuccessStatusCode)
                             return Tuple.Create(true, "✓ Klíč je platný a předpověď je aktivní (200 OK)");
                         if ((int)resp2.StatusCode == 403)
-                            return Tuple.Create(true, "✓ Klíč platný, ale Praha není povolena (403 — načtou se povolené lokality)");
+                        {
+                            // Free/starter Meteologix keys often whitelist specific Czech locations (e.g. Brno/JHM)
+                            string brnoUrl = "https://api.kachelmannwetter.com/v02/forecast/49.1951/16.6068/3day";
+                            using var reqBrno = new HttpRequestMessage(HttpMethod.Get, brnoUrl);
+                            reqBrno.Headers.Add("X-API-Key", key);
+                            using var respBrno = await _httpClient.SendAsync(reqBrno, ct).ConfigureAwait(false);
+                            if (respBrno.IsSuccessStatusCode)
+                                return Tuple.Create(true, "✓ Klíč platný (Brno/JHM 200 OK; Praha omezena tarifem 403 — načtou se povolené kraje)");
+                            return Tuple.Create(true, "✓ Klíč platný, ale vybrané lokality nejsou povoleny (403 — povolte lokality v accounts.meteologix.com)");
+                        }
                         return Tuple.Create(true, "✓ Klíč platný (předpověď: HTTP " + (int)resp2.StatusCode + ")");
                     }
                 }
@@ -128,17 +137,15 @@ namespace MeteoBarbucha.Core.Services
             string varPrefix = paramInfo.HourlyVar;
             string hourlyQueryVars = isWindParam ? (varPrefix + ",wind_direction_10m") : varPrefix;
 
-            string sParam = cleanStart.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
-            string eParam = cleanEnd.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
-
-            string query = string.Format(
+            var (canonicalDays, pastDays, todayLocal) = ResolveCanonicalOpenMeteoHorizon(cleanStart, cleanEnd);
+            string baseQuery = string.Format(
                 CultureInfo.InvariantCulture,
-                "latitude={0:0.0000}&longitude={1:0.0000}&hourly={2}&models={3}&timezone=Europe%2FPrague&start_hour={4}&end_hour={5}",
-                lat, lon, hourlyQueryVars, string.Join(",", omModels.Select(m => m.Id)),
-                Uri.EscapeDataString(sParam), Uri.EscapeDataString(eParam));
+                "latitude={0:0.0000}&longitude={1:0.0000}&hourly={2}&models={3}&timezone=Europe%2FPrague",
+                lat, lon, hourlyQueryVars, string.Join(",", omModels.Select(m => m.Id)));
 
-            string url = BuildOpenMeteoForecastUrl(query, openMeteoCustomKeyOrUrl);
-            string json = DiskCache.TryGet(url);
+            string json = TryGetCanonicalOpenMeteoCache(
+                baseQuery, canonicalDays, pastDays, todayLocal, openMeteoCustomKeyOrUrl,
+                out string url, out string cacheKey);
             bool isOffline = false;
             DateTime offlineAt = DateTime.MinValue;
 
@@ -147,11 +154,11 @@ namespace MeteoBarbucha.Core.Services
                 try
                 {
                     json = await GetStringWithRetryAsync(url, ct, log).ConfigureAwait(false);
-                    DiskCache.Put(url, json);
+                    DiskCache.Put(cacheKey, json);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
-                    string stale = DiskCache.TryGetStale(url, out DateTime staleAt);
+                    string stale = DiskCache.TryGetStale(cacheKey, out DateTime staleAt);
                     if (!string.IsNullOrEmpty(stale))
                     {
                         json = stale;
@@ -198,23 +205,27 @@ namespace MeteoBarbucha.Core.Services
 
                 if (HttpNetworkHelper.TryGetProperty(item, "hourly", out JsonElement section))
                 {
+                    var fullTimes = new List<string>();
                     if (HttpNetworkHelper.TryGetProperty(section, "time", out JsonElement tArr) && tArr.ValueKind == JsonValueKind.Array)
                     {
                         foreach (JsonElement t in tArr.EnumerateArray())
-                        {
-                            string ts = t.GetString();
-                            result.Dates.Add(ts);
-                            result.TimeSteps.Add(ts);
-                        }
+                            fullTimes.Add(t.GetString());
+                    }
+
+                    List<int> sliceIndices = ComputeTimeSliceIndices(fullTimes, cleanStart, cleanEnd);
+                    foreach (int idx in sliceIndices)
+                    {
+                        string ts = fullTimes[idx];
+                        result.Dates.Add(ts);
+                        result.TimeSteps.Add(ts);
                     }
 
                     bool singleModel = omModels.Count == 1;
                     foreach (var model in omModels)
                     {
-                        double?[] ser = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
-                        double? val = paramInfo.Parameter == CzechWeatherParameter.SunshineDuration
-                            ? SunshineCalculator.AggregateWindowSunshinePct(ser, result.TimeSteps, 0, ser != null ? ser.Length : 0, lat, lon, out _, out _)
-                            : ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
+                        double?[] fullSer = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                        double?[] ser = fullSer != null ? SliceSeriesArray(fullSer, sliceIndices) : null;
+                        double? val = AggregateModelSlicedSeries(ser, result.TimeSteps, paramInfo, lat, lon);
 
                         if (isWindParam && windInMs)
                         {
@@ -230,7 +241,8 @@ namespace MeteoBarbucha.Core.Services
                         gp.ModelSeries[model.Id] = ser;
                         if (isWindParam)
                         {
-                            double?[] dirSer = HttpNetworkHelper.ReadDoubleArray(section, "wind_direction_10m", model.Id, singleModel, 1.0, 1);
+                            double?[] fullDirSer = HttpNetworkHelper.ReadDoubleArray(section, "wind_direction_10m", model.Id, singleModel, 1.0, 1);
+                            double?[] dirSer = fullDirSer != null ? SliceSeriesArray(fullDirSer, sliceIndices) : null;
                             gp.WindDirectionSeries[model.Id] = dirSer;
                             gp.WindDirectionValues[model.Id] = ExtractDominantWindDirection(ser, dirSer);
                         }
@@ -473,19 +485,35 @@ namespace MeteoBarbucha.Core.Services
             bool hasIconD2Domain = openMeteoModels.Any(m => m.Id == ModelIds.IconD2 || m.Id == ModelIds.IconD2Ruc);
             double maxGridLon = hasIconD2Domain ? 18.50 : 18.85;
 
-            var gridPts = new List<GeoGridPoint>();
-            for (double lat = 48.55; lat <= 51.06; lat += 0.25)
+            // Quota-friendly uniform Czechia grid (~38 total points incl. 14 regional capitals):
+            // 14 capitals + ~24 interior/border nodes keep IDW interpolation smooth across all of CZ
+            // while cutting Open-Meteo compute-weight usage >4x vs the old 165-point grid.
+            var extraGridPts = new List<GeoGridPoint>();
+            for (double lat = 48.62; lat <= 51.02; lat += 0.50)
             {
-                for (double lon = 12.10; lon <= maxGridLon; lon += 0.35)
+                for (double lon = 12.18; lon <= maxGridLon; lon += 0.68)
                 {
                     double rLat = Math.Round(lat, 2);
                     double rLon = Math.Round(lon, 2);
-                    if (!CzechData.IsNearOrInsideCzechia(rLat, rLon, 0.26))
+                    if (!CzechData.IsNearOrInsideCzechia(rLat, rLon, 0.24))
+                        continue;
+
+                    // Skip grid points very close to an already-included regional capital
+                    bool nearRegion = false;
+                    foreach (var reg in CzechData.Regions)
+                    {
+                        if (Math.Abs(reg.Latitude - rLat) < 0.18 && Math.Abs(reg.Longitude - rLon) < 0.24)
+                        {
+                            nearRegion = true;
+                            break;
+                        }
+                    }
+                    if (nearRegion)
                         continue;
 
                     latList.Add(rLat.ToString("0.00", CultureInfo.InvariantCulture));
                     lonList.Add(rLon.ToString("0.00", CultureInfo.InvariantCulture));
-                    gridPts.Add(new GeoGridPoint
+                    extraGridPts.Add(new GeoGridPoint
                     {
                         Latitude = rLat,
                         Longitude = rLon,
@@ -495,52 +523,58 @@ namespace MeteoBarbucha.Core.Services
             }
 
             var modelIds = openMeteoModels.Select(m => m.Id).ToList();
-            string sParam = cleanStart.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
-            string eParam = cleanEnd.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
             string varPrefix = paramInfo.HourlyVar;
             bool isWindParam = (paramInfo.Parameter == CzechWeatherParameter.WindSpeed10m ||
                                 paramInfo.Parameter == CzechWeatherParameter.WindGusts10m);
             string hourlyQueryVars = isWindParam ? (varPrefix + ",wind_direction_10m") : varPrefix;
 
-            string queryParams = string.Format(
+            // Canonical forecast_days URL (no arbitrary start_hour/end_hour):
+            // 1) Eliminates HTTP 400 from out-of-range start_hour/end_hour
+            // 2) Switching Ranní / Odpolední / Večerní / Noční / Silnice / 1–3 dny shares 1 DiskCache entry (0 extra HTTP calls!)
+            var (canonicalDays, pastDays, todayLocal) = ResolveCanonicalOpenMeteoHorizon(cleanStart, cleanEnd);
+            string baseQuery = string.Format(
                 CultureInfo.InvariantCulture,
-                "latitude={0}&longitude={1}&hourly={2}&models={3}&timezone=Europe%2FPrague&start_hour={4}&end_hour={5}",
+                "latitude={0}&longitude={1}&hourly={2}&models={3}&timezone=Europe%2FPrague",
                 string.Join(",", latList),
                 string.Join(",", lonList),
                 hourlyQueryVars,
-                string.Join(",", modelIds),
-                Uri.EscapeDataString(sParam),
-                Uri.EscapeDataString(eParam));
+                string.Join(",", modelIds));
 
-            string url = BuildOpenMeteoForecastUrl(queryParams, openMeteoCustomKeyOrUrl);
-
-            string json = DiskCache.TryGet(url);
+            string json = TryGetCanonicalOpenMeteoCache(
+                baseQuery, canonicalDays, pastDays, todayLocal, openMeteoCustomKeyOrUrl,
+                out string url, out string cacheKey);
             if (!string.IsNullOrEmpty(json))
             {
                 log?.Invoke("Open-Meteo načteno z 12h diskové mezipaměti (0 síťových dotazů): " + paramInfo.DisplayName);
             }
             else
             {
-                log?.Invoke("Stahuji Open-Meteo — " + paramInfo.DisplayName + " (" + latList.Count + " bodů ČR × " + openMeteoModels.Count + " modelů v 1 požadavku)...");
+                log?.Invoke("Stahuji Open-Meteo — " + paramInfo.DisplayName + " (" + latList.Count + " bodů ČR × " + openMeteoModels.Count + " modelů, " + canonicalDays + "d kanonická dávka)...");
                 try
                 {
                     json = await GetStringWithRetryAsync(url, ct, log).ConfigureAwait(false);
-                    DiskCache.Put(url, json);
+                    DiskCache.Put(cacheKey, json);
                 }
                 catch (Exception netEx)
                 {
-                    if (ct.IsCancellationRequested || netEx is HttpRateLimitException)
+                    if (ct.IsCancellationRequested)
                         throw;
 
-                    string staleJson = DiskCache.TryGetStale(url, out DateTime staleAt);
+                    string staleJson = DiskCache.TryGetStale(cacheKey, out DateTime staleAt);
                     if (!string.IsNullOrEmpty(staleJson))
                     {
                         json = staleJson;
                         result.IsOfflineFallback = true;
                         result.OfflineCachedAt = staleAt;
-                        string warnMsg = "⚠ Síť nedostupná (" + HttpNetworkHelper.FormatDetailedError(netEx) + ") — zobrazena OFFLINE záloha z mezipaměti ze dne " + staleAt.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture) + ".";
+                        string warnMsg = netEx is HttpRateLimitException
+                            ? "⚠ Open-Meteo limit 429 — načtena nedávná záloha z mezipaměti ze dne " + staleAt.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture) + "."
+                            : "⚠ Síť nedostupná (" + HttpNetworkHelper.FormatDetailedError(netEx) + ") — zobrazena OFFLINE záloha z mezipaměti ze dne " + staleAt.ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture) + ".";
                         log?.Invoke(warnMsg);
                         AppLogger.Warn(warnMsg);
+                    }
+                    else if (netEx is HttpRateLimitException)
+                    {
+                        throw;
                     }
                     else
                     {
@@ -569,30 +603,46 @@ namespace MeteoBarbucha.Core.Services
             foreach (var m in openMeteoModels)
                 result.Models.Add(m);
 
+            var fullTimes = new List<string>();
+            if (items.Count > 0 &&
+                HttpNetworkHelper.TryGetProperty(items[0], "hourly", out JsonElement firstHourly) &&
+                HttpNetworkHelper.TryGetProperty(firstHourly, "time", out JsonElement timeArr) &&
+                timeArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement t in timeArr.EnumerateArray())
+                    fullTimes.Add(t.GetString());
+            }
+
+            List<int> sliceIndices = ComputeTimeSliceIndices(fullTimes, cleanStart, cleanEnd);
+            result.Dates.Clear();
+            result.TimeSteps.Clear();
+            foreach (int idx in sliceIndices)
+            {
+                string ts = fullTimes[idx];
+                result.Dates.Add(ts);
+                result.TimeSteps.Add(ts);
+            }
+
+            var allGridPts = new List<GeoGridPoint>(regionCount + extraGridPts.Count);
+
             for (int i = 0; i < Math.Min(items.Count, regionCount); i++)
             {
                 var region = CzechData.Regions[i];
                 if (!HttpNetworkHelper.TryGetProperty(items[i], "hourly", out JsonElement section))
                     continue;
 
-                if (i == 0 && HttpNetworkHelper.TryGetProperty(section, "time", out JsonElement timeArr) && timeArr.ValueKind == JsonValueKind.Array)
+                var regGp = new GeoGridPoint
                 {
-                    result.Dates.Clear();
-                    result.TimeSteps.Clear();
-                    foreach (JsonElement t in timeArr.EnumerateArray())
-                    {
-                        string ts = t.GetString();
-                        result.Dates.Add(ts);
-                        result.TimeSteps.Add(ts);
-                    }
-                }
+                    Latitude = region.Latitude,
+                    Longitude = region.Longitude,
+                    RegionCode = region.Code
+                };
 
                 foreach (var model in openMeteoModels)
                 {
-                    double?[] regSer = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
-                    double? regVal = paramInfo.Parameter == CzechWeatherParameter.SunshineDuration
-                        ? SunshineCalculator.AggregateWindowSunshinePct(regSer, result.TimeSteps, 0, regSer != null ? regSer.Length : 0, region.Latitude, region.Longitude, out _, out _)
-                        : ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double?[] fullSer = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double?[] regSer = fullSer != null ? SliceSeriesArray(fullSer, sliceIndices) : null;
+                    double? regVal = AggregateModelSlicedSeries(regSer, result.TimeSteps, paramInfo, region.Latitude, region.Longitude);
 
                     if (isWindParam && result.WindInMs)
                     {
@@ -603,24 +653,37 @@ namespace MeteoBarbucha.Core.Services
                                 if (regSer[si].HasValue) regSer[si] = Math.Round(regSer[si].Value / 3.6, 2);
                         }
                     }
+
                     result.RegionModelSums[region.Code][model.Id] = regVal;
                     if (!result.RegionModelSeries.ContainsKey(region.Code))
                         result.RegionModelSeries[region.Code] = new Dictionary<string, double?[]>();
                     result.RegionModelSeries[region.Code][model.Id] = regSer;
+
+                    regGp.ModelValues[model.Id] = regVal;
+                    regGp.ModelSeries[model.Id] = regSer;
+                    if (isWindParam)
+                    {
+                        double?[] fullDirSer = HttpNetworkHelper.ReadDoubleArray(section, "wind_direction_10m", model.Id, singleModel, 1.0, 1);
+                        double?[] dirSer = fullDirSer != null ? SliceSeriesArray(fullDirSer, sliceIndices) : null;
+                        regGp.WindDirectionSeries[model.Id] = dirSer;
+                        regGp.WindDirectionValues[model.Id] = ExtractDominantWindDirection(regSer, dirSer);
+                    }
                 }
+
+                allGridPts.Add(regGp);
             }
 
-            for (int gi = 0; gi < gridPts.Count && (regionCount + gi) < items.Count; gi++)
+            for (int gi = 0; gi < extraGridPts.Count && (regionCount + gi) < items.Count; gi++)
             {
                 if (!HttpNetworkHelper.TryGetProperty(items[regionCount + gi], "hourly", out JsonElement section))
                     continue;
 
+                var gp = extraGridPts[gi];
                 foreach (var model in openMeteoModels)
                 {
-                    double?[] ser = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
-                    double? val = paramInfo.Parameter == CzechWeatherParameter.SunshineDuration
-                        ? SunshineCalculator.AggregateWindowSunshinePct(ser, result.TimeSteps, 0, ser != null ? ser.Length : 0, gridPts[gi].Latitude, gridPts[gi].Longitude, out _, out _)
-                        : ExtractModelValue(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double?[] fullSer = ExtractModelSeries(section, model.Id, singleModel, paramInfo, varPrefix);
+                    double?[] ser = fullSer != null ? SliceSeriesArray(fullSer, sliceIndices) : null;
+                    double? val = AggregateModelSlicedSeries(ser, result.TimeSteps, paramInfo, gp.Latitude, gp.Longitude);
 
                     if (isWindParam && result.WindInMs)
                     {
@@ -631,21 +694,24 @@ namespace MeteoBarbucha.Core.Services
                                 if (ser[si].HasValue) ser[si] = Math.Round(ser[si].Value / 3.6, 2);
                         }
                     }
-                    gridPts[gi].ModelValues[model.Id] = val;
-                    gridPts[gi].ModelSeries[model.Id] = ser;
+                    gp.ModelValues[model.Id] = val;
+                    gp.ModelSeries[model.Id] = ser;
 
                     if (isWindParam)
                     {
-                        double?[] dirSer = HttpNetworkHelper.ReadDoubleArray(section, "wind_direction_10m", model.Id, singleModel, 1.0, 1);
-                        gridPts[gi].WindDirectionSeries[model.Id] = dirSer;
-                        gridPts[gi].WindDirectionValues[model.Id] = ExtractDominantWindDirection(ser, dirSer);
+                        double?[] fullDirSer = HttpNetworkHelper.ReadDoubleArray(section, "wind_direction_10m", model.Id, singleModel, 1.0, 1);
+                        double?[] dirSer = fullDirSer != null ? SliceSeriesArray(fullDirSer, sliceIndices) : null;
+                        gp.WindDirectionSeries[model.Id] = dirSer;
+                        gp.WindDirectionValues[model.Id] = ExtractDominantWindDirection(ser, dirSer);
                     }
                 }
+
+                allGridPts.Add(gp);
             }
-            result.GridPoints = gridPts;
+            result.GridPoints = allGridPts;
 
             await FetchModelRunTimesAsync(openMeteoModels, result, log, ct).ConfigureAwait(false);
-            log?.Invoke("Open-Meteo data zpracována (" + gridPts.Count + " bodů sítě ČR + příhraničí).");
+            log?.Invoke("Open-Meteo data zpracována (" + allGridPts.Count + " bodů sítě ČR + příhraničí, " + result.TimeSteps.Count + " kroků).");
         }
 
         public static double? GetGridPointValue(GeoGridPoint gp, string modelId, int timeStepIndex)
@@ -687,92 +753,6 @@ namespace MeteoBarbucha.Core.Services
                 }
             }
             return bestDir;
-        }
-
-        private static double? ExtractModelValue(
-            JsonElement section,
-            string modelId,
-            bool isSingleModel,
-            WeatherParameterInfo paramInfo,
-            string varPrefix)
-        {
-            if (paramInfo.Parameter == CzechWeatherParameter.UtciMax)
-                return ComputeUtciForModel(section, modelId, isSingleModel, false);
-            if (paramInfo.Parameter == CzechWeatherParameter.UtciMin)
-                return ComputeUtciForModel(section, modelId, isSingleModel, true);
-
-            if (paramInfo.Parameter == CzechWeatherParameter.WinterRoadIndex)
-            {
-                double?[] ser = ComputeWinterRoadSeriesForModel(section, modelId, isSingleModel);
-                if (ser == null) return null;
-                double maxCat = -1;
-                foreach (var v in ser)
-                    if (v.HasValue && v.Value > maxCat) maxCat = v.Value;
-                return maxCat >= 0 ? (double?)maxCat : null;
-            }
-
-            if (!HttpNetworkHelper.TryGetVarArray(section, varPrefix, modelId, isSingleModel, out JsonElement raw))
-                return null;
-            return AggregateJsonNumericArray(raw, paramInfo.Aggregation);
-        }
-
-        private static double? ComputeUtciForModel(JsonElement section, string modelId, bool isSingleModel, bool findMin)
-        {
-            double?[] taArr = HttpNetworkHelper.ReadDoubleArray(section, "temperature_2m", modelId, isSingleModel);
-            double?[] rhArr = HttpNetworkHelper.ReadDoubleArray(section, "relative_humidity_2m", modelId, isSingleModel);
-            double?[] wsArr = HttpNetworkHelper.ReadDoubleArray(section, "wind_speed_10m", modelId, isSingleModel);
-            double?[] swArr = HttpNetworkHelper.ReadDoubleArray(section, "shortwave_radiation", modelId, isSingleModel);
-
-            if (taArr == null || rhArr == null || wsArr == null)
-                return null;
-
-            int len = Math.Min(taArr.Length, Math.Min(rhArr.Length, wsArr.Length));
-            if (swArr != null) len = Math.Min(len, swArr.Length);
-
-            double extUtci = findMin ? double.MaxValue : double.MinValue;
-            bool found = false;
-
-            for (int i = 0; i < len; i++)
-            {
-                if (!taArr[i].HasValue || !rhArr[i].HasValue || !wsArr[i].HasValue)
-                    continue;
-
-                double sw = (swArr != null && swArr[i].HasValue) ? swArr[i].Value : 0.0;
-                double utci = UtciCalculator.Compute(taArr[i].Value, rhArr[i].Value, wsArr[i].Value, sw);
-                if (findMin) { if (utci < extUtci) extUtci = utci; }
-                else { if (utci > extUtci) extUtci = utci; }
-                found = true;
-            }
-
-            return found ? (double?)Math.Round(extUtci, 2) : null;
-        }
-
-        private static double? AggregateJsonNumericArray(JsonElement values, TimeAggregation agg)
-        {
-            if (values.ValueKind != JsonValueKind.Array)
-                return null;
-
-            double sum = 0, max = double.MinValue, min = double.MaxValue;
-            int cnt = 0;
-            foreach (JsonElement el in values.EnumerateArray())
-            {
-                double? d = HttpNetworkHelper.GetNullableDouble(el);
-                if (d.HasValue)
-                {
-                    sum += d.Value;
-                    if (d.Value > max) max = d.Value;
-                    if (d.Value < min) min = d.Value;
-                    cnt++;
-                }
-            }
-            if (cnt == 0) return null;
-            return agg switch
-            {
-                TimeAggregation.Max => Math.Round(max, 2),
-                TimeAggregation.Min => Math.Round(min, 2),
-                TimeAggregation.Mean => Math.Round(sum / cnt, 2),
-                _ => Math.Round(sum, 2)
-            };
         }
 
         private static double?[] ExtractModelSeries(
@@ -997,7 +977,104 @@ namespace MeteoBarbucha.Core.Services
             return sliced;
         }
 
-        private static double?[] SliceSeriesArray(double?[] src, List<int> indices)
+        public static (int CanonicalDays, int PastDays, DateTime TodayLocal) ResolveCanonicalOpenMeteoHorizon(
+            DateTime cleanStart, DateTime cleanEnd, DateTime? referenceNowLocal = null)
+        {
+            DateTime todayLocal = (referenceNowLocal ?? DateTime.Now).Date;
+            int neededDays = Math.Max(1, (int)(cleanEnd.Date - todayLocal).TotalDays + 1);
+            int canonicalDays = neededDays <= 3 ? 3
+                : neededDays <= 5 ? 5
+                : neededDays <= 7 ? 7
+                : Math.Min(14, neededDays);
+            int pastDays = cleanStart.Date < todayLocal
+                ? Math.Clamp((int)(todayLocal - cleanStart.Date).TotalDays, 1, 2)
+                : 0;
+            return (canonicalDays, pastDays, todayLocal);
+        }
+
+        internal static string TryGetCanonicalOpenMeteoCache(
+            string baseQueryWithoutDays,
+            int canonicalDays,
+            int pastDays,
+            DateTime todayLocal,
+            string customKeyOrUrl,
+            out string targetUrl,
+            out string targetCacheKey)
+        {
+            string dayTag = "|day=" + todayLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string pastSuffix = pastDays > 0 ? ("&past_days=" + pastDays.ToString(CultureInfo.InvariantCulture)) : "";
+
+            targetUrl = BuildOpenMeteoForecastUrl(
+                baseQueryWithoutDays + "&forecast_days=" + canonicalDays.ToString(CultureInfo.InvariantCulture) + pastSuffix,
+                customKeyOrUrl);
+            targetCacheKey = targetUrl + dayTag;
+
+            string hit = DiskCache.TryGet(targetCacheKey);
+            if (!string.IsNullOrEmpty(hit))
+                return hit;
+
+            // Reuse an already-cached longer canonical horizon for today (e.g. 5d or 7d already covers 3d!)
+            int[] supersets = { 5, 7 };
+            foreach (int superDays in supersets)
+            {
+                if (superDays <= canonicalDays) continue;
+                string superUrl = BuildOpenMeteoForecastUrl(
+                    baseQueryWithoutDays + "&forecast_days=" + superDays.ToString(CultureInfo.InvariantCulture) + pastSuffix,
+                    customKeyOrUrl);
+                string superHit = DiskCache.TryGet(superUrl + dayTag);
+                if (!string.IsNullOrEmpty(superHit))
+                    return superHit;
+            }
+
+            return null;
+        }
+
+        public static List<int> ComputeTimeSliceIndices(IReadOnlyList<string> fullTimes, DateTime cleanStart, DateTime cleanEnd)
+        {
+            var indices = new List<int>();
+            if (fullTimes == null || fullTimes.Count == 0)
+                return indices;
+
+            for (int i = 0; i < fullTimes.Count; i++)
+            {
+                if (DateTime.TryParse(fullTimes[i], CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dt))
+                {
+                    if (dt >= cleanStart && dt <= cleanEnd)
+                        indices.Add(i);
+                }
+            }
+
+            if (indices.Count == 0)
+            {
+                for (int i = 0; i < fullTimes.Count; i++)
+                    indices.Add(i);
+            }
+            return indices;
+        }
+
+        internal static double? AggregateModelSlicedSeries(
+            double?[] slicedSeries,
+            IList<string> slicedTimeSteps,
+            WeatherParameterInfo paramInfo,
+            double lat,
+            double lon)
+        {
+            if (slicedSeries == null || slicedSeries.Length == 0)
+                return null;
+
+            if (paramInfo.Parameter == CzechWeatherParameter.SunshineDuration)
+                return SunshineCalculator.AggregateWindowSunshinePct(slicedSeries, slicedTimeSteps, 0, slicedSeries.Length, lat, lon, out _, out _);
+
+            if (paramInfo.Parameter == CzechWeatherParameter.SignificantWeather)
+                return ForecastOverviewService.ComputePrevailingWeatherCode(slicedSeries);
+
+            TimeAggregation agg = paramInfo.Parameter == CzechWeatherParameter.WinterRoadIndex
+                ? TimeAggregation.Max
+                : paramInfo.Aggregation;
+            return AggregateSeriesArray(slicedSeries, agg);
+        }
+
+        internal static double?[] SliceSeriesArray(double?[] src, List<int> indices)
         {
             var dst = new double?[indices.Count];
             for (int k = 0; k < indices.Count; k++)
@@ -1051,7 +1128,7 @@ namespace MeteoBarbucha.Core.Services
         {
             var tasks = new List<Task>();
             var lockObj = new object();
-            TimeSpan metaTtl = TimeSpan.FromMinutes(30);
+            TimeSpan metaTtl = TimeSpan.FromMinutes(60);
             var staleWarnings = new List<string>();
 
             foreach (var m in models)
@@ -1126,8 +1203,8 @@ namespace MeteoBarbucha.Core.Services
             log?.Invoke("Dotazuji Meteologix / Kachelmannwetter API v02 (14 krajských bodů)...");
             var kachelmannModels = new[]
             {
-                new { EndpointPath = "advanced/1h", Info = new WeatherModelInfo { Id = "meteologix_advanced", DisplayName = "Meteologix Advanced (API)", Provider = "Kachelmannwetter" } },
-                new { EndpointPath = "3day", Info = new WeatherModelInfo { Id = "meteologix_3day", DisplayName = "Meteologix 3-Day (API)", Provider = "Kachelmannwetter" } }
+                new { EndpointPath = "advanced/1h", IsHourly = true, Info = new WeatherModelInfo { Id = "meteologix_advanced", DisplayName = "Meteologix Advanced (API)", Provider = "Kachelmannwetter" } },
+                new { EndpointPath = "3day", IsHourly = false, Info = new WeatherModelInfo { Id = "meteologix_3day", DisplayName = "Meteologix 3-Day (API)", Provider = "Kachelmannwetter" } }
             };
 
             try
@@ -1139,6 +1216,8 @@ namespace MeteoBarbucha.Core.Services
                     int successCount = 0;
                     int forbiddenCount = 0;
                     int idx = 0;
+                    string runFormatted = null;
+                    DateTime? runUtc = null;
 
                     foreach (var region in CzechData.Regions)
                     {
@@ -1186,7 +1265,12 @@ namespace MeteoBarbucha.Core.Services
                             }
                         }
 
-                        double? val = ParseKachelmannParameterValue(body, paramInfo, startHour, endHour);
+                        double? val = ParseKachelmannParameterValue(body, paramInfo, startHour, endHour, result.WindInMs, out string parsedRunFmt, out DateTime? parsedRunUtc);
+                        if (!string.IsNullOrEmpty(parsedRunFmt) && runFormatted == null)
+                        {
+                            runFormatted = parsedRunFmt;
+                            runUtc = parsedRunUtc;
+                        }
                         sumsByRegion[region.Code] = val;
                         if (val.HasValue) successCount++;
                     }
@@ -1199,6 +1283,11 @@ namespace MeteoBarbucha.Core.Services
                     if (successCount > 0)
                     {
                         result.Models.Add(km.Info);
+                        if (!string.IsNullOrEmpty(runFormatted))
+                            result.ModelRunTimes[km.Info.Id] = runFormatted;
+                        if (runUtc.HasValue)
+                            result.ModelRunUtcTimes[km.Info.Id] = runUtc.Value;
+
                         result.ModelNotes[km.Info.Id] = successCount < 14
                             ? "pouze " + successCount + "/14 povolených krajských bodů"
                             : "pouze 14 krajských bodů (bez sítě)";
@@ -1207,6 +1296,26 @@ namespace MeteoBarbucha.Core.Services
                         {
                             sumsByRegion.TryGetValue(region.Code, out double? val);
                             result.RegionModelSums[region.Code][km.Info.Id] = val;
+                            if (val.HasValue)
+                            {
+                                var existingGp = result.GridPoints.FirstOrDefault(g =>
+                                    Math.Abs(g.Latitude - region.Latitude) < 0.02 && Math.Abs(g.Longitude - region.Longitude) < 0.02);
+                                if (existingGp != null)
+                                {
+                                    existingGp.ModelValues[km.Info.Id] = val;
+                                }
+                                else
+                                {
+                                    var gp = new GeoGridPoint
+                                    {
+                                        Latitude = region.Latitude,
+                                        Longitude = region.Longitude,
+                                        RegionCode = region.Code
+                                    };
+                                    gp.ModelValues[km.Info.Id] = val;
+                                    result.GridPoints.Add(gp);
+                                }
+                            }
                         }
                         string note = forbiddenCount > 0 ? " (vynecháno " + forbiddenCount + " nepovolených krajů 403)" : "";
                         log?.Invoke(km.Info.DisplayName + " připojeno (" + successCount + "/14 krajů)" + note + ".");
@@ -1225,38 +1334,71 @@ namespace MeteoBarbucha.Core.Services
             }
         }
 
-        private static double? ParseKachelmannParameterValue(string json, WeatherParameterInfo paramInfo, DateTime startHour, DateTime endHour)
+        public static double? ParseKachelmannParameterValue(
+            string json,
+            WeatherParameterInfo paramInfo,
+            DateTime startHour,
+            DateTime endHour,
+            bool windInMs,
+            out string runFormatted,
+            out DateTime? runUtc)
         {
+            runFormatted = null;
+            runUtc = null;
             if (string.IsNullOrEmpty(json)) return null;
             using var doc = JsonDocument.Parse(json);
+
+            string runStr = HttpNetworkHelper.GetString(doc.RootElement, "run");
+            if (!string.IsNullOrEmpty(runStr) && DateTimeOffset.TryParse(runStr, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset runDto))
+            {
+                DateTime utc = runDto.UtcDateTime;
+                DateTime loc = utc.ToLocalTime();
+                runUtc = utc;
+                runFormatted = string.Format(CultureInfo.InvariantCulture, "{0:dd.MM.yyyy HH:mm} ({1:HH}Z)", loc, utc);
+            }
+
             if (!HttpNetworkHelper.TryGetProperty(doc.RootElement, "data", out JsonElement dataArr) || dataArr.ValueKind != JsonValueKind.Array)
                 return null;
 
             double sum = 0, max = double.MinValue, min = double.MaxValue;
             int cnt = 0;
+            var wmoList = paramInfo.Parameter == CzechWeatherParameter.SignificantWeather ? new List<double?>() : null;
 
             foreach (JsonElement entry in dataArr.EnumerateArray())
             {
                 if (entry.ValueKind != JsonValueKind.Object) continue;
                 string dtStr = HttpNetworkHelper.GetString(entry, "dateTime");
-                if (!string.IsNullOrEmpty(dtStr) && DateTime.TryParse(dtStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dt))
+                bool isDailyEntry = !string.IsNullOrEmpty(dtStr) && dtStr.Length <= 10;
+                if (!string.IsNullOrEmpty(dtStr))
                 {
-                    DateTime localDt = dt.ToLocalTime();
-                    if (localDt < startHour || localDt > endHour)
-                        continue;
+                    if (isDailyEntry && DateTime.TryParseExact(dtStr, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dayDt))
+                    {
+                        if (dayDt.Date < startHour.Date || dayDt.Date > endHour.Date)
+                            continue;
+                    }
+                    else if (DateTimeOffset.TryParse(dtStr, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTimeOffset dto))
+                    {
+                        DateTime localDt = dto.ToLocalTime().DateTime;
+                        if (localDt < startHour || localDt > endHour)
+                            continue;
+                    }
                 }
 
-                double? val = ExtractKachelmannEntryField(entry, paramInfo.Parameter);
+                double? val = ExtractKachelmannEntryField(entry, paramInfo.Parameter, windInMs, isDailyEntry);
                 if (val.HasValue)
                 {
                     sum += val.Value;
                     if (val.Value > max) max = val.Value;
                     if (val.Value < min) min = val.Value;
+                    wmoList?.Add(val.Value);
                     cnt++;
                 }
             }
 
             if (cnt == 0) return null;
+            if (wmoList != null)
+                return ForecastOverviewService.ComputePrevailingWeatherCode(wmoList.ToArray());
+
             return paramInfo.Aggregation switch
             {
                 TimeAggregation.Max => Math.Round(max, 2),
@@ -1266,30 +1408,53 @@ namespace MeteoBarbucha.Core.Services
             };
         }
 
-        private static double? ExtractKachelmannEntryField(JsonElement entry, CzechWeatherParameter param)
+        private static double? ExtractKachelmannEntryField(JsonElement entry, CzechWeatherParameter param, bool windInMs, bool isDailyEntry)
         {
+            double windFactor = windInMs ? 1.0 : 3.6; // Kachelmannwetter metric API returns m/s
             switch (param)
             {
                 case CzechWeatherParameter.TotalPrecipitation:
-                    return TryReadAny(entry, "prec", "precipitation", "precip");
+                    return TryReadAny(entry, "precCurrent", "prec", "precipitation", "precip");
                 case CzechWeatherParameter.Snowfall:
-                    return TryReadAny(entry, "snow", "snowfall");
+                    return TryReadAny(entry, "snowAmount", "snow", "snowfall");
                 case CzechWeatherParameter.Temperature2mMax:
+                    return TryReadAny(entry, "tempMax", "temp", "temperature");
                 case CzechWeatherParameter.Temperature2mMin:
-                    return TryReadAny(entry, "temp", "temperature", "tempMax", "tempMin");
+                    return TryReadAny(entry, "tempMin", "temp", "temperature");
                 case CzechWeatherParameter.DewPoint2m:
-                    return TryReadAny(entry, "dewPoint", "dewpoint");
+                    return TryReadAny(entry, "dewpoint", "dewPoint");
                 case CzechWeatherParameter.CloudCover:
-                    return TryReadAny(entry, "cloudCover", "clouds", "cloudiness");
+                    return TryReadAny(entry, "cloudCoverage", "cloudCover", "clouds", "cloudiness");
                 case CzechWeatherParameter.SunshineDuration:
+                    double? sunHours = TryReadAny(entry, "sunHours");
+                    if (sunHours.HasValue)
+                    {
+                        double denom = isDailyEntry ? 12.0 : 1.0;
+                        return Math.Round(Math.Clamp((sunHours.Value / denom) * 100.0, 0.0, 100.0), 1);
+                    }
                     double? sunMin = TryReadAny(entry, "sunshine", "sunshineMinutes", "sun");
                     if (sunMin.HasValue)
-                        return Math.Max(0.0, Math.Min(100.0, (sunMin.Value / 60.0) * 100.0));
+                        return Math.Round(Math.Clamp((sunMin.Value / 60.0) * 100.0, 0.0, 100.0), 1);
+                    return null;
+                case CzechWeatherParameter.UtciMax:
+                case CzechWeatherParameter.UtciMin:
+                    double? ta = TryReadAny(entry, "temp", "temperature");
+                    double? rh = TryReadAny(entry, "humidityRelative", "humidity");
+                    double? wMs = TryReadAny(entry, "windSpeed", "wind");
+                    if (ta.HasValue && rh.HasValue && wMs.HasValue)
+                    {
+                        double sw = TryReadAny(entry, "globalRadiation", "radiation") ?? 0.0;
+                        return Math.Round(UtciCalculator.Compute(ta.Value, rh.Value, wMs.Value * 3.6, sw), 2);
+                    }
                     return null;
                 case CzechWeatherParameter.WindSpeed10m:
-                    return TryReadAny(entry, "windSpeed", "wind");
+                    double? ws = TryReadAny(entry, "windSpeed", "wind");
+                    return ws.HasValue ? Math.Round(ws.Value * windFactor, 2) : null;
                 case CzechWeatherParameter.WindGusts10m:
-                    return TryReadAny(entry, "windGust", "windGusts", "gust");
+                    double? wg = TryReadAny(entry, "windGust", "windGusts", "gust");
+                    return wg.HasValue ? Math.Round(wg.Value * windFactor, 2) : null;
+                case CzechWeatherParameter.SignificantWeather:
+                    return TryReadAny(entry, "wmoCode");
                 default:
                     return null;
             }

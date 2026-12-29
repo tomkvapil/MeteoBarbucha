@@ -604,6 +604,14 @@ namespace MeteoBarbucha.Tests
             {
                 try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
             }
+
+            // 5. Full log export text contains metadata header and freshly logged entries
+            string marker = "TEST_LOG_EXPORT_MARKER_" + Guid.NewGuid().ToString("N");
+            AppLogger.Info(marker);
+            string exportedLog = AppLogger.GetFullLogExportText();
+            Assert.Contains("METEOBARBUCHA ČR — KOMPLETNÍ PROVOZNÍ LOG", exportedLog);
+            Assert.Contains(AppVersionInfo.CurrentVersion, exportedLog);
+            Assert.Contains(marker, exportedLog);
         }
 
         private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs)
@@ -696,6 +704,70 @@ namespace MeteoBarbucha.Tests
                 foreach (var b in displayBitmaps) b.Dispose();
                 foreach (var b in rawBitmaps) b.Dispose();
             }
+        }
+
+        [Fact]
+        public void Dev4_CanonicalOpenMeteoCache_StaleCustomDateGuard_AndMeteologixV02Parser_Work()
+        {
+            // 1. Stale saved CustomPeriodStartLocal (e.g. 12 days old) resets to current hour preserving duration
+            var fixedNow = new DateTime(2026, 12, 29, 15, 35, 0);
+            var periodVm = new PeriodSelectorViewModel(() => fixedNow);
+            var staleSettings = new AppSettingsV2
+            {
+                PeriodModeKey = "CustomHours",
+                CustomPeriodStartLocal = new DateTime(2026, 12, 17, 6, 0, 0),
+                CustomPeriodEndLocal = new DateTime(2026, 12, 18, 18, 0, 0) // 36h duration
+            };
+            periodVm.ApplySettings(staleSettings);
+            Assert.Equal(new DateTime(2026, 12, 29, 15, 0, 0), periodVm.CustomStartLocal);
+            Assert.Equal(new DateTime(2026, 12, 31, 3, 0, 0), periodVm.CustomEndLocal);
+
+            // 2. Canonical Open-Meteo horizon shares forecast_days=3 across Ranní, Odpolední, Večerní, 1d..3d
+            var hRanni = WeatherService.ResolveCanonicalOpenMeteoHorizon(
+                new DateTime(2026, 12, 30, 6, 0, 0), new DateTime(2026, 12, 30, 21, 0, 0), fixedNow);
+            var hOdpol = WeatherService.ResolveCanonicalOpenMeteoHorizon(
+                new DateTime(2026, 12, 29, 14, 0, 0), new DateTime(2026, 12, 30, 13, 0, 0), fixedNow);
+            var h3d = WeatherService.ResolveCanonicalOpenMeteoHorizon(
+                new DateTime(2026, 12, 29, 15, 0, 0), new DateTime(2026, 12, 31, 23, 0, 0), fixedNow);
+            Assert.Equal(3, hRanni.CanonicalDays);
+            Assert.Equal(0, hRanni.PastDays);
+            Assert.Equal(3, hOdpol.CanonicalDays);
+            Assert.Equal(3, h3d.CanonicalDays);
+
+            // Half-open [06:00, 22:00) -> cleanEnd = 21:00 -> exactly 16 hourly steps
+            var fullTimes = Enumerable.Range(0, 72)
+                .Select(h => new DateTime(2026, 12, 29, 0, 0, 0).AddHours(h).ToString("yyyy-MM-ddTHH:00"))
+                .ToList();
+            var slice = WeatherService.ComputeTimeSliceIndices(
+                fullTimes, new DateTime(2026, 12, 30, 6, 0, 0), new DateTime(2026, 12, 30, 21, 0, 0));
+            Assert.Equal(16, slice.Count);
+            Assert.Equal("2026-12-30T06:00", fullTimes[slice[0]]);
+            Assert.Equal("2026-12-30T21:00", fullTimes[slice[^1]]);
+
+            // 3. Kachelmannwetter / Meteologix v02 live schema parsing (precCurrent, snowAmount, cloudCoverage, sunHours, windSpeed, wmoCode, run)
+            string sampleMlx = @"{
+                ""run"": ""2026-12-29T09:00:00+00:00"",
+                ""systemOfUnits"": ""metric"",
+                ""data"": [
+                    { ""dateTime"": ""2026-12-29T15:00:00+00:00"", ""temp"": 6.6, ""precCurrent"": 1.2, ""snowAmount"": 0.5, ""cloudCoverage"": 75, ""sunHours"": 0.4, ""windSpeed"": 5.0, ""windGust"": 10.0, ""humidityRelative"": 74.2, ""wmoCode"": 61 },
+                    { ""dateTime"": ""2026-12-29T16:00:00+00:00"", ""temp"": 5.4, ""precCurrent"": 0.8, ""snowAmount"": 0.0, ""cloudCoverage"": 85, ""sunHours"": 0.0, ""windSpeed"": 4.0, ""windGust"": 8.0, ""humidityRelative"": 80.0, ""wmoCode"": 61 }
+                ]
+            }";
+            DateTime ws = new DateTime(2026, 12, 29, 0, 0, 0);
+            DateTime we = new DateTime(2026, 12, 30, 23, 0, 0);
+            double? precip = WeatherService.ParseKachelmannParameterValue(sampleMlx, CzechData.GetParameterInfo(CzechWeatherParameter.TotalPrecipitation), ws, we, true, out string runFmt, out DateTime? runUtc);
+            double? windMs = WeatherService.ParseKachelmannParameterValue(sampleMlx, CzechData.GetParameterInfo(CzechWeatherParameter.WindSpeed10m), ws, we, true, out _, out _);
+            double? windKmh = WeatherService.ParseKachelmannParameterValue(sampleMlx, CzechData.GetParameterInfo(CzechWeatherParameter.WindSpeed10m), ws, we, false, out _, out _);
+            double? cloud = WeatherService.ParseKachelmannParameterValue(sampleMlx, CzechData.GetParameterInfo(CzechWeatherParameter.CloudCover), ws, we, true, out _, out _);
+            double? wmo = WeatherService.ParseKachelmannParameterValue(sampleMlx, CzechData.GetParameterInfo(CzechWeatherParameter.SignificantWeather), ws, we, true, out _, out _);
+
+            Assert.Equal(2.0, precip);
+            Assert.Equal(5.0, windMs);
+            Assert.Equal(18.0, windKmh);
+            Assert.Equal(80.0, cloud);
+            Assert.Equal(61.0, wmo);
+            Assert.Contains("09Z", runFmt);
+            Assert.NotNull(runUtc);
         }
 
         private static ForecastResult BuildSyntheticForecast()

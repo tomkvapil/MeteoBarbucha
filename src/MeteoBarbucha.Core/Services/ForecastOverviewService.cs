@@ -86,14 +86,26 @@ namespace MeteoBarbucha.Core.Services
             bool hasIconD2 = omModels.Any(m => m.Id == ModelIds.IconD2 || m.Id == ModelIds.IconD2Ruc);
             double maxGridLon = hasIconD2 ? 18.50 : 18.85;
 
+            // Quota-friendly Czechia overview grid (~38 total points incl. 14 regions -> >3x lighter on Open-Meteo)
             var gridCoords = new List<Tuple<double, double, string>>();
-            for (double lat = 48.55; lat <= 51.06; lat += 0.30)
+            for (double lat = 48.62; lat <= 51.02; lat += 0.50)
             {
-                for (double lon = 12.10; lon <= maxGridLon; lon += 0.42)
+                for (double lon = 12.18; lon <= maxGridLon; lon += 0.68)
                 {
                     double rLat = Math.Round(lat, 2);
                     double rLon = Math.Round(lon, 2);
-                    if (!CzechData.IsNearOrInsideCzechia(rLat, rLon, 0.28))
+                    if (!CzechData.IsNearOrInsideCzechia(rLat, rLon, 0.24))
+                        continue;
+                    bool nearRegion = false;
+                    foreach (var reg in CzechData.Regions)
+                    {
+                        if (Math.Abs(reg.Latitude - rLat) < 0.18 && Math.Abs(reg.Longitude - rLon) < 0.24)
+                        {
+                            nearRegion = true;
+                            break;
+                        }
+                    }
+                    if (nearRegion)
                         continue;
                     latList.Add(rLat.ToString("0.00", CultureInfo.InvariantCulture));
                     lonList.Add(rLon.ToString("0.00", CultureInfo.InvariantCulture));
@@ -101,33 +113,30 @@ namespace MeteoBarbucha.Core.Services
                 }
             }
 
-            string sParam = cleanStart.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
-            string eParam = cleanEnd.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
             const string vars = "temperature_2m,precipitation,snowfall,wind_speed_10m,wind_gusts_10m,wind_direction_10m,weather_code";
-
-            string query = string.Format(
+            var (canonicalDays, pastDays, todayLocal) = WeatherService.ResolveCanonicalOpenMeteoHorizon(cleanStart, cleanEnd);
+            string baseQuery = string.Format(
                 CultureInfo.InvariantCulture,
-                "latitude={0}&longitude={1}&hourly={2}&models={3}&timezone=Europe%2FPrague&start_hour={4}&end_hour={5}",
+                "latitude={0}&longitude={1}&hourly={2}&models={3}&timezone=Europe%2FPrague",
                 string.Join(",", latList),
                 string.Join(",", lonList),
                 vars,
-                string.Join(",", omModels.Select(m => m.Id)),
-                Uri.EscapeDataString(sParam),
-                Uri.EscapeDataString(eParam));
+                string.Join(",", omModels.Select(m => m.Id)));
 
-            string url = WeatherService.BuildOpenMeteoForecastUrl(query, openMeteoCustomKeyOrUrl);
-            string json = DiskCache.TryGet(url);
+            string json = WeatherService.TryGetCanonicalOpenMeteoCache(
+                baseQuery, canonicalDays, pastDays, todayLocal, openMeteoCustomKeyOrUrl,
+                out string url, out string cacheKey);
             if (!string.IsNullOrEmpty(json))
             {
                 log?.Invoke("Přehled 6 parametrů načten z 12h diskové mezipaměti (0 síťových dotazů).");
             }
             else
             {
-                log?.Invoke("Stahuji přehled 6 parametrů (Tmin, Tmax, Srážky, Sníh, Vítr, Počasí) pro " + omModels.Count + " modelů v 1 dotazu...");
+                log?.Invoke("Stahuji přehled 6 parametrů (" + latList.Count + " bodů × " + omModels.Count + " modelů, " + canonicalDays + "d kanonická dávka)...");
                 try
                 {
                     json = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(_http, url, ct, log, maxAttempts: 2).ConfigureAwait(false);
-                    DiskCache.Put(url, json);
+                    DiskCache.Put(cacheKey, json);
                 }
                 catch (OperationCanceledException)
                 {
@@ -135,10 +144,10 @@ namespace MeteoBarbucha.Core.Services
                 }
                 catch (Exception ex)
                 {
-                    json = DiskCache.TryGetStale(url, out _);
+                    json = DiskCache.TryGetStale(cacheKey, out _);
                     if (string.IsNullOrEmpty(json))
                     {
-                        log?.Invoke("⚠ Open-Meteo nedostupné (" + HttpNetworkHelper.FormatDetailedError(ex) + ") — přepínám Přehled směny na otevřené alternativní zdroje (GeoSphere AROME 1 km + Bright Sky + MET Norway)!");
+                        log?.Invoke("⚠ Open-Meteo nedostupné (" + HttpNetworkHelper.FormatDetailedError(ex) + ") — přepínám Přehled směny na otevřené alternativní zdroje (Bright Sky + MET Norway / GeoSphere)!");
                         AppLogger.Warn("[Přehled směny] Open-Meteo selhalo (" + ex.Message + ") — použit automatický fallback na alternativní zdroje.");
                         var altBundle = await BuildOverviewFromAlternativeProvidersAsync(cleanStart, exclusiveEnd, cleanEnd, windInMs, log, ct).ConfigureAwait(false);
                         if (altBundle != null && altBundle.Models.Count > 0)
@@ -189,41 +198,87 @@ namespace MeteoBarbucha.Core.Services
 
             var allSubs = new[] { bundle.Tmin, bundle.Tmax, bundle.Precip, bundle.Snow, bundle.Wind, bundle.WindGusts, bundle.Weather };
 
+            var fullTimes = new List<string>();
+            if (items.Count > 0 &&
+                HttpNetworkHelper.TryGetProperty(items[0], "hourly", out JsonElement firstHourly) &&
+                HttpNetworkHelper.TryGetProperty(firstHourly, "time", out JsonElement tArr) &&
+                tArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement t in tArr.EnumerateArray())
+                    fullTimes.Add(t.GetString());
+            }
+
+            List<int> sliceIndices = WeatherService.ComputeTimeSliceIndices(fullTimes, cleanStart, cleanEnd);
+            foreach (int idx in sliceIndices)
+            {
+                string ts = fullTimes[idx];
+                foreach (var sub in allSubs)
+                {
+                    sub.Dates.Add(ts);
+                    sub.TimeSteps.Add(ts);
+                }
+            }
+
+            static double?[] SliceOrNull(double?[] arr, List<int> idxs)
+                => arr != null ? WeatherService.SliceSeriesArray(arr, idxs) : null;
+
             for (int i = 0; i < Math.Min(items.Count, regionCount); i++)
             {
                 var r = CzechData.Regions[i];
                 if (!HttpNetworkHelper.TryGetProperty(items[i], "hourly", out JsonElement hourly)) continue;
 
-                if (i == 0 && HttpNetworkHelper.TryGetProperty(hourly, "time", out JsonElement tArr) && tArr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (JsonElement t in tArr.EnumerateArray())
-                    {
-                        string ts = t.GetString();
-                        foreach (var sub in allSubs)
-                        {
-                            sub.Dates.Add(ts);
-                            sub.TimeSteps.Add(ts);
-                        }
-                    }
-                }
+                var gpTmin = new GeoGridPoint { Latitude = r.Latitude, Longitude = r.Longitude, RegionCode = r.Code };
+                var gpTmax = new GeoGridPoint { Latitude = r.Latitude, Longitude = r.Longitude, RegionCode = r.Code };
+                var gpPrec = new GeoGridPoint { Latitude = r.Latitude, Longitude = r.Longitude, RegionCode = r.Code };
+                var gpSnow = new GeoGridPoint { Latitude = r.Latitude, Longitude = r.Longitude, RegionCode = r.Code };
+                var gpWind = new GeoGridPoint { Latitude = r.Latitude, Longitude = r.Longitude, RegionCode = r.Code };
+                var gpGust = new GeoGridPoint { Latitude = r.Latitude, Longitude = r.Longitude, RegionCode = r.Code };
+                var gpWx = new GeoGridPoint { Latitude = r.Latitude, Longitude = r.Longitude, RegionCode = r.Code };
 
                 foreach (var m in omModels)
                 {
-                    double?[] tSer = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_2m", m.Id, singleModel, 1.0);
-                    double?[] pSer = HttpNetworkHelper.ReadDoubleArray(hourly, "precipitation", m.Id, singleModel, 1.0);
-                    double?[] sSer = HttpNetworkHelper.ReadDoubleArray(hourly, "snowfall", m.Id, singleModel, 1.0);
-                    double?[] wSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_10m", m.Id, singleModel, windScale);
-                    double?[] gSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_gusts_10m", m.Id, singleModel, windScale);
-                    double?[] wxSer = HttpNetworkHelper.ReadDoubleArray(hourly, "weather_code", m.Id, singleModel, 1.0);
+                    double?[] tSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_2m", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] pSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "precipitation", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] sSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "snowfall", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] wSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_10m", m.Id, singleModel, windScale), sliceIndices);
+                    double?[] gSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "wind_gusts_10m", m.Id, singleModel, windScale), sliceIndices);
+                    double?[] dSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "wind_direction_10m", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] wxSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "weather_code", m.Id, singleModel, 1.0), sliceIndices);
 
-                    SetRegionData(bundle.Tmin, r.Code, m.Id, tSer, Aggregate(tSer, TimeAggregation.Min));
-                    SetRegionData(bundle.Tmax, r.Code, m.Id, tSer, Aggregate(tSer, TimeAggregation.Max));
-                    SetRegionData(bundle.Precip, r.Code, m.Id, pSer, Aggregate(pSer, TimeAggregation.Sum));
-                    SetRegionData(bundle.Snow, r.Code, m.Id, sSer, Aggregate(sSer, TimeAggregation.Sum));
-                    SetRegionData(bundle.Wind, r.Code, m.Id, wSer, Aggregate(wSer, TimeAggregation.Max));
-                    SetRegionData(bundle.WindGusts, r.Code, m.Id, gSer, Aggregate(gSer, TimeAggregation.Max));
-                    SetRegionData(bundle.Weather, r.Code, m.Id, wxSer, ComputePrevailingWeatherCode(wxSer));
+                    double? tMinVal = Aggregate(tSer, TimeAggregation.Min);
+                    double? tMaxVal = Aggregate(tSer, TimeAggregation.Max);
+                    double? pVal = Aggregate(pSer, TimeAggregation.Sum);
+                    double? sVal = Aggregate(sSer, TimeAggregation.Sum);
+                    double? wVal = Aggregate(wSer, TimeAggregation.Max);
+                    double? gVal = Aggregate(gSer, TimeAggregation.Max);
+                    double? wxVal = ComputePrevailingWeatherCode(wxSer);
+
+                    SetRegionData(bundle.Tmin, r.Code, m.Id, tSer, tMinVal);
+                    SetRegionData(bundle.Tmax, r.Code, m.Id, tSer, tMaxVal);
+                    SetRegionData(bundle.Precip, r.Code, m.Id, pSer, pVal);
+                    SetRegionData(bundle.Snow, r.Code, m.Id, sSer, sVal);
+                    SetRegionData(bundle.Wind, r.Code, m.Id, wSer, wVal);
+                    SetRegionData(bundle.WindGusts, r.Code, m.Id, gSer, gVal);
+                    SetRegionData(bundle.Weather, r.Code, m.Id, wxSer, wxVal);
+
+                    gpTmin.ModelSeries[m.Id] = tSer; gpTmin.ModelValues[m.Id] = tMinVal;
+                    gpTmax.ModelSeries[m.Id] = tSer; gpTmax.ModelValues[m.Id] = tMaxVal;
+                    gpPrec.ModelSeries[m.Id] = pSer; gpPrec.ModelValues[m.Id] = pVal;
+                    gpSnow.ModelSeries[m.Id] = sSer; gpSnow.ModelValues[m.Id] = sVal;
+                    gpWind.ModelSeries[m.Id] = wSer; gpWind.ModelValues[m.Id] = wVal;
+                    gpWind.WindDirectionSeries[m.Id] = dSer; gpWind.WindDirectionValues[m.Id] = DominantWindDir(wSer, dSer);
+                    gpGust.ModelSeries[m.Id] = gSer; gpGust.ModelValues[m.Id] = gVal;
+                    gpGust.WindDirectionSeries[m.Id] = dSer; gpGust.WindDirectionValues[m.Id] = DominantWindDir(gSer, dSer);
+                    gpWx.ModelSeries[m.Id] = wxSer; gpWx.ModelValues[m.Id] = wxVal;
                 }
+
+                bundle.Tmin.GridPoints.Add(gpTmin);
+                bundle.Tmax.GridPoints.Add(gpTmax);
+                bundle.Precip.GridPoints.Add(gpPrec);
+                bundle.Snow.GridPoints.Add(gpSnow);
+                bundle.Wind.GridPoints.Add(gpWind);
+                bundle.WindGusts.GridPoints.Add(gpGust);
+                bundle.Weather.GridPoints.Add(gpWx);
             }
 
             for (int gi = 0; gi < gridCoords.Count && (regionCount + gi) < items.Count; gi++)
@@ -244,13 +299,13 @@ namespace MeteoBarbucha.Core.Services
 
                 foreach (var m in omModels)
                 {
-                    double?[] tSer = HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_2m", m.Id, singleModel, 1.0);
-                    double?[] pSer = HttpNetworkHelper.ReadDoubleArray(hourly, "precipitation", m.Id, singleModel, 1.0);
-                    double?[] sSer = HttpNetworkHelper.ReadDoubleArray(hourly, "snowfall", m.Id, singleModel, 1.0);
-                    double?[] wSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_10m", m.Id, singleModel, windScale);
-                    double?[] gSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_gusts_10m", m.Id, singleModel, windScale);
-                    double?[] dSer = HttpNetworkHelper.ReadDoubleArray(hourly, "wind_direction_10m", m.Id, singleModel, 1.0);
-                    double?[] wxSer = HttpNetworkHelper.ReadDoubleArray(hourly, "weather_code", m.Id, singleModel, 1.0);
+                    double?[] tSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "temperature_2m", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] pSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "precipitation", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] sSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "snowfall", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] wSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "wind_speed_10m", m.Id, singleModel, windScale), sliceIndices);
+                    double?[] gSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "wind_gusts_10m", m.Id, singleModel, windScale), sliceIndices);
+                    double?[] dSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "wind_direction_10m", m.Id, singleModel, 1.0), sliceIndices);
+                    double?[] wxSer = SliceOrNull(HttpNetworkHelper.ReadDoubleArray(hourly, "weather_code", m.Id, singleModel, 1.0), sliceIndices);
 
                     gpTmin.ModelSeries[m.Id] = tSer;
                     gpTmin.ModelValues[m.Id] = Aggregate(tSer, TimeAggregation.Min);

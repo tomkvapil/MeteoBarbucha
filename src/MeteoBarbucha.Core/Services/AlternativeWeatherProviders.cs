@@ -37,8 +37,54 @@ namespace MeteoBarbucha.Core.Services
         }
 
         private static readonly HttpClient _http = HttpNetworkHelper.CreateHttpClient(
-            TimeSpan.FromSeconds(25),
+            TimeSpan.FromSeconds(18),
             HttpNetworkHelper.ContactUserAgent);
+
+        private static readonly HttpClient _geoSphereHttp = HttpNetworkHelper.CreateHttpClient(
+            TimeSpan.FromSeconds(8),
+            HttpNetworkHelper.ContactUserAgent);
+
+        private static readonly object _geoBreakerLock = new object();
+        private static DateTime _geoSphereDisabledUntilUtc = DateTime.MinValue;
+        private static readonly TimeSpan GeoSphereCooldown = TimeSpan.FromMinutes(5);
+
+        public static bool IsGeoSphereTemporarilyUnavailable
+        {
+            get
+            {
+                lock (_geoBreakerLock) return DateTime.UtcNow < _geoSphereDisabledUntilUtc;
+            }
+        }
+
+        private static void TripGeoSphereBreaker(string reason)
+        {
+            lock (_geoBreakerLock)
+            {
+                _geoSphereDisabledUntilUtc = DateTime.UtcNow.Add(GeoSphereCooldown);
+            }
+            AppLogger.Warn($"[GeoSphere AROME] Server nedostupný ({reason}) — aktivuji 5min ochranu proti zpomalování, data dodají Bright Sky / MET Norway.");
+        }
+
+        private static string SelectGeoSphereParamsForParameter(CzechWeatherParameter param)
+        {
+            return param switch
+            {
+                CzechWeatherParameter.Temperature2mMax or CzechWeatherParameter.Temperature2mMin => "2t",
+                CzechWeatherParameter.DewPoint2m => "2t,2r",
+                CzechWeatherParameter.TotalPrecipitation => "tp",
+                CzechWeatherParameter.Snowfall => "2t,tp,sf",
+                CzechWeatherParameter.CloudCover => "tcc",
+                CzechWeatherParameter.SunshineDuration => "sund",
+                CzechWeatherParameter.WindSpeed10m => "10u,10v",
+                CzechWeatherParameter.WindGusts10m => "10u,10v,10fg",
+                CzechWeatherParameter.Cape => "cape",
+                CzechWeatherParameter.FreezingLevelHeight => "snowlmt",
+                CzechWeatherParameter.UtciMax or CzechWeatherParameter.UtciMin => "2t,2r,10u,10v,ssrd",
+                CzechWeatherParameter.WinterRoadIndex => "2t,2r,tp,sf,sy",
+                CzechWeatherParameter.SignificantWeather => "tcc,tp,sf,sy",
+                _ => GeoSphereAromeParams
+            };
+        }
 
         private class HourlyRecord
         {
@@ -75,10 +121,19 @@ namespace MeteoBarbucha.Core.Services
         public static List<WeatherModelInfo> GetDefaultAlternativeModels()
         {
             var list = new List<WeatherModelInfo>();
+            // Fast & reliable Bright Sky (DWD) + MET Norway first; GeoSphere AROME 1 km only if not in outage cooldown
             foreach (var m in CzechData.AvailableModels)
             {
-                if (m.Id == GeoSphereAromeId || m.Id == MetNoId || m.Id == BrightSkyId)
+                if (m.Id == BrightSkyId || m.Id == MetNoId)
                     list.Add(m);
+            }
+            if (!IsGeoSphereTemporarilyUnavailable)
+            {
+                foreach (var m in CzechData.AvailableModels)
+                {
+                    if (m.Id == GeoSphereAromeId)
+                        list.Add(m);
+                }
             }
             return list;
         }
@@ -227,15 +282,17 @@ namespace MeteoBarbucha.Core.Services
 
                 if (model.Id == GeoSphereAromeId)
                 {
-                    // GeoSphere Austria nwp-v2-1h-1km supports multi-point batching (~24 pts per GET in ~1.4s!)
-                    const int batchSize = 24;
+                    // GeoSphere Austria nwp-v2-1h-1km: request ONLY parameters needed for this metric (3-5x faster),
+                    // 8s fail-fast timeout + 5min circuit-breaker so an Austrian server outage never blocks CzechMaps!
+                    string neededParams = SelectGeoSphereParamsForParameter(paramInfo.Parameter);
+                    const int batchSize = 20;
                     for (int offset = 0; offset < samples.Count; offset += batchSize)
                     {
                         ct.ThrowIfCancellationRequested();
                         int count = Math.Min(batchSize, samples.Count - offset);
                         var chunk = samples.GetRange(offset, count);
                         var urlSb = new System.Text.StringBuilder(GeoSphereAromeBaseUrl);
-                        urlSb.Append("?parameters=").Append(GeoSphereAromeParams);
+                        urlSb.Append("?parameters=").Append(neededParams);
                         foreach (var sp in chunk)
                         {
                             urlSb.Append(string.Format(
@@ -250,9 +307,9 @@ namespace MeteoBarbucha.Core.Services
                         {
                             cacheHits += count;
                         }
-                        else
+                        else if (!IsGeoSphereTemporarilyUnavailable)
                         {
-                            json = await FetchStringSafeAsync(batchUrl, ct).ConfigureAwait(false);
+                            json = await FetchGeoSphereFailFastAsync(batchUrl, ct).ConfigureAwait(false);
                             if (!string.IsNullOrEmpty(json))
                             {
                                 DiskCache.Put(batchUrl, json);
@@ -267,6 +324,16 @@ namespace MeteoBarbucha.Core.Services
                                     offlineHits += count;
                                     if (staleAt < oldestOffline) oldestOffline = staleAt;
                                 }
+                            }
+                        }
+                        else
+                        {
+                            string staleJson = DiskCache.TryGetStale(batchUrl, out DateTime staleAt);
+                            if (!string.IsNullOrEmpty(staleJson))
+                            {
+                                json = staleJson;
+                                offlineHits += count;
+                                if (staleAt < oldestOffline) oldestOffline = staleAt;
                             }
                         }
 
@@ -1109,6 +1176,31 @@ namespace MeteoBarbucha.Core.Services
         /// Fetches a single-point hourly series directly from GeoSphere Austria AROME 1 km OpenData
         /// (zero load on Open-Meteo; used both as direct provider and as 429 fallback for Zero Isotherm).
         /// </summary>
+        private static async Task<string> FetchGeoSphereFailFastAsync(string url, CancellationToken ct)
+        {
+            if (IsGeoSphereTemporarilyUnavailable)
+                return null;
+            try
+            {
+                using var resp = await _geoSphereHttp.GetAsync(url, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    TripGeoSphereBreaker("HTTP " + (int)resp.StatusCode);
+                    return null;
+                }
+                return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                TripGeoSphereBreaker(ex.Message);
+                return null;
+            }
+        }
+
         public static async Task<GeoSpherePointSeries> FetchGeoSphereAromePointAsync(
             double lat,
             double lon,
@@ -1116,13 +1208,14 @@ namespace MeteoBarbucha.Core.Services
         {
             string url = string.Format(
                 CultureInfo.InvariantCulture,
-                "{0}?parameters={1}&lat_lon={2:0.0000},{3:0.0000}",
-                GeoSphereAromeBaseUrl, GeoSphereAromeParams, lat, lon);
+                "{0}?parameters=2t,2r,snowlmt,msl,cape&lat_lon={1:0.0000},{2:0.0000}",
+                GeoSphereAromeBaseUrl, lat, lon);
 
             string json = DiskCache.TryGet(url);
             if (string.IsNullOrEmpty(json))
             {
-                json = await FetchStringSafeAsync(url, ct).ConfigureAwait(false);
+                if (!IsGeoSphereTemporarilyUnavailable)
+                    json = await FetchGeoSphereFailFastAsync(url, ct).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(json))
                     DiskCache.Put(url, json);
                 else

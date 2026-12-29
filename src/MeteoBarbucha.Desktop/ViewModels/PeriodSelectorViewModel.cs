@@ -166,11 +166,27 @@ namespace MeteoBarbucha.Desktop.ViewModels
                     : allowedDays.OrderBy(d => Math.Abs(d - settings.ForecastDays)).First();
 
                 DateTime now = _clock();
-                CustomStartLocal = settings.CustomPeriodStartLocal ??
-                    new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
-                CustomEndLocal = settings.CustomPeriodEndLocal > CustomStartLocal
-                    ? settings.CustomPeriodEndLocal.Value
-                    : CustomStartLocal.AddDays(Math.Clamp(settings.ForecastDays, 1, 7));
+                DateTime currentHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
+                DateTime? savedStart = settings.CustomPeriodStartLocal;
+                DateTime? savedEnd = settings.CustomPeriodEndLocal;
+
+                if (savedStart.HasValue &&
+                    savedStart.Value >= currentHour.AddHours(-24) &&
+                    savedStart.Value <= currentHour.AddDays(10))
+                {
+                    CustomStartLocal = new DateTime(savedStart.Value.Year, savedStart.Value.Month, savedStart.Value.Day, savedStart.Value.Hour, 0, 0);
+                    CustomEndLocal = (savedEnd.HasValue && savedEnd.Value > CustomStartLocal && savedEnd.Value <= CustomStartLocal.AddDays(10))
+                        ? new DateTime(savedEnd.Value.Year, savedEnd.Value.Month, savedEnd.Value.Day, savedEnd.Value.Hour, 0, 0)
+                        : CustomStartLocal.AddDays(Math.Clamp(settings.ForecastDays, 1, 7));
+                }
+                else
+                {
+                    double savedDurationH = (savedStart.HasValue && savedEnd.HasValue && savedEnd.Value > savedStart.Value)
+                        ? Math.Clamp((savedEnd.Value - savedStart.Value).TotalHours, 6.0, 168.0)
+                        : Math.Clamp(settings.ForecastDays, 1, 7) * 24.0;
+                    CustomStartLocal = currentHour;
+                    CustomEndLocal = currentHour.AddHours(Math.Round(savedDurationH));
+                }
 
                 int nearestRolling = 0;
                 for (int i = 0; i < RollingWindowOptions.Count; i++)
