@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using MeteoBarbucha.Core.Geo;
+using MeteoBarbucha.Core.Infrastructure;
 using MeteoBarbucha.Core.Models;
 using MeteoBarbucha.Core.Services;
 using Xunit;
@@ -416,6 +417,149 @@ namespace MeteoBarbucha.Tests
             Assert.NotNull(zeroProfile);
             Assert.True(zeroProfile.Times.Count > 10);
             Assert.NotNull(zeroProfile.StepInfo);
+        }
+
+        private sealed class FakeStatusHttpHandler : System.Net.Http.HttpMessageHandler
+        {
+            private readonly System.Net.HttpStatusCode _status;
+            private readonly string _body;
+            public int RequestCount { get; private set; }
+
+            public FakeStatusHttpHandler(System.Net.HttpStatusCode status, string body)
+            {
+                _status = status;
+                _body = body;
+            }
+
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+                System.Net.Http.HttpRequestMessage request,
+                System.Threading.CancellationToken cancellationToken)
+            {
+                RequestCount++;
+                var resp = new System.Net.Http.HttpResponseMessage(_status)
+                {
+                    Content = new System.Net.Http.StringContent(_body ?? "", System.Text.Encoding.UTF8, "application/json")
+                };
+                return Task.FromResult(resp);
+            }
+        }
+
+        [Fact]
+        public async Task OpenMeteoRateLimiter_429_TripsFreeHostBreaker_AndSkipsCustomHost()
+        {
+            OpenMeteoRateLimiter.ResetBreaker();
+            try
+            {
+                // Verify duration mapping by Open-Meteo quota tier
+                Assert.Equal(TimeSpan.FromSeconds(65), OpenMeteoRateLimiter.ComputeBreakerDurationForReason("Minutely API request limit exceeded."));
+                Assert.Equal(TimeSpan.FromMinutes(5), OpenMeteoRateLimiter.ComputeBreakerDurationForReason("Hourly API request limit exceeded."));
+                Assert.Equal(TimeSpan.FromMinutes(15), OpenMeteoRateLimiter.ComputeBreakerDurationForReason("Daily API request limit exceeded."));
+
+                // Hourly 429 skips pointless 2nd retry immediately and trips free-host breaker
+                var handler429 = new FakeStatusHttpHandler(
+                    (System.Net.HttpStatusCode)429,
+                    "{\"error\":true,\"reason\":\"Hourly API request limit exceeded. Please try again in the next hour.\"}");
+                using var http429 = new System.Net.Http.HttpClient(handler429);
+
+                var ex1 = await Assert.ThrowsAsync<OpenMeteoRateLimitException>(() =>
+                    OpenMeteoRateLimiter.GetStringWithBackoffAsync(
+                        http429,
+                        "https://api.open-meteo.com/v1/forecast?latitude=50&longitude=14",
+                        maxAttempts: 2));
+                Assert.False(ex1.IsCooldownSkip);
+                Assert.Contains("Hourly", ex1.ProviderReason);
+                Assert.Equal(1, handler429.RequestCount);
+                Assert.True(OpenMeteoRateLimiter.IsFreeHostRateLimited);
+
+                // Subsequent call to free host must fail fast in 0 ms without touching HTTP!
+                var ex2 = await Assert.ThrowsAsync<OpenMeteoRateLimitException>(() =>
+                    OpenMeteoRateLimiter.GetStringWithBackoffAsync(
+                        http429,
+                        "https://api.open-meteo.com/v1/forecast?latitude=49.19&longitude=16.60",
+                        maxAttempts: 2));
+                Assert.True(ex2.IsCooldownSkip);
+                Assert.Equal(1, handler429.RequestCount);
+
+                // Custom customer-api.open-meteo.com host must NOT be blocked by the free-host breaker
+                var handlerOk = new FakeStatusHttpHandler(System.Net.HttpStatusCode.OK, "{\"ok\":true}");
+                using var httpOk = new System.Net.Http.HttpClient(handlerOk);
+                string customResp = await OpenMeteoRateLimiter.GetStringWithBackoffAsync(
+                    httpOk,
+                    "https://customer-api.open-meteo.com/v1/forecast?latitude=50&longitude=14&apikey=demo");
+                Assert.Contains("ok", customResp);
+                Assert.Equal(1, handlerOk.RequestCount);
+            }
+            finally
+            {
+                OpenMeteoRateLimiter.ResetBreaker();
+            }
+        }
+
+        [Fact]
+        public void AlternativeWeatherProviders_MergeFallback_AlwaysIncludesBrightSkyAndMetNo()
+        {
+            // Regression test for ČHMÚ Brno workstation log (2026-12-29 22:08):
+            // User had GeoSphere AROME selected alongside Open-Meteo models; when Open-Meteo hit 429
+            // and GeoSphere timed out, CzechMaps MUST still merge Bright Sky + MET Norway instead of failing!
+            var onlyGeo = new List<WeatherModelInfo>
+            {
+                CzechData.AvailableModels.First(m => m.Id == ModelIds.GeoSphereArome1km)
+            };
+            var merged = AlternativeWeatherProviders.MergeFallbackAlternativeModels(onlyGeo);
+
+            Assert.Contains(merged, m => m.Id == ModelIds.BrightSky);
+            Assert.Contains(merged, m => m.Id == ModelIds.MetNo);
+            Assert.Equal(merged.Count, merged.Select(m => m.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            // Bright Sky + MET Norway must come BEFORE GeoSphere so they never starve
+            int idxBs = merged.FindIndex(m => m.Id == ModelIds.BrightSky);
+            int idxGeo = merged.FindIndex(m => m.Id == ModelIds.GeoSphereArome1km);
+            Assert.True(idxBs >= 0 && (idxGeo < 0 || idxBs < idxGeo));
+        }
+
+        [Fact]
+        public async Task AlternativeWeatherProviders_SinglePointMeteogramFallback_LiveBrnoAndPraha()
+        {
+            // Live verification on Brno (49.1951, 16.6068) and Praha (50.0755, 14.4378):
+            // ensures Point Inspector / Meteogram works cleanly via Bright Sky + MET Norway even when Open-Meteo is 429-limited.
+            DateTime start = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
+            DateTime end = start.AddHours(23);
+            var paramInfo = CzechData.GetParameterInfo(CzechWeatherParameter.WindSpeed10m);
+
+            foreach (var (name, lat, lon) in new[] { ("Brno", 49.1951, 16.6068), ("Praha", 50.0755, 14.4378) })
+            {
+                var res = new ForecastResult
+                {
+                    FetchedAt = DateTime.Now,
+                    ForecastDays = 1,
+                    Parameter = CzechWeatherParameter.WindSpeed10m,
+                    WindInMs = true,
+                    Unit = "m/s",
+                    Models = new List<WeatherModelInfo>()
+                };
+                int added = await AlternativeWeatherProviders.PopulateSinglePointAlternativeModelsAsync(
+                    lat, lon, res, start, end, paramInfo, null, System.Threading.CancellationToken.None);
+
+                Assert.True(added >= 1, $"Expected >=1 fallback model for {name} meteogram");
+                Assert.Single(res.GridPoints);
+                Assert.True(res.TimeSteps.Count >= 12);
+                string firstId = res.Models[0].Id;
+                Assert.True(res.GridPoints[0].ModelSeries.ContainsKey(firstId));
+                Assert.Contains(res.GridPoints[0].ModelSeries[firstId], v => v.HasValue);
+            }
+        }
+
+        [Fact]
+        public void AppLogger_GetRecentLogExportText_ReturnsHeaderAndBoundedTail()
+        {
+            AppLogger.Info("[Test] Ověření zkráceného exportu do schránky");
+            string recent = AppLogger.GetRecentLogExportText(40);
+            Assert.Contains("NEDÁVNÝ PROVOZNÍ LOG", recent);
+            Assert.Contains("Rozsah:", recent);
+            Assert.Contains("Ověření zkráceného exportu do schránky", recent);
+
+            // Header (7 lines) + at most 40 log lines + trailing newline
+            int lineCount = recent.Split('\n').Length;
+            Assert.True(lineCount <= 52, $"Expected bounded clipboard log <= 52 lines, got {lineCount}");
         }
 
         // =========================================================================

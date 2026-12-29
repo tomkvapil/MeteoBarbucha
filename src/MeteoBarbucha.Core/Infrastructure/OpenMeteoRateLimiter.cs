@@ -9,14 +9,28 @@ namespace MeteoBarbucha.Core.Infrastructure
 {
     public sealed class OpenMeteoRateLimitException : Exception
     {
-        public OpenMeteoRateLimitException(string message) : base(message) { }
-        public OpenMeteoRateLimitException(string message, Exception inner) : base(message, inner) { }
+        public bool IsCooldownSkip { get; }
+        public string ProviderReason { get; }
+
+        public OpenMeteoRateLimitException(string message, bool isCooldownSkip = false, string providerReason = null)
+            : base(message)
+        {
+            IsCooldownSkip = isCooldownSkip;
+            ProviderReason = providerReason ?? "";
+        }
+
+        public OpenMeteoRateLimitException(string message, Exception inner, bool isCooldownSkip = false, string providerReason = null)
+            : base(message, inner)
+        {
+            IsCooldownSkip = isCooldownSkip;
+            ProviderReason = providerReason ?? "";
+        }
     }
 
     /// <summary>
-    /// Shared process-wide rate limiter and 429 backoff coordinator for api.open-meteo.com.
+    /// Shared process-wide rate limiter and 429 backoff + circuit-breaker coordinator for api.open-meteo.com.
     /// Prevents burst requests across CzechMaps, ShiftOverview, EuropeUpperAir, Thermodiagram,
-    /// and ZeroIsotherm from tripping Open-Meteo's per-minute compute-weight quota.
+    /// and ZeroIsotherm from repeatedly hammering Open-Meteo on shared corporate IPs (e.g. ČHMÚ proxy).
     /// </summary>
     public static class OpenMeteoRateLimiter
     {
@@ -24,11 +38,64 @@ namespace MeteoBarbucha.Core.Infrastructure
         private static readonly object TimingLock = new object();
         private static DateTime _lastRequestStartUtc = DateTime.MinValue;
         private static DateTime _cooldownUntilUtc = DateTime.MinValue;
+        private static DateTime _freeHostBreakerUntilUtc = DateTime.MinValue;
+        private static string _freeHostBreakerReason = "";
         private const int MinSpacingMs = 120;
+
+        public static bool IsFreeHostRateLimited
+        {
+            get
+            {
+                lock (TimingLock) return DateTime.UtcNow < _freeHostBreakerUntilUtc;
+            }
+        }
+
+        public static TimeSpan FreeHostRemainingCooldown
+        {
+            get
+            {
+                lock (TimingLock)
+                {
+                    TimeSpan rem = _freeHostBreakerUntilUtc - DateTime.UtcNow;
+                    return rem > TimeSpan.Zero ? rem : TimeSpan.Zero;
+                }
+            }
+        }
+
+        public static void ResetBreaker()
+        {
+            lock (TimingLock)
+            {
+                _freeHostBreakerUntilUtc = DateTime.MinValue;
+                _freeHostBreakerReason = "";
+                _cooldownUntilUtc = DateTime.MinValue;
+            }
+        }
+
+        public static bool IsFreePublicOpenMeteoUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            return Uri.TryCreate(url, UriKind.Absolute, out Uri uri) &&
+                   string.Equals(uri.Host, "api.open-meteo.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static TimeSpan ComputeBreakerDurationForReason(string reason)
+        {
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                string lower = reason.ToLowerInvariant();
+                if (lower.Contains("daily") || lower.Contains("day"))
+                    return TimeSpan.FromMinutes(15);
+                if (lower.Contains("hourly") || lower.Contains("hour"))
+                    return TimeSpan.FromMinutes(5);
+            }
+            return TimeSpan.FromSeconds(65);
+        }
 
         /// <summary>
         /// Executes an HTTP GET against Open-Meteo with shared concurrency throttling,
-        /// polite request spacing, fast Retry-After / short backoff on HTTP 429, and quick fallback handoff.
+        /// polite request spacing, fast Retry-After / short backoff on HTTP 429,
+        /// and automatic free-host circuit-breaker so fallback providers engage in 0 ms.
         /// </summary>
         public static async Task<string> GetStringWithBackoffAsync(
             HttpClient http,
@@ -40,6 +107,27 @@ namespace MeteoBarbucha.Core.Infrastructure
             if (http == null) throw new ArgumentNullException(nameof(http));
             if (string.IsNullOrWhiteSpace(url)) throw new ArgumentNullException(nameof(url));
 
+            bool isFreeHost = IsFreePublicOpenMeteoUrl(url);
+            if (isFreeHost)
+            {
+                TimeSpan remaining;
+                string cachedReason;
+                lock (TimingLock)
+                {
+                    remaining = _freeHostBreakerUntilUtc - DateTime.UtcNow;
+                    cachedReason = _freeHostBreakerReason;
+                }
+                if (remaining > TimeSpan.Zero)
+                {
+                    int remSec = Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds));
+                    string reasonSuffix = string.IsNullOrWhiteSpace(cachedReason) ? "" : $" ({cachedReason})";
+                    throw new OpenMeteoRateLimitException(
+                        $"Open-Meteo HTTP 429 v ochranné pauze ještě {remSec} s{reasonSuffix} — rovnou používám záložní zdroje (Bright Sky / MET Norway).",
+                        isCooldownSkip: true,
+                        providerReason: cachedReason);
+                }
+            }
+
             int attempts = Math.Max(1, Math.Min(2, maxAttempts));
             for (int attempt = 0; attempt < attempts; attempt++)
             {
@@ -50,22 +138,35 @@ namespace MeteoBarbucha.Core.Infrastructure
                     {
                         if (resp.StatusCode == (HttpStatusCode)429)
                         {
+                            string errBody = "";
+                            try { errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false); } catch { }
+                            string reason = ExtractOpenMeteoReason(errBody);
+                            TimeSpan breakerDur = ComputeBreakerDurationForReason(reason);
+                            bool isLongQuotaLimit = breakerDur >= TimeSpan.FromMinutes(5);
+
                             int waitMs = ComputeRetryWaitMs(resp, attempt);
                             RegisterCooldown(waitMs);
 
-                            if (attempt + 1 < attempts)
+                            if (!isLongQuotaLimit && attempt + 1 < attempts)
                             {
                                 double waitSec = Math.Round(waitMs / 1000.0, 1);
-                                string msg = $"Open-Meteo HTTP 429 (Too Many Requests) — čekám {waitSec:0.0} s a opakuji ({attempt + 2}/{attempts})...";
+                                string rNote = string.IsNullOrWhiteSpace(reason) ? "" : $" [{reason}]";
+                                string msg = $"Open-Meteo HTTP 429{rNote} — čekám {waitSec:0.0} s a opakuji ({attempt + 2}/{attempts})...";
                                 log?.Invoke(msg);
                                 AppLogger.Warn("[Open-Meteo] " + msg);
                                 await Task.Delay(waitMs, ct).ConfigureAwait(false);
                                 continue;
                             }
 
+                            if (isFreeHost)
+                                TripFreeHostBreaker(breakerDur, reason);
+
+                            string detailSuffix = string.IsNullOrWhiteSpace(reason) ? "" : $" [{reason}]";
                             throw new OpenMeteoRateLimitException(
-                                "Překročen limit bezplatného Open-Meteo API (HTTP 429 Too Many Requests). " +
-                                "Aplikace zkouší záložní otevřené zdroje (GeoSphere AROME 1 km / Bright Sky / MET Norway).");
+                                $"Překročen limit bezplatného Open-Meteo API (HTTP 429 Too Many Requests{detailSuffix}). " +
+                                $"Aktivuji pauzu {(int)Math.Round(breakerDur.TotalSeconds)} s a přepínám na záložní otevřené zdroje (Bright Sky / MET Norway / GeoSphere).",
+                                isCooldownSkip: false,
+                                providerReason: reason);
                         }
 
                         if (!resp.IsSuccessStatusCode)
@@ -90,6 +191,30 @@ namespace MeteoBarbucha.Core.Infrastructure
             }
 
             throw new OpenMeteoRateLimitException("Překročen limit bezplatného Open-Meteo API (HTTP 429).");
+        }
+
+        private static void TripFreeHostBreaker(TimeSpan duration, string reason)
+        {
+            bool shouldWarn = false;
+            lock (TimingLock)
+            {
+                DateTime now = DateTime.UtcNow;
+                if (now >= _freeHostBreakerUntilUtc)
+                    shouldWarn = true;
+                DateTime until = now.Add(duration);
+                if (until > _freeHostBreakerUntilUtc)
+                    _freeHostBreakerUntilUtc = until;
+                if (!string.IsNullOrWhiteSpace(reason))
+                    _freeHostBreakerReason = reason;
+            }
+            if (shouldWarn)
+            {
+                string rNote = string.IsNullOrWhiteSpace(reason) ? "" : $" ({reason})";
+                string durLabel = duration.TotalMinutes >= 2
+                    ? $"{(int)Math.Round(duration.TotalMinutes)} min"
+                    : $"{(int)Math.Round(duration.TotalSeconds)} s";
+                AppLogger.Warn($"[Open-Meteo] Limit HTTP 429{rNote} — aktivuji {durLabel} ochranu proti opakovanému čekání, data dodají Bright Sky + MET Norway.");
+            }
         }
 
         private static async Task WaitForSlotAsync(CancellationToken ct)
@@ -177,6 +302,8 @@ namespace MeteoBarbucha.Core.Infrastructure
             {
                 _lastRequestStartUtc = DateTime.MinValue;
                 _cooldownUntilUtc = DateTime.MinValue;
+                _freeHostBreakerUntilUtc = DateTime.MinValue;
+                _freeHostBreakerReason = "";
             }
         }
 

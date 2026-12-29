@@ -86,11 +86,11 @@ namespace MeteoBarbucha.Core.Services
             bool hasIconD2 = omModels.Any(m => m.Id == ModelIds.IconD2 || m.Id == ModelIds.IconD2Ruc);
             double maxGridLon = hasIconD2 ? 18.50 : 18.85;
 
-            // Quota-friendly Czechia overview grid (~38 total points incl. 14 regions -> >3x lighter on Open-Meteo)
+            // Quota-friendly Czechia overview grid (~35 total points incl. 14 regions -> safely fits 8 models under 600/min quota)
             var gridCoords = new List<Tuple<double, double, string>>();
-            for (double lat = 48.62; lat <= 51.02; lat += 0.50)
+            for (double lat = 48.62; lat <= 51.02; lat += 0.58)
             {
-                for (double lon = 12.18; lon <= maxGridLon; lon += 0.68)
+                for (double lon = 12.18; lon <= maxGridLon; lon += 0.80)
                 {
                     double rLat = Math.Round(lat, 2);
                     double rLon = Math.Round(lon, 2);
@@ -147,8 +147,16 @@ namespace MeteoBarbucha.Core.Services
                     json = DiskCache.TryGetStale(cacheKey, out _);
                     if (string.IsNullOrEmpty(json))
                     {
-                        log?.Invoke("⚠ Open-Meteo nedostupné (" + HttpNetworkHelper.FormatDetailedError(ex) + ") — přepínám Přehled směny na otevřené alternativní zdroje (Bright Sky + MET Norway / GeoSphere)!");
-                        AppLogger.Warn("[Přehled směny] Open-Meteo selhalo (" + ex.Message + ") — použit automatický fallback na alternativní zdroje.");
+                        bool isCooldownSkip = ex is OpenMeteoRateLimitException omEx && omEx.IsCooldownSkip;
+                        if (isCooldownSkip)
+                        {
+                            log?.Invoke("Open-Meteo v ochranné pauze (HTTP 429) — načítám Přehled směny ze záložních zdrojů (Bright Sky + MET Norway)...");
+                        }
+                        else
+                        {
+                            log?.Invoke("⚠ Open-Meteo nedostupné (" + HttpNetworkHelper.FormatDetailedError(ex) + ") — přepínám Přehled směny na otevřené alternativní zdroje (Bright Sky + MET Norway / GeoSphere)!");
+                            AppLogger.Warn("[Přehled směny] Open-Meteo selhalo (" + ex.Message + ") — použit automatický fallback na alternativní zdroje.");
+                        }
                         var altBundle = await BuildOverviewFromAlternativeProvidersAsync(cleanStart, exclusiveEnd, cleanEnd, windInMs, log, ct).ConfigureAwait(false);
                         if (altBundle != null && altBundle.Models.Count > 0)
                             return altBundle;

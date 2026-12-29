@@ -75,7 +75,7 @@ namespace MeteoBarbucha.Desktop.Views
             actions.Children.Add(btnRefresh);
 
             var btnCopy = new Button { Content = "📋 Kopírovat", Padding = new Thickness(9, 4), FontSize = 11.5, Classes = { "SegBtn" } };
-            ToolTip.SetTip(btnCopy, "Zkopírovat kompletní výpis provozního logu do schránky");
+            ToolTip.SetTip(btnCopy, "Zkopírovat posledních 250 řádků provozního logu do schránky (vhodné pro vložení do chatu; plný soubor uloží 'Stáhnout log')");
             btnCopy.Click += async (_, _) =>
             {
                 try
@@ -83,9 +83,9 @@ namespace MeteoBarbucha.Desktop.Views
                     var top = TopLevel.GetTopLevel(this);
                     if (top?.Clipboard != null)
                     {
-                        string fullLog = AppLogger.GetFullLogExportText();
-                        await top.Clipboard.SetTextAsync(fullLog);
-                        statusText.Text = $"✓ Celý log zkopírován do schránky ({fullLog.Length:N0} znaků).";
+                        string recentLog = AppLogger.GetRecentLogExportText(250);
+                        await top.Clipboard.SetTextAsync(recentLog);
+                        statusText.Text = $"✓ Posledních 250 řádků logu zkopírováno do schránky ({recentLog.Length:N0} znaků).";
                     }
                 }
                 catch (Exception ex)

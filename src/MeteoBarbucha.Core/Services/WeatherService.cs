@@ -31,7 +31,11 @@ namespace MeteoBarbucha.Core.Services
 
         private sealed class HttpRateLimitException : Exception
         {
-            public HttpRateLimitException(string message) : base(message) { }
+            public bool IsCooldownSkip { get; }
+            public HttpRateLimitException(string message, bool isCooldownSkip = false) : base(message)
+            {
+                IsCooldownSkip = isCooldownSkip;
+            }
         }
 
         public static string BuildOpenMeteoForecastUrl(string queryParams, string customKeyOrUrl)
@@ -179,6 +183,28 @@ namespace MeteoBarbucha.Core.Services
                     }
                     else
                     {
+                        var fallbackResult = new ForecastResult
+                        {
+                            FetchedAt = DateTime.Now,
+                            ForecastDays = Math.Max(1, (int)Math.Ceiling((exclusiveEnd - cleanStart).TotalDays)),
+                            Parameter = parameter,
+                            WindInMs = windInMs,
+                            Unit = isWindParam ? (windInMs ? "m/s" : "km/h") : paramInfo.Unit,
+                            DataSourceLabel = "Záloha: Bright Sky (DWD) + MET Norway (1 bod)",
+                            Models = new List<WeatherModelInfo>(),
+                            PeriodDescription = string.Format(
+                                CultureInfo.InvariantCulture,
+                                "{0:dd.MM.yyyy HH:00} – {1:dd.MM.yyyy HH:00} ({2:0} h)",
+                                cleanStart, exclusiveEnd, (exclusiveEnd - cleanStart).TotalHours)
+                        };
+                        int added = await AlternativeWeatherProviders.PopulateSinglePointAlternativeModelsAsync(
+                            lat, lon, fallbackResult, cleanStart, cleanEnd, paramInfo, log, ct).ConfigureAwait(false);
+                        if (added > 0)
+                        {
+                            EnsembleStats.SnapshotBaseValues(fallbackResult);
+                            return fallbackResult;
+                        }
+
                         throw new Exception("Bodový dotaz Open-Meteo selhal: " + HttpNetworkHelper.FormatDetailedError(ex), ex);
                     }
                 }
@@ -431,14 +457,16 @@ namespace MeteoBarbucha.Core.Services
                 }
                 catch (HttpRateLimitException ex429)
                 {
-                    AppLogger.Warn("Open-Meteo HTTP 429: " + ex429.Message);
+                    if (!ex429.IsCooldownSkip)
+                        AppLogger.Warn("Open-Meteo HTTP 429: " + ex429.Message);
                     if (dataSource == DataSourcePreference.OpenMeteoOnly)
                         throw new Exception(ex429.Message);
 
                     openMeteoRateLimited = true;
-                    log?.Invoke("⚠ Open-Meteo vrátilo limit 429 — automaticky přepínám na otevřené záložní zdroje (GeoSphere AROME 1 km + MET Norway + Bright Sky)!");
-                    if (altModels.Count == 0)
-                        altModels = AlternativeWeatherProviders.GetDefaultAlternativeModels();
+                    log?.Invoke(ex429.IsCooldownSkip
+                        ? "Open-Meteo v ochranné pauze (HTTP 429) — používám otevřené záložní zdroje (Bright Sky + MET Norway)..."
+                        : "⚠ Open-Meteo vrátilo limit 429 — automaticky přepínám na otevřené záložní zdroje (Bright Sky + MET Norway + GeoSphere)!");
+                    altModels = AlternativeWeatherProviders.MergeFallbackAlternativeModels(altModels);
                 }
             }
 
@@ -497,13 +525,12 @@ namespace MeteoBarbucha.Core.Services
             bool hasIconD2Domain = openMeteoModels.Any(m => m.Id == ModelIds.IconD2 || m.Id == ModelIds.IconD2Ruc);
             double maxGridLon = hasIconD2Domain ? 18.50 : 18.85;
 
-            // Quota-friendly uniform Czechia grid (~38 total points incl. 14 regional capitals):
-            // 14 capitals + ~24 interior/border nodes keep IDW interpolation smooth across all of CZ
-            // while cutting Open-Meteo compute-weight usage >4x vs the old 165-point grid.
+            // Quota-friendly uniform Czechia grid (~35 total points incl. 14 regional capitals):
+            // keeps IDW interpolation smooth across all 14 regions while fitting even 8 models safely under Open-Meteo's 600/min quota.
             var extraGridPts = new List<GeoGridPoint>();
-            for (double lat = 48.62; lat <= 51.02; lat += 0.50)
+            for (double lat = 48.62; lat <= 51.02; lat += 0.58)
             {
-                for (double lon = 12.18; lon <= maxGridLon; lon += 0.68)
+                for (double lon = 12.18; lon <= maxGridLon; lon += 0.80)
                 {
                     double rLat = Math.Round(lat, 2);
                     double rLon = Math.Round(lon, 2);
@@ -1132,7 +1159,7 @@ namespace MeteoBarbucha.Core.Services
             }
             catch (OpenMeteoRateLimitException ex)
             {
-                throw new HttpRateLimitException(ex.Message);
+                throw new HttpRateLimitException(ex.Message, ex.IsCooldownSkip);
             }
         }
 

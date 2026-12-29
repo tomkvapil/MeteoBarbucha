@@ -142,6 +142,187 @@ namespace MeteoBarbucha.Core.Services
             return list;
         }
 
+        public static List<WeatherModelInfo> MergeFallbackAlternativeModels(List<WeatherModelInfo> existingAltModels)
+        {
+            var merged = new List<WeatherModelInfo>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Always put fast & reliable Bright Sky (DWD) + MET Norway first so Open-Meteo 429 fallback
+            // still returns complete Czechia data even when the user had only GeoSphere AROME selected
+            // and GeoSphere is currently paused by its outage circuit-breaker.
+            foreach (var m in GetDefaultAlternativeModels())
+            {
+                if (seen.Add(m.Id))
+                    merged.Add(m);
+            }
+
+            if (existingAltModels != null)
+            {
+                foreach (var m in existingAltModels)
+                {
+                    if (m != null && seen.Add(m.Id))
+                        merged.Add(m);
+                }
+            }
+
+            return merged;
+        }
+
+        /// <summary>
+        /// Fast single-point (lat, lon) alternative fetch (Bright Sky DWD + MET Norway + healthy GeoSphere)
+        /// used as automatic 429/network fallback for Point Inspector / Meteogram.
+        /// </summary>
+        public static async Task<int> PopulateSinglePointAlternativeModelsAsync(
+            double lat,
+            double lon,
+            ForecastResult result,
+            DateTime windowStart,
+            DateTime windowEnd,
+            WeatherParameterInfo paramInfo,
+            Action<string> log,
+            CancellationToken ct)
+        {
+            if (result == null || paramInfo == null)
+                return 0;
+
+            var altModels = GetDefaultAlternativeModels();
+            if (altModels.Count == 0)
+                return 0;
+
+            if (result.TimeSteps.Count == 0)
+            {
+                DateTime cur = windowStart;
+                while (cur <= windowEnd)
+                {
+                    string ts = cur.ToString("yyyy-MM-ddTHH:00", CultureInfo.InvariantCulture);
+                    result.Dates.Add(ts);
+                    result.TimeSteps.Add(ts);
+                    cur = cur.AddHours(1);
+                }
+            }
+
+            string regCode = CzechData.FindRegionCode(lat, lon) ?? "PH";
+            GeoGridPoint gp;
+            if (result.GridPoints.Count > 0)
+            {
+                gp = result.GridPoints[0];
+            }
+            else
+            {
+                gp = new GeoGridPoint { Latitude = Math.Round(lat, 4), Longitude = Math.Round(lon, 4), RegionCode = regCode };
+                result.GridPoints.Add(gp);
+            }
+
+            string bsStartDate = windowStart.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string bsLastDate = windowEnd.AddDays(1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            bool isWindParam = (paramInfo.Parameter == CzechWeatherParameter.WindSpeed10m ||
+                                paramInfo.Parameter == CzechWeatherParameter.WindGusts10m);
+            int addedModels = 0;
+
+            foreach (var model in altModels)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                bool unsupported = paramInfo.Parameter == CzechWeatherParameter.Temperature850hPa ||
+                    (model.Id != GeoSphereAromeId &&
+                     (paramInfo.Parameter == CzechWeatherParameter.Cape ||
+                      paramInfo.Parameter == CzechWeatherParameter.FreezingLevelHeight));
+                if (unsupported)
+                    continue;
+                if (model.Id == GeoSphereAromeId && IsGeoSphereTemporarilyUnavailable)
+                    continue;
+
+                string json = null;
+                List<HourlyRecord> recs = null;
+                string extractedRun = null;
+                DateTime? extractedUtc = null;
+
+                if (model.Id == GeoSphereAromeId)
+                {
+                    string neededParams = SelectGeoSphereParamsForParameter(paramInfo.Parameter);
+                    string url = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0}?parameters={1}&lat_lon={2:0.0000},{3:0.0000}",
+                        GeoSphereAromeBaseUrl, neededParams, gp.Latitude, gp.Longitude);
+                    json = DiskCache.TryGet(url);
+                    if (string.IsNullOrEmpty(json) && !IsGeoSphereTemporarilyUnavailable)
+                    {
+                        json = await FetchGeoSphereFailFastAsync(url, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrEmpty(json)) DiskCache.Put(url, json);
+                    }
+                    if (string.IsNullOrEmpty(json))
+                        json = DiskCache.TryGetStale(url, out _);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        var batch = ParseGeoSphereAromeBatchJson(json, out extractedRun, out extractedUtc);
+                        if (batch != null && batch.Count > 0) recs = batch[0];
+                    }
+                }
+                else
+                {
+                    string url = model.Id == MetNoId
+                        ? string.Format(CultureInfo.InvariantCulture, "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat={0:0.0000}&lon={1:0.0000}", gp.Latitude, gp.Longitude)
+                        : string.Format(CultureInfo.InvariantCulture, "https://api.brightsky.dev/weather?lat={0:0.0000}&lon={1:0.0000}&date={2}&last_date={3}", gp.Latitude, gp.Longitude, bsStartDate, bsLastDate);
+
+                    json = DiskCache.TryGet(url);
+                    if (string.IsNullOrEmpty(json))
+                    {
+                        json = await FetchStringSafeAsync(url, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrEmpty(json)) DiskCache.Put(url, json);
+                        else json = DiskCache.TryGetStale(url, out _);
+                    }
+
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        recs = model.Id == MetNoId
+                            ? ParseMetNoJson(json, gp.Latitude, gp.Longitude, out extractedRun, out extractedUtc)
+                            : ParseBrightSkyJson(json, gp.Latitude, gp.Longitude, out extractedRun, out extractedUtc);
+                    }
+                }
+
+                if (recs == null || recs.Count == 0)
+                    continue;
+
+                double? aggVal = EvaluateWindowAggregate(recs, windowStart, windowEnd, paramInfo, gp.Latitude, gp.Longitude);
+                double?[] series = EvaluateTimelineSeries(recs, result.TimeSteps, paramInfo, gp.Latitude, gp.Longitude);
+
+                bool hasSeriesVal = series != null && Array.Exists(series, v => v.HasValue);
+                if (!aggVal.HasValue && !hasSeriesVal)
+                    continue;
+
+                if (isWindParam && result.WindInMs)
+                {
+                    if (aggVal.HasValue) aggVal = Math.Round(aggVal.Value / 3.6, 2);
+                    if (series != null)
+                    {
+                        for (int i = 0; i < series.Length; i++)
+                            if (series[i].HasValue) series[i] = Math.Round(series[i].Value / 3.6, 2);
+                    }
+                }
+
+                EnsureModelAdded(result, model);
+                if (!string.IsNullOrEmpty(extractedRun)) result.ModelRunTimes[model.Id] = extractedRun;
+                if (extractedUtc.HasValue) result.ModelRunUtcTimes[model.Id] = extractedUtc.Value;
+                string note = GetDerivedParameterNote(model.Id, paramInfo.Parameter);
+                if (!string.IsNullOrEmpty(note)) result.ModelNotes[model.Id] = note;
+
+                gp.ModelValues[model.Id] = aggVal;
+                gp.ModelSeries[model.Id] = series;
+                if (isWindParam)
+                {
+                    gp.WindDirectionValues[model.Id] = EvaluatePeakWindDirection(recs, windowStart, windowEnd, paramInfo.Parameter);
+                    gp.WindDirectionSeries[model.Id] = EvaluateWindDirectionSeries(recs, result.TimeSteps);
+                }
+
+                addedModels++;
+            }
+
+            if (addedModels > 0)
+                log?.Invoke($"Bodový meteogram načten ze záložních otevřených zdrojů ({addedModels} mod.).");
+
+            return addedModels;
+        }
+
         public static string GetDerivedParameterNote(string modelId, CzechWeatherParameter param)
         {
             if (modelId == GeoSphereAromeId)
